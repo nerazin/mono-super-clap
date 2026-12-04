@@ -24,8 +24,8 @@
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
 enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO,
-       MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, PORTA = TRIG_POS + TRACKS, LEGATO = PORTA + TRACKS, MUTE = LEGATO + 3 * TRACKS, OWNED = MUTE + TRACKS,
-       AMP_DEC = 10, AMP_REL = 11, AMP_PORT = 15, LEVEL = 56, FRAMES = 22050 };
+       MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, PORTA = TRIG_POS + TRACKS, LEGATO = PORTA + TRACKS, MUTE = LEGATO + 3 * TRACKS, PAT_BANK = MUTE + TRACKS, PAT_NUMBER, PAT_NOW, PAT_LINK, OWNED,
+       AMP_DEC = 10, AMP_REL = 11, AMP_PORT = 15, LEVEL = 56, BANK = 78, PAT_CHANGE = 79, NUMBER = 80, FRAMES = 22050 };
 enum { SAW = 2, PULS = 3, THRU = 8, VO6 = 15 };
 #define T(t, id) ((t) * STRIDE + (id))
 #define O(t, k) (OWN + (t) * PER + (k))
@@ -141,6 +141,45 @@ static int crossings(int c) { int n = 0; for (int i = 65; i < 4064; ++i) n += (o
 static double rms(int c) { double s = 0; for (int i = 0; i < FRAMES; ++i) s += (double)out[c][i] * out[c][i]; return sqrt(s / FRAMES); }
 /* which of the six outputs carry sound, a bit each */
 static int loud(void) { int m = 0; for (int c = 0; c < 6; ++c) m |= (rms(c) > 1e-4) << c; return m; }
+/* Track 1 gets pattern A01 with a note on every step and the length given: its state replaced by a version 11 one. */
+static void load_pattern(const clap_plugin_t *p, int length) {
+   const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
+   enum { P11 = 5 * 8 + 2 + 64 * (1 + 5 + 56), SIZE = 8 + 8 * NPARAM + 5 + P11 };
+   Buffer a = {0};
+   clap_ostream_t os = {&a, buf_write};
+   CHECK(state->save(p, &os), "save");
+   const uint64_t at = 8 + 8 * (uint64_t)OWNED, len = a.data[at] | (uint64_t)a.data[at + 1] << 8 | (uint64_t)a.data[at + 2] << 16 | (uint64_t)a.data[at + 3] << 24;
+   Buffer b = {calloc(1, a.size - len + SIZE), a.size - len + SIZE, 0, a.size - len + SIZE};
+   memcpy(b.data, a.data, at);
+   uint8_t *t = b.data + at + 4, *q = t + 8 + 8 * NPARAM + 5;
+   for (int i = 0; i < 4; ++i) b.data[at + i] = (uint8_t)((uint32_t)SIZE >> (8 * i));
+   memcpy(t, a.data + at + 4, 4);
+   t[7] = 11;
+   for (int i = 0; i < NPARAM; ++i) { const double v = get(p, T(0, i)); memcpy(t + 8 + 8 * i, &v, 8); }
+   q[-2] = 1;   /* one pattern, A01 */
+   for (int k = 0; k < 5; ++k) if (k != 3) q[8 * k] = q[8 * k + 1] = 0xff;   /* AMP, FILT, LFO and the trig itself on steps 1-16 */
+   q[40] = (uint8_t)length;
+   memset(q + 42, 0xff, 64 * 6 + 64 * 56);
+   memset(q + 42, 60, 16);
+   memcpy(t + SIZE, a.data + at + 4 + len, a.size - at - 4 - len);
+   clap_istream_t is = {&b, buf_read};
+   CHECK(state->load(p, &is), "load a pattern into track 1");
+   free(a.data);
+   free(b.data);
+}
+/* The length of track 2's pattern A01, from its state: 78 parameters, eight trig bytes, then the length. */
+static int length_of_track_2(const clap_plugin_t *p) {
+   const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
+   Buffer a = {0};
+   clap_ostream_t os = {&a, buf_write};
+   CHECK(state->save(p, &os), "save");
+   uint64_t at = 8 + 8 * (uint64_t)OWNED;
+   at += 4 + (a.data[at] | (uint64_t)a.data[at + 1] << 8 | (uint64_t)a.data[at + 2] << 16 | (uint64_t)a.data[at + 3] << 24);
+   CHECK(a.data[at + 4 + 7] < 9, "track 2's state is the short one: version %d", a.data[at + 4 + 7]);
+   const int length = a.data[at + 4 + 8 + 8 * 78 + 8];
+   free(a.data);
+   return length;
+}
 static void info(const clap_plugin_t *p, int id, clap_param_info_t *pi) {
    const clap_plugin_params_t *params = p->get_extension(p, CLAP_EXT_PARAMS);
    for (uint32_t i = 0; i < params->count(p); ++i) { CHECK(params->get_info(p, i, pi), "info %u", i); if ((int)pi->id == id) return; }
@@ -327,6 +366,8 @@ int main(int argc, char **argv) {
       set(p, OWN + PORTA + 2, 0);
       set(p, OWN + LEGATO + TRACKS + 4, 0);
       set(p, OWN + MUTE + 4, 1);
+      set(p, OWN + PAT_LINK, 0);
+      set(p, T(3, NUMBER), 9);
       Buffer a = {0}, b = {0};
       clap_ostream_t os = {&a, buf_write};
       clap_istream_t is = {&a, buf_read};
@@ -362,8 +403,8 @@ int main(int argc, char **argv) {
       {  /* older states: Mono Track 0.24.0's (version 1) ends before AUTO TRACK CH, Mono Super 0.1.0's (version 2) with it,
             0.2.0's and 0.3.0's (version 3) before KIT > TRIG, 0.4.0's (version 4) before the mutes. What they lack: the
             channels off, as they played, the rest as a new kit. */
-         for (int version = 1; version <= 4; ++version) {
-            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : MUTE), from = 8 + 8 * (uint64_t)OWNED;
+         for (int version = 1; version <= 5; ++version) {
+            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : PAT_BANK), from = 8 + 8 * (uint64_t)OWNED;
             Buffer old = {malloc(a.size), cut + a.size - from, 0, a.size};
             memcpy(old.data, a.data, cut);
             memcpy(old.data + cut, a.data + from, a.size - from);
@@ -375,7 +416,8 @@ int main(int argc, char **argv) {
             else CHECK(get(q, OWN + MULTI_CH) == 12 && get(q, OWN + TRIG_POS + 3) == 6, "version %d keeps MULTI TRIG and TRIG POS", version);
             if (version < 4) CHECK(get(q, OWN + PORTA + 2) == 1 && get(q, OWN + LEGATO + TRACKS + 4) == 1, "version %d: KIT > TRIG as a new kit's", version);
             else CHECK(get(q, OWN + PORTA + 2) == 0 && get(q, OWN + LEGATO + TRACKS + 4) == 0, "version 4 keeps KIT > TRIG");
-            CHECK(get(q, OWN + MUTE + 4) == 0, "version %d: no track muted", version);
+            CHECK(get(q, OWN + MUTE + 4) == (version == 5), "version %d: the mutes", version);
+            CHECK(get(q, OWN + PAT_LINK) == 0 && get(q, T(3, NUMBER)) == 9 && get(q, T(2, NUMBER)) == 0, "version %d: each track's pattern its own, as it played", version);
             free(old.data);
          }
          a.pos = 0;
@@ -543,6 +585,38 @@ int main(int argc, char **argv) {
       CHECK(over > 3 * crossings(0), "ONLY LEGATO: a note over a held one glides: %d crossings, %d played alone", over, crossings(0));
       done(p);
    }
+   {  /* one pattern for all six */
+      const clap_plugin_t *p = create(44100);
+      set(p, OWN + PAT_NUMBER, 5);
+      set(p, OWN + PAT_BANK, 2);
+      set(p, OWN + PAT_NOW, 1);
+      for (int t = 0; t < TRACKS; ++t)
+         CHECK(get(p, T(t, NUMBER)) == 5 && get(p, T(t, BANK)) == 2 && get(p, T(t, PAT_CHANGE)) == 1, "SUPER's pattern is track %d's: %g %g", t + 1, get(p, T(t, BANK)), get(p, T(t, NUMBER)));
+      set(p, T(3, NUMBER), 2);
+      CHECK(get(p, OWN + PAT_NUMBER) == 2, "a track's own pattern moved is SUPER's: %g", get(p, OWN + PAT_NUMBER));
+      for (int t = 0; t < TRACKS; ++t) CHECK(get(p, T(t, NUMBER)) == 2, "and track %d's: %g", t + 1, get(p, T(t, NUMBER)));
+      set(p, OWN + PAT_LINK, 0);
+      set(p, T(3, NUMBER), 7);
+      CHECK(get(p, T(3, NUMBER)) == 7 && get(p, T(0, NUMBER)) == 2 && get(p, OWN + PAT_NUMBER) == 2, "PER TRACK: each its own: %g %g", get(p, T(3, NUMBER)), get(p, T(0, NUMBER)));
+      set(p, OWN + PAT_LINK, 1);
+      for (int t = 0; t < TRACKS; ++t) CHECK(get(p, T(t, NUMBER)) == 2, "ALL TRACKS again: SUPER's, not track 4's, goes to track %d: %g", t + 1, get(p, T(t, NUMBER)));
+      set(p, OWN + PAT_LINK, 0);
+      set(p, OWN + PAT_NUMBER, 11);
+      CHECK(get(p, T(3, NUMBER)) == 2 && get(p, OWN + PAT_NUMBER) == 11, "PER TRACK: SUPER's moves no track: %g", get(p, T(3, NUMBER)));
+      set(p, OWN + PAT_LINK, 1);
+      for (int t = 0; t < TRACKS; ++t) CHECK(get(p, T(t, NUMBER)) == 11, "ALL TRACKS again: SUPER's goes to track %d: %g", t + 1, get(p, T(t, NUMBER)));
+      set(p, OWN + PAT_NUMBER, 0);
+      set(p, OWN + PAT_BANK, 0);
+      set(p, OWN + PAT_NOW, 0);
+      set(p, OWN + PAT_LINK, 0);
+      load_pattern(p, 12);
+      render(p, 0, -1, 0);
+      CHECK(length_of_track_2(p) == 16, "PER TRACK: track 2 keeps its pattern's length: %d", length_of_track_2(p));
+      set(p, OWN + PAT_LINK, 1);
+      render(p, 0, -1, 0);
+      CHECK(length_of_track_2(p) == 12, "ALL TRACKS: the pattern's length is track 1's on track 2: %d", length_of_track_2(p));
+      done(p);
+   }
    {  /* the mutes */
       const clap_plugin_t *p = create(44100);
       const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
@@ -569,30 +643,7 @@ int main(int argc, char **argv) {
       CHECK(loud() == 0x3f, "and all six once they are open: outputs %x", loud());
       note_off(p, 7, 60);
       render(p, 0, -1, 0);
-      {  /* track 1 with pattern A01, a note on every step: its state replaced by a version 11 one */
-         enum { P11 = 5 * 8 + 2 + 64 * (1 + 5 + 56), SIZE = 8 + 8 * NPARAM + 5 + P11 };
-         Buffer a = {0};
-         clap_ostream_t os = {&a, buf_write};
-         CHECK(state->save(p, &os), "save");
-         const uint64_t at = 8 + 8 * (uint64_t)OWNED, len = a.data[at] | (uint64_t)a.data[at + 1] << 8 | (uint64_t)a.data[at + 2] << 16 | (uint64_t)a.data[at + 3] << 24;
-         Buffer b = {calloc(1, a.size - len + SIZE), a.size - len + SIZE, 0, a.size - len + SIZE};
-         memcpy(b.data, a.data, at);
-         uint8_t *t = b.data + at + 4, *q = t + 8 + 8 * NPARAM + 5;
-         for (int i = 0; i < 4; ++i) b.data[at + i] = (uint8_t)((uint32_t)SIZE >> (8 * i));
-         memcpy(t, a.data + at + 4, 4);
-         t[7] = 11;
-         for (int i = 0; i < NPARAM; ++i) { const double v = get(p, T(0, i)); memcpy(t + 8 + 8 * i, &v, 8); }
-         q[-2] = 1;   /* one pattern, A01 */
-         for (int k = 0; k < 5; ++k) if (k != 3) q[8 * k] = q[8 * k + 1] = 0xff;   /* AMP, FILT, LFO and the trig itself on steps 1-16 */
-         q[40] = 16;
-         memset(q + 42, 0xff, 64 * 6 + 64 * 56);
-         memset(q + 42, 60, 16);
-         memcpy(t + SIZE, a.data + at + 4 + len, a.size - at - 4 - len);
-         clap_istream_t is = {&b, buf_read};
-         CHECK(state->load(p, &is), "load a pattern into track 1");
-         free(a.data);
-         free(b.data);
-      }
+      load_pattern(p, 16);
       set(p, T(0, AMP_DEC), 40);
       playing = 1;
       render(p, 0, -1, 0);
@@ -678,6 +729,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the mutes, POLY, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, the mutes, POLY, state and rates");
    return 0;
 }

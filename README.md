@@ -63,6 +63,17 @@ here.
     REL 127 holds. It is fully open until the first such note, and notes on other channels leave it alone.
   - **SPLIT KEY**: keys below **SPLIT KEY** play the tracks before **SPLIT TRACK**, the others that track and
     those after it. MULTI ENV does not move.
+- **PATTERN BANK, PATTERN NUMBER, PATTERN CHANGE**: the pattern all six tracks play, A01 to H16: the unit has one
+  pattern for its six tracks, with one length, one speed and one playhead. A change waits for the pattern's end;
+  with CHANGE at NOW it happens at once. BANK and NUMBER can be modulated.
+  - Each track's own `n PATTERN BANK`, `n PATTERN NUMBER` and `n PATTERN CHANGE` are then the same three by
+    another name: moving one, in the host or in a track's editor (its pattern grid), moves SUPER's and the other
+    tracks'.
+  - A pattern's length and speed (the editor's SCALE row) are the same on all six: changing them on one track
+    changes them on the others. Until one is changed they are track 1's.
+- **PATTERNS**: **ALL TRACKS**, as above; **PER TRACK**, each track plays the pattern its own parameters name, with
+  its own length and speed, and SUPER's three do nothing. A project saved by 0.5.0 or earlier opens at PER TRACK,
+  as it played.
 - **MUTE** (per track): the unit's mute. A muted track's sequencer plays no step and sets no lock, and MULTI TRIG
   passes it by. Muting ends the notes its sequencer holds; if it holds none, the AMP envelope is released, a key
   held from outside too. Notes on the track's own channel still play it. TRIG POS does not pass the sequencer's
@@ -116,7 +127,11 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   sounds only while its envelope is trigged. Here an effect gets DEC and REL 127 and an open envelope.
 - **After a machine change the first moments can differ from the unit** (see Accuracy).
 - **The new parameters have no controls in the editor yet**: MULTI TRIG, MULTI ENV, TRIG POS, POLY, PORTAMENTO,
-  the LEGATO trigs and the mutes are host parameters.
+  the LEGATO trigs, the mutes and PATTERNS are host parameters. The editor's pattern grid picks the pattern.
+- **One pattern for all six is six sequencers given the same**, not the unit's one. They cannot drift: each runs
+  the unit's clock routine from the same clock. But what the unit does to all tracks at once is still done to the
+  track shown only: lengthening a pattern fills the new pages on that track, and the grid's CPY and PST copy that
+  track's part of the pattern.
 - **AUTO TRACK's note 127 can lose its note-off**, as on the unit: the OS keeps where that note came from in a byte
   that track 1's list of held keys also writes, so after a key played alone on track 1 (note 32 or higher) the
   note-off of a G9 held on the AUTO TRACK channel goes nowhere, until that note is played again. (With a note
@@ -194,6 +209,8 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
 - **KIT > TRIG in POLY.** As the OS is written, a voice takes PORTAMENTO and the LEGATO trigs of the track whose
   place it plays on, not the poly track's. Built so; whether the unit copies the settings at POLY's switch was not
   traced.
+- **One pattern for all six** is tested in the plug-in only (the parameters, a track's own moved, the lengths,
+  older states); the clock routine itself was checked on one track.
 - **A muted track's sequencer.** That its steps and locks are skipped is read from the OS (two early returns)
   and tested in the plug-in, not run against the OS. The song's own mutes are not built.
 - **RINGMOD's EXT** takes the plug-in's input one sample late; the firmware's offset comes from buffer positions the
@@ -222,9 +239,10 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
 - `tests/super_test.c` loads Mono Super from the bundle: its parameters, which track a note's channel and a
   parameter reach, the outputs, NEIBOR, the input, MACHINE and what an assign resets, MULTI TRIG's two modes,
   MULTI ENV, TRIG POS and its chain, a key let go under another, the LEGATO trigs, PORTAMENTO in both settings,
-  the mutes (the envelope's release, MULTI TRIG, a muted track's pattern), POLY, a machine change while it
-  sounds, its state (the older versions' too: 0.1.0's loads with MULTI TRIG off, as it played, 0.3.0's with
-  PORTAMENTO ALWAYS and the LEGATO trigs on, 0.4.0's with no track muted) and another sample rate.
+  one pattern for all six and PER TRACK, the mutes (the envelope's release, MULTI TRIG, a muted track's
+  pattern), POLY, a machine change while it sounds, its state (the older versions' too: 0.1.0's loads with MULTI
+  TRIG off, as it played, 0.3.0's with PORTAMENTO ALWAYS and the LEGATO trigs on, 0.4.0's with no track muted,
+  0.5.0's with each track's patterns its own) and another sample rate.
 - `tests/clap_test.c` and `tests/gui_test.m` are Mono Track's: they check a single track and its editor. The
   bundle lists Mono Super alone; the tests reach the single tracks through a factory of their own
   (`works.reconstruction.monosuper.tracks`), which no host asks for.
