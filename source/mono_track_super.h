@@ -23,9 +23,12 @@ enum { SU_MACHINE, SU_OUT_AB, SU_OUT_CD, SU_OUT_EF, SU_INPUT, SU_PER,   /* a tra
        SU_PAT_BANK = SU_MUTE + SU_TRACKS, SU_PAT_NUMBER, SU_PAT_NOW, SU_PAT_LINK,
        SU_TR, SU_TR_TRACK = SU_TR + 1, SU_TR_SCALE = SU_TR_TRACK + SU_TRACKS, SU_TR_KEY = SU_TR_SCALE + SU_TRACKS,   /* TRANSPOSE: the pattern's, then six of each */
        SU_JOY = SU_TR_KEY + SU_TRACKS,   /* KIT ASSIGN's joystick, 26 a track: JOY R, L, U, D x two rows x PAGE, DEST, ADD, then MIRR R/L and U/D */
-       SU_JOY_PER = 26, SU_JOY_MIRR = 24, SU_PARAMS = SU_JOY + SU_JOY_PER * SU_TRACKS };
-enum { SU_SCENE = SU_JOY - SU_TR };   /* a pattern's settings that are not a track's steps: one byte each, in the parameters' order */
-enum { SU_PARAMS_V1 = SU_AUTO, SU_PARAMS_V2 = SU_MULTI_CH, SU_PARAMS_V3 = SU_PORTA, SU_PARAMS_V4 = SU_MUTE, SU_PARAMS_V5 = SU_PAT_BANK, SU_PARAMS_V6 = SU_TR, SU_PARAMS_V7 = SU_JOY };   /* Mono Track 0.24.0 had no AUTO TRACK CH; Mono Super 0.1.0 nothing after it; 0.2.0 no KIT > TRIG; 0.4.0 no mutes; 0.5.0 no pattern of its own */
+       SU_JOY_PER = 26, SU_JOY_MIRR = 24, SU_SWING = SU_JOY + SU_JOY_PER * SU_TRACKS, SU_PARAMS };
+/* A pattern's settings that are not a track's steps, one byte each: TRANSPOSE's nineteen in the parameters' order, then
+ * the swing amount. Behind them in a pattern's record: the six tracks' swing masks. */
+enum { SU_SCENE = SU_JOY - SU_TR + 1, SU_RECORD = SU_SCENE + 8 * SU_TRACKS };
+static int su_scene_param(int i) { return i < SU_JOY - SU_TR ? SU_TR + i : SU_SWING; }   /* a pattern's settings that are not a track's steps: one byte each, in the parameters' order */
+enum { SU_PARAMS_V1 = SU_AUTO, SU_PARAMS_V2 = SU_MULTI_CH, SU_PARAMS_V3 = SU_PORTA, SU_PARAMS_V4 = SU_MUTE, SU_PARAMS_V5 = SU_PAT_BANK, SU_PARAMS_V6 = SU_TR, SU_PARAMS_V7 = SU_JOY, SU_PARAMS_V8 = SU_SWING };   /* Mono Track 0.24.0 had no AUTO TRACK CH; Mono Super 0.1.0 nothing after it; 0.2.0 no KIT > TRIG; 0.4.0 no mutes; 0.5.0 no pattern of its own */
 static const char *const su_own[SU_JOY - SU_ROUTING] = {"ROUTING", "EDIT TRACK", "AUTO TRACK CH", "MULTI TRIG CH", "MULTI MODE", "SPLIT KEY",
    "SPLIT TRACK", "MULTI ENV ATK", "MULTI ENV DEC", "MULTI ENV SUS", "MULTI ENV REL", "POLY",
    "1 TRIG POS", "2 TRIG POS", "3 TRIG POS", "4 TRIG POS", "5 TRIG POS", "6 TRIG POS",
@@ -44,9 +47,9 @@ static const unsigned char su_own_def[SU_JOY - SU_ROUTING] = {0, 0, 1, 7, 0, 60,
    0, 0, 0, 0, 0, 0, 0, 0, 0, 1,   /* no mute; pattern A01, a change at the end, one pattern for all six */
    64, 64, 64, 64, 64, 64, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};   /* no transpose (64 is 0), SCALE ---, KEY C */
 /* A joystick parameter's place in its track's 26: 0-23 a row's PAGE, DEST or ADD (source x 6 + row x 3 + which), 24 and 25 MIRR. */
-static int su_joy(int k) { return k >= SU_JOY ? (k - SU_JOY) % SU_JOY_PER : -1; }
+static int su_joy(int k) { return k >= SU_JOY && k < SU_SWING ? (k - SU_JOY) % SU_JOY_PER : -1; }
 static bool su_signed(int k) { return (k >= SU_TR && k < SU_TR_SCALE) || (su_joy(k) >= 0 && su_joy(k) < SU_JOY_MIRR && su_joy(k) % 3 == 2); }   /* a transpose, a row's ADD: 64 is 0 */
-static bool su_number(int k) { return k == SU_SPLIT_KEY || (k >= SU_MENV && k < SU_MENV + 4) || su_signed(k); }
+static bool su_number(int k) { return k == SU_SPLIT_KEY || (k >= SU_MENV && k < SU_MENV + 4) || su_signed(k) || k == SU_SWING; }
 /* A new kit's joystick rows (0x251aa0): the bend a whole tone each way, up closes the filter's width, down opens its base. */
 static const unsigned char su_joy_def[SU_JOY_PER] = {0, 1, 64 + 63, 0, 0, 64,  0, 1, 64 - 63, 0, 0, 64,  3, 1, 64 - 63, 0, 0, 64,  3, 0, 64 + 63, 0, 0, 64,  1, 0};
 static const char *const su_input[7] = {"NEIBOR", "INP A", "INP B", "INP A+B", "BUS AB", "BUS CD", "BUS EF"};
@@ -85,7 +88,8 @@ typedef struct {
    MtJoy joy[SU_TRACKS];              /* the joystick as each track has it (in POLY: each voice's place) */
    int8_t joy_set[SU_TRACKS][SU_JOY_PER];   /* the joystick's rows and MIRR as last looked at */
    _Atomic bool joy_fresh;            /* a state was loaded: they are the ones to go by */
-   _Atomic int8_t scene[UI_PATTERNS][SU_SCENE];   /* each pattern's TRANSPOSE settings, as the unit keeps them in the pattern */
+   _Atomic int8_t scene[UI_PATTERNS][SU_SCENE];   /* each pattern's TRANSPOSE settings and swing amount, as the unit keeps them in the pattern */
+   _Atomic uint64_t swing[UI_PATTERNS][SU_TRACKS];   /* and each track's swing mask, a bit a step */
    int scene_at;                      /* the pattern whose settings the parameters show, -1 none yet */
    double scene_seen[SU_SCENE];       /* and the parameters as last taken */
    bool poly;                         /* the six tracks are the voices of track poly_track */
@@ -102,10 +106,12 @@ void (*mt_super_hook)(const int32_t words[SU_TRACKS][MT_WORDS], const int32_t *a
 static double su_value(const Super *u, int k) { return bits_to(atomic_load_explicit(&u->value[k], memory_order_relaxed)); }
 static double su_hi(int k) {
    const int j = su_joy(k);
+   if (k == SU_SWING) return 30;   /* 50% to 80% */
    if (j >= 0) return j >= SU_JOY_MIRR ? 1 : j % 3 == 0 ? 8 : j % 3 == 1 ? 7 : 127;
    return k >= SU_ROUTING ? su_own_hi[k - SU_ROUTING] : k % SU_PER == SU_MACHINE ? MT_MACHINES - 1 : k % SU_PER == SU_INPUT ? 6 : 1;
 }
 static double su_def(int k) {
+   if (k == SU_SWING) return 0;
    if (k >= SU_JOY) return su_joy_def[su_joy(k)];
    if (k >= SU_ROUTING) return su_own_def[k - SU_ROUTING];   /* AUTO TRACK CH 1: what a host sends unless told otherwise */
    return k % SU_PER == SU_MACHINE ? su_first[k / SU_PER] : k % SU_PER == SU_OUT_AB ? 1 : k % SU_PER == SU_INPUT ? 3 : 0;
@@ -316,19 +322,19 @@ static void su_scene_sync(Super *u) {
    const int k = u->track[0]->seq.pat;
    if (atomic_exchange(&u->scene_fresh, false) || k != u->scene_at) {
       for (int i = 0; i < SU_SCENE; ++i) {
-         u->scene_seen[i] = atomic_load_explicit(&u->scene[k][i], memory_order_relaxed) + (su_signed(SU_TR + i) ? 64 : 0);
-         if (su_value(u, SU_TR + i) == u->scene_seen[i]) continue;
-         atomic_store_explicit(&u->value[SU_TR + i], to_bits(u->scene_seen[i]), memory_order_relaxed);
+         u->scene_seen[i] = atomic_load_explicit(&u->scene[k][i], memory_order_relaxed) + (su_signed(su_scene_param(i)) ? 64 : 0);
+         if (su_value(u, su_scene_param(i)) == u->scene_seen[i]) continue;
+         atomic_store_explicit(&u->value[su_scene_param(i)], to_bits(u->scene_seen[i]), memory_order_relaxed);
          atomic_store(&u->stale, true);
       }
       u->scene_at = k;
       if (atomic_load(&u->stale) && u->host->request_callback) u->host->request_callback(u->host);
    } else
       for (int i = 0; i < SU_SCENE; ++i) {
-         const double v = su_value(u, SU_TR + i);
+         const double v = su_value(u, su_scene_param(i));
          if (v == u->scene_seen[i]) continue;
          u->scene_seen[i] = v;
-         atomic_store_explicit(&u->scene[k][i], (int8_t)((int)lrint(v) - (su_signed(SU_TR + i) ? 64 : 0)), memory_order_relaxed);
+         atomic_store_explicit(&u->scene[k][i], (int8_t)((int)lrint(v) - (su_signed(su_scene_param(i)) ? 64 : 0)), memory_order_relaxed);
       }
    int8_t v[SU_SCENE];
    for (int i = 0; i < SU_SCENE; ++i) v[i] = atomic_load_explicit(&u->scene[k][i], memory_order_relaxed);
@@ -592,6 +598,13 @@ static int su_voice_off(void *super, const Plugin *s, const Voice *v, int key, i
    const int note = m6_moved(&u->cpu, su_list(s, v), key);
    return note < 0 ? 0 : m6_voice_off(&u->cpu, su_list(s, v), note, back);
 }
+/* Swing: how late a step of the track's pattern runs, in steps: the pattern's amount if the step is in the track's mask. */
+static double su_swing(void *super, const Plugin *s, int step) {
+   const Super *u = super;
+   const int k = s->seq.pat;
+   if (!(atomic_load_explicit(&u->swing[k][s->base / SU_STRIDE], memory_order_relaxed) >> step & 1)) return 0;
+   return atomic_load_explicit(&u->scene[k][SU_SCENE - 1], memory_order_relaxed) / 50.0;
+}
 static int su_seq_pitch(void *super, const Plugin *s, int note) { return m6_moved(&((Super *)super)->cpu, s->base / SU_STRIDE, note); }
 static bool su_muted(void *super, const Plugin *s) { return ((Super *)super)->cpu.mute[s->base / SU_STRIDE] != 0; }
 
@@ -739,7 +752,10 @@ static bool su_params_info(const clap_plugin_t *p, uint32_t i, clap_param_info_t
    /* all automatable, MACHINE and EDIT TRACK too: Bitwig lists no parameter that is not, and they have no other control yet */
    pi->flags = CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS | (su_hi(k) > 1 && !su_number(k) ? CLAP_PARAM_IS_ENUM : 0)
              | (k == SU_PAT_BANK || k == SU_PAT_NUMBER ? CLAP_PARAM_IS_MODULATABLE : 0);
-   if (k >= SU_JOY) {
+   if (k == SU_SWING) {
+      snprintf(pi->name, sizeof pi->name, "SWING");
+      snprintf(pi->module, sizeof pi->module, "SUPER/PATTERN");
+   } else if (k >= SU_JOY) {
       static const char *const which[3] = {"PAGE", "DEST", "ADD"};
       const int j = su_joy(k), t = (k - SU_JOY) / SU_JOY_PER + 1;
       if (j >= SU_JOY_MIRR) snprintf(pi->name, sizeof pi->name, "%d JOY MIRR %s", t, j == SU_JOY_MIRR ? "R/L" : "U/D");
@@ -793,7 +809,8 @@ static bool su_params_to_text(const clap_plugin_t *p, clap_id id, double v, char
    if (id < SU_OWN) return params_to_text(&u->track[id / SU_STRIDE]->plugin, id % SU_STRIDE, v, out, cap);
    const int k = (int)(id - SU_OWN);
    if (k >= SU_PARAMS || !isfinite(v)) return false;
-   if (su_signed(k)) snprintf(out, cap, "%+d", (int)lrint(clamp(v, 0, su_hi(k))) - 64);
+   if (k == SU_SWING) snprintf(out, cap, "%d%%", 50 + (int)lrint(clamp(v, 0, su_hi(k))));
+   else if (su_signed(k)) snprintf(out, cap, "%+d", (int)lrint(clamp(v, 0, su_hi(k))) - 64);
    else if (su_number(k)) snprintf(out, cap, "%d", (int)lrint(clamp(v, 0, su_hi(k))));
    else snprintf(out, cap, "%s", su_name(k, (int)lrint(clamp(v, 0, su_hi(k)))));
    return true;
@@ -807,7 +824,7 @@ static bool su_params_from_text(const clap_plugin_t *p, clap_id id, const char *
    while (*text == ' ') ++text;
    if (su_number(k)) {
       char *end;
-      const double x = strtod(text, &end) + (su_signed(k) ? 64 : 0);
+      const double x = strtod(text, &end) + (su_signed(k) ? 64 : k == SU_SWING ? -50 : 0);
       if (end == text || !isfinite(x) || x < 0 || x > su_hi(k)) return false;
       *v = lrint(x);
       return true;
@@ -842,7 +859,9 @@ static const clap_plugin_params_t su_params = {su_params_count, su_params_info, 
  * TRANSPOSE; version 7 has all: behind the parameters come the patterns' own settings, a record's size (which later
  * versions may make longer) and 128 records of TRANSPOSE's PAT, six TRACK, six SCALE, six KEY. Version 8 adds KIT
  * ASSIGN's joystick to the parameters; a version 7 loads with the bend as it played (each track's BEND its range) and
- * the two controllers moving nothing. A state before version 4 was made
+ * the two controllers moving nothing. Version 9 adds SWING and makes a pattern's record longer: the swing amount and
+ * the six tracks' swing masks (a version 8 loads with no swing and the masks on every second step, as a cleared
+ * pattern has them). A state before version 4 was made
  * when a key let go retrigged the key held under it; from 0.4.0 that key sounds on with no trig, as on the unit. ------ */
 
 typedef struct { uint8_t *at; uint64_t left; } SuBytes;
@@ -855,13 +874,17 @@ static int64_t su_write(const clap_ostream_t *st, const void *b, uint64_t size) 
    return (int64_t)size;
 }
 #define SU_HEAD (8 + 8 * SU_PARAMS)
-#define SU_SCENES (1 + UI_PATTERNS * SU_SCENE)   /* version 7 on: a record's size, then every pattern's record */
+#define SU_SCENES (1 + UI_PATTERNS * SU_RECORD)   /* version 7 on: a record's size, then every pattern's record */
 static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32_t context) {
    const Super *u = p->plugin_data;
-   uint8_t head[SU_HEAD + SU_SCENES] = {'M', 'T', 'S', 'U', 0, 0, 0, 8}, *buf = malloc(4 + STATE_MAX);
-   head[SU_HEAD] = SU_SCENE;
-   for (int k = 0; k < UI_PATTERNS; ++k)
-      for (int i = 0; i < SU_SCENE; ++i) head[SU_HEAD + 1 + SU_SCENE * k + i] = (uint8_t)atomic_load_explicit(&u->scene[k][i], memory_order_relaxed);
+   uint8_t head[SU_HEAD + SU_SCENES] = {'M', 'T', 'S', 'U', 0, 0, 0, 9}, *buf = malloc(4 + STATE_MAX);
+   head[SU_HEAD] = SU_RECORD;
+   for (int k = 0; k < UI_PATTERNS; ++k) {
+      uint8_t *r = head + SU_HEAD + 1 + SU_RECORD * k;
+      for (int i = 0; i < SU_SCENE; ++i) r[i] = (uint8_t)atomic_load_explicit(&u->scene[k][i], memory_order_relaxed);
+      for (int t = 0; t < SU_TRACKS; ++t)
+         for (int b = 0; b < 8; ++b) r[SU_SCENE + 8 * t + b] = (uint8_t)(atomic_load_explicit(&u->swing[k][t], memory_order_relaxed) >> (8 * b));
+   }
    for (int k = 0; k < SU_PARAMS; ++k)
       for (int b = 0; b < 8; ++b) head[8 + 8 * k + b] = (uint8_t)(to_bits(su_value(u, k)) >> (8 * b));
    bool ok = buf && put(st, head, sizeof head);
@@ -888,20 +911,33 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
       if (n == 0) break;
       got += (uint64_t)n;
    }
-   const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : buf && got >= 8 && buf[7] == 2 ? SU_PARAMS_V2 : buf && got >= 8 && buf[7] == 3 ? SU_PARAMS_V3 : buf && got >= 8 && buf[7] == 4 ? SU_PARAMS_V4 : buf && got >= 8 && buf[7] == 5 ? SU_PARAMS_V5 : buf && got >= 8 && buf[7] == 6 ? SU_PARAMS_V6 : buf && got >= 8 && buf[7] == 7 ? SU_PARAMS_V7 : SU_PARAMS;
+   const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : buf && got >= 8 && buf[7] == 2 ? SU_PARAMS_V2 : buf && got >= 8 && buf[7] == 3 ? SU_PARAMS_V3 : buf && got >= 8 && buf[7] == 4 ? SU_PARAMS_V4 : buf && got >= 8 && buf[7] == 5 ? SU_PARAMS_V5 : buf && got >= 8 && buf[7] == 6 ? SU_PARAMS_V6 : buf && got >= 8 && buf[7] == 7 ? SU_PARAMS_V7 : buf && got >= 8 && buf[7] == 8 ? SU_PARAMS_V8 : SU_PARAMS;
    const uint64_t params = 8 + 8 * (uint64_t)count;
-   bool ok = buf && got >= params && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 8;
+   bool ok = buf && got >= params && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 9;
    /* the patterns' own settings, from version 7: a record's size, which may grow, then 128 records */
    const uint64_t record = ok && buf[7] >= 7 && got > params ? buf[params] : 0, head = params + (ok && buf[7] >= 7 ? 1 + UI_PATTERNS * record : 0);
    int8_t scene[UI_PATTERNS][SU_SCENE];
+   static uint64_t swing[UI_PATTERNS][SU_TRACKS];   /* main thread only */
    memset(scene, 0, sizeof scene);
-   ok = ok && got >= head && (buf[7] < 7 || record >= SU_SCENE);
-   for (int k = 0; k < UI_PATTERNS && ok && record; ++k)
-      for (int i = 0; i < SU_SCENE; ++i) {
-         scene[k][i] = (int8_t)buf[params + 1 + record * k + i];
-         const int hi = (int)su_hi(SU_TR + i);
-         ok = ok && (su_signed(SU_TR + i) ? scene[k][i] >= -64 && scene[k][i] <= 63 : scene[k][i] >= 0 && scene[k][i] <= hi);
+   /* versions 7 and 8 have TRANSPOSE's nineteen bytes a pattern; 9 the swing amount and masks too. What is not there
+      is a cleared pattern's: no swing, the masks on every second step. */
+   const int known = buf && got >= 8 && buf[7] >= 9 ? SU_SCENE : SU_SCENE - 1;
+   ok = ok && got >= head && (buf[7] < 7 || record >= (uint64_t)(buf[7] >= 9 ? SU_RECORD : known));
+   for (int k = 0; k < UI_PATTERNS; ++k) {
+      for (int t = 0; t < SU_TRACKS; ++t) swing[k][t] = 0xaaaaaaaaaaaaaaaaull;
+      if (!ok || !record) continue;
+      const uint8_t *r = buf + params + 1 + record * k;
+      for (int i = 0; i < known; ++i) {
+         scene[k][i] = (int8_t)r[i];
+         const int hi = (int)su_hi(su_scene_param(i));
+         ok = ok && (su_signed(su_scene_param(i)) ? scene[k][i] >= -64 && scene[k][i] <= 63 : scene[k][i] >= 0 && scene[k][i] <= hi);
       }
+      if (buf[7] < 9) continue;
+      for (int t = 0; t < SU_TRACKS; ++t) {
+         swing[k][t] = 0;
+         for (int b = 0; b < 8; ++b) swing[k][t] |= (uint64_t)r[SU_SCENE + 8 * t + b] << (8 * b);
+      }
+   }
    uint64_t at = head, size[SU_TRACKS];
    double own[SU_PARAMS];
    for (int k = 0; k < SU_PARAMS; ++k) own[k] = k == SU_AUTO || k == SU_MULTI_CH || k == SU_PAT_LINK ? 0 : su_def(k);   /* what an older state lacks: its channels off, each track's patterns its own */
@@ -925,6 +961,8 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
       for (int k = 0; k < SU_PARAMS; ++k) atomic_store_explicit(&u->value[k], to_bits(own[k]), memory_order_relaxed);
       for (int k = 0; k < UI_PATTERNS; ++k)
          for (int i = 0; i < SU_SCENE; ++i) atomic_store_explicit(&u->scene[k][i], scene[k][i], memory_order_relaxed);
+      for (int k = 0; k < UI_PATTERNS; ++k)
+         for (int t = 0; t < SU_TRACKS; ++t) atomic_store_explicit(&u->swing[k][t], swing[k][t], memory_order_relaxed);
       for (int t = 0; t < SU_TRACKS; ++t) {
          set_machine(u->track[t], (int)lrint(own[SU_PER * t + SU_MACHINE]));
          ok = state_take(u->track[t], buf + at + 4, size[t], context) && ok;
@@ -1076,6 +1114,7 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    atomic_init(&u->pat_fresh, false);
    atomic_init(&u->scene_fresh, false);
    for (int k = 0; k < UI_PATTERNS; ++k) for (int i = 0; i < SU_SCENE; ++i) atomic_init(&u->scene[k][i], 0);
+   for (int k = 0; k < UI_PATTERNS; ++k) for (int t = 0; t < SU_TRACKS; ++t) atomic_init(&u->swing[k][t], 0xaaaaaaaaaaaaaaaaull);
    u->scene_at = -1;
    for (int t = 0; t < SU_TRACKS; ++t) for (int j = 0; j < SU_JOY_PER; ++j) u->joy_set[t][j] = (int8_t)su_joy_def[j];
    atomic_init(&u->joy_fresh, false);

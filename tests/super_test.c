@@ -26,8 +26,8 @@
 enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO,
        MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, PORTA = TRIG_POS + TRACKS, LEGATO = PORTA + TRACKS, MUTE = LEGATO + 3 * TRACKS, PAT_BANK = MUTE + TRACKS, PAT_NUMBER, PAT_NOW, PAT_LINK,
        TR, TR_TRACK = TR + 1, TR_SCALE = TR_TRACK + TRACKS, TR_KEY = TR_SCALE + TRACKS,
-       JOY = TR_KEY + TRACKS, JOY_PER = 26, OWNED = JOY + JOY_PER * TRACKS,   /* a track's: R, L, U, D x two rows x PAGE, DEST, ADD, then MIRR R/L, U/D */
-       SCENE = 19, HEAD = 8 + 8 * OWNED + 1 + 128 * SCENE,   /* the parameters, then each pattern's own settings */
+       JOY = TR_KEY + TRACKS, JOY_PER = 26, SWING = JOY + JOY_PER * TRACKS, OWNED,   /* a track's: R, L, U, D x two rows x PAGE, DEST, ADD, then MIRR R/L, U/D */
+       SCENE = 20 + 8 * TRACKS, HEAD = 8 + 8 * OWNED + 1 + 128 * SCENE,   /* the parameters, then each pattern's own settings and swing masks */
        AMP_DEC = 10, AMP_REL = 11, AMP_PORT = 15, LEVEL = 56, BEND = 59, BANK = 78, PAT_CHANGE = 79, NUMBER = 80, FRAMES = 22050 };
 enum { SAW = 2, PULS = 3, THRU = 8, VO6 = 15 };
 #define T(t, id) ((t) * STRIDE + (id))
@@ -149,6 +149,7 @@ static int periods(int c) {
    }
    return n;
 }
+static double energy(int c, int from, int to) { double s = 0; for (int i = from; i < to; ++i) s += (double)out[c][i] * out[c][i]; return s; }
 /* A MIDI message: 64 frames with it at their start. */
 static void midi_now(const clap_plugin_t *p, int status, int a, int b) {
    static float l[64], r[64];
@@ -410,6 +411,7 @@ int main(int argc, char **argv) {
       set(p, OWN + TR_SCALE + 2, 3);
       set(p, T(2, BEND), 5);
       set(p, OWN + JOY + JOY_PER * 2 + 14, 64 + 20);
+      set(p, OWN + SWING, 17);
       Buffer a = {0}, b = {0};
       clap_ostream_t os = {&a, buf_write};
       clap_istream_t is = {&a, buf_read};
@@ -428,6 +430,7 @@ int main(int argc, char **argv) {
       CHECK(get(q, OWN + JOY + JOY_PER * 2 + 1) == 5 && get(q, T(2, BEND)) == 5 && get(q, OWN + JOY + JOY_PER * 2 + 14) == 64 + 20, "the joystick's rows after the load");
       set(q, OWN + SPLIT_KEY, 48);   /* a flush: the parameters show what the pattern holds */
       CHECK(get(q, OWN + TR_TRACK + 2) == 64 - 7 && get(q, OWN + TR_SCALE + 2) == 3, "the pattern's own TRANSPOSE after the load: %g", get(q, OWN + TR_TRACK + 2));
+      CHECK(get(q, OWN + SWING) == 17, "the pattern's swing after the load: %g", get(q, OWN + SWING));
       static float first[6][FRAMES];
       render(p, 0, 60, 0);
       memcpy(first, out, sizeof first);
@@ -449,9 +452,9 @@ int main(int argc, char **argv) {
       {  /* older states: Mono Track 0.24.0's (version 1) ends before AUTO TRACK CH, Mono Super 0.1.0's (version 2) with it,
             0.2.0's and 0.3.0's (version 3) before KIT > TRIG, 0.4.0's (version 4) before the mutes. What they lack: the
             channels off, as they played, the rest as a new kit. */
-         for (int version = 1; version <= 7; ++version) {
-            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : version == 5 ? PAT_BANK : version == 6 ? TR : JOY),
-                           from = version == 7 ? 8 + 8 * (uint64_t)OWNED : HEAD;   /* version 7 has the patterns' settings behind its parameters */
+         for (int version = 1; version <= 8; ++version) {
+            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : version == 5 ? PAT_BANK : version == 6 ? TR : version == 7 ? JOY : SWING),
+                           from = version >= 7 ? 8 + 8 * (uint64_t)OWNED : HEAD;   /* versions 7 and 8 have the patterns' settings behind their parameters */
             Buffer old = {malloc(a.size), cut + a.size - from, 0, a.size};
             memcpy(old.data, a.data, cut);
             memcpy(old.data + cut, a.data + from, a.size - from);
@@ -466,10 +469,13 @@ int main(int argc, char **argv) {
             CHECK(get(q, OWN + MUTE + 4) == (version >= 5), "version %d: the mutes", version);
             CHECK(get(q, OWN + PAT_LINK) == 0 && get(q, T(3, NUMBER)) == 9 && get(q, T(2, NUMBER)) == 0, "version %d: each track's pattern its own, as it played", version);
             if (version < 7) CHECK(get(q, OWN + TR_TRACK + 2) == 64 && get(q, OWN + TR_SCALE + 2) == 0, "version %d: no transpose", version);
-            else CHECK(get(q, OWN + TR_TRACK + 2) == 64 - 7 && get(q, OWN + TR_SCALE + 2) == 3, "version 7 keeps TRANSPOSE");
-            CHECK(get(q, OWN + JOY + JOY_PER * 2 + 1) == 5 && get(q, OWN + JOY + 1) == 1 && get(q, OWN + JOY + JOY_PER * 2 + 14) == 64 && get(q, OWN + JOY + JOY_PER * 2 + 20) == 64
+            else CHECK(get(q, OWN + TR_TRACK + 2) == 64 - 7 && get(q, OWN + TR_SCALE + 2) == 3, "version %d keeps TRANSPOSE", version);
+            if (version < 8) CHECK(get(q, OWN + JOY + JOY_PER * 2 + 1) == 5 && get(q, OWN + JOY + 1) == 1 && get(q, OWN + JOY + JOY_PER * 2 + 14) == 64 && get(q, OWN + JOY + JOY_PER * 2 + 20) == 64
                   && get(q, OWN + JOY + JOY_PER * 2 + 2) == 127 && get(q, OWN + JOY + JOY_PER * 2 + 24) == 1,
                   "version %d: the bend with the track's BEND as its range, the controllers moving nothing: %g %g", version, get(q, OWN + JOY + JOY_PER * 2 + 1), get(q, OWN + JOY + JOY_PER * 2 + 14));
+            else CHECK(get(q, OWN + JOY + JOY_PER * 2 + 14) == 64 + 20, "version 8 keeps the joystick's rows");
+            set(q, OWN + SPLIT_KEY, 48);
+            CHECK(get(q, OWN + SWING) == 0, "version %d: no swing: %g", version, get(q, OWN + SWING));
             free(old.data);
          }
          a.pos = 0;
@@ -832,6 +838,27 @@ int main(int argc, char **argv) {
       CHECK(periods(2) > 1.10 * third, "a bend on MULTI TRIG's channel bends every track: %d periods for %d", periods(2), third);
       done(p);
    }
+   {  /* SWING: every second step later by the pattern's amount */
+      const clap_plugin_t *p = create(44100);
+      set(p, OWN + ROUTING, 2);
+      load_pattern(p, 16);
+      set(p, T(0, AMP_DEC), 20);
+      playing = 1;
+      render(p, 0, -1, 0);
+      const double there = energy(0, 5700, 8600), after = energy(0, 8950, 11000);   /* step 2 starts at frame 5512, 0.6 of a step later at 8820 */
+      set(p, OWN + SWING, 30);
+      p->reset(p);
+      render(p, 0, -1, 0);
+      CHECK(energy(0, 5700, 8600) < 0.5 * there, "at 80%% step 2 is not there on time: %g of %g", energy(0, 5700, 8600), there);
+      CHECK(energy(0, 8950, 11000) > 2 * after, "it comes 0.6 of a step later: %g for %g", energy(0, 8950, 11000), after);
+      CHECK(fabs(energy(0, 11200, 13000) - there * 1800 / 2900) < 0.5 * there, "step 3 is on time: %g", energy(0, 11200, 13000));
+      set(p, OWN + SWING, 0);
+      p->reset(p);
+      render(p, 0, -1, 0);
+      CHECK(fabs(energy(0, 5700, 8600) - there) < 1e-9 * there, "and at 50%% all is as it was: %g for %g", energy(0, 5700, 8600), there);
+      playing = 0;
+      done(p);
+   }
    {  /* the mutes */
       const clap_plugin_t *p = create(44100);
       const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
@@ -944,6 +971,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, the mutes, POLY, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, the mutes, POLY, state and rates");
    return 0;
 }

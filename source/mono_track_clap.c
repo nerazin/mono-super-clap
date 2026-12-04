@@ -94,7 +94,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.8.0"
+#define MT_VERSION "0.9.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -266,6 +266,8 @@ typedef struct Plugin {
    MtSeq seq;                         /* seq.pat: the pattern playing, published as ui.cur */
    bool seq_again;                    /* a pattern changed at once: its clock runs again, placed as at a jump */
    int seq_step;                      /* the step the playhead is in */
+   int swing_step;                    /* a swung step waiting for its time, -1 none */
+   double swing_at;                   /* and that time, in MIDI clocks */
    uint8_t lock_on[7];                /* parameters away from the kit (0x2bc7c0) */
    int8_t queue[MT_LOCKS];            /* the next frame's locks: a value, QUEUE_KIT or QUEUE_NONE */
    bool queued;
@@ -603,6 +605,7 @@ static int su_voice_on(void *super, const Plugin *s, const Voice *v, int *key); 
 static int su_voice_off(void *super, const Plugin *s, const Voice *v, int key, int *back);
 static bool su_muted(void *super, const Plugin *s);
 static int su_seq_pitch(void *super, const Plugin *s, int note);
+static double su_swing(void *super, const Plugin *s, int step);   /* how late the step runs, in steps */
 /* A note-on also sets KIT ASSIGN's KEY and VEL (0x246060). trigs: MIDI TRIGS' for a host's note, all three for the sequencer's. */
 static void voice_on(Plugin *s, Voice *v, int key, int vel, unsigned trigs) {
    if (s->super) {   /* the unit's list, and KIT > TRIG's LEGATO TRIG MODES: each trig the note may give is written, given or not */
@@ -840,7 +843,12 @@ static void seq_run(Plugin *s, int64_t c, bool placed) {
    const MtPattern *next = &s->ui.pat[s->seq.next];
    const int was = s->seq.pat, step = mt_seq_clock(&s->seq, pat_speed(pat_now(s)), pat_length(next), pat_speed(next));
    if (s->seq.pat != was) pat_publish(s);
-   if (step >= 0) seq_step(s, step);
+   if (placed) s->swing_step = -1;
+   /* Swing (Mono Super): a step in the track's swing mask runs later by the pattern's amount, a fiftieth of a step for each
+      point from 50% (the clock routine's timers, 0x23901e). The step counter goes on meanwhile. */
+   const double late = step >= 0 && s->super ? su_swing(s->super, s, step) : 0;
+   if (late > 0) { s->swing_step = step; s->swing_at = (double)c + late * mt_clocks[s->seq.speed]; }
+   else if (step >= 0) seq_step(s, step);
    if (!s->seq.clock) rec_arrive(s);   /* one clock before the step, as the clock routine's message (0x23a82c) */
    atomic_store_explicit(&s->ui.rec_step, (int8_t)s->seq.rec, memory_order_relaxed);
 }
@@ -853,6 +861,7 @@ static void seq_advance(Plugin *s, double pos, double frame) {
    pos += SEQ_LEAD * frame;
    const int64_t c = (int64_t)floor(pos);
    const bool running = s->seq_clock != SEQ_STOPPED;
+   if (running && s->swing_step >= 0 && pos >= s->swing_at) { const int step = s->swing_step; s->swing_step = -1; seq_step(s, step); }
    if (running && s->seq_again) seq_run(s, s->seq_clock, true);
    if (running && c == s->seq_clock) return;
    if (running && c == s->seq_clock - 1 && (double)s->seq_clock - pos < SEQ_SLACK * frame) return;
@@ -890,6 +899,7 @@ static void seq_stop(Plugin *s) {
          atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);
       }
    memset(s->lock_on, 0, sizeof s->lock_on);
+   s->swing_step = -1;
    s->seq_clock = SEQ_STOPPED;
    atomic_store_explicit(&s->ui.step, -1, memory_order_relaxed);
 }

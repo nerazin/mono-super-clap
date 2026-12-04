@@ -84,6 +84,9 @@ here.
   - They move the notes a track plays, from the sequencer and from outside alike, and a step's pitch that comes
     with no trig; a note moved out of the MIDI range is not played. TRIG POS passes a note on as it came, and each track it reaches transposes it its own way.
   - A change waits until the track has no key held, so a held note is let go as the note it began as.
+- **SWING** (50% to 80%; the pattern's, as TRANSPOSE's settings are): the steps in a track's swing track run
+  later by that much of the way to the next step: at 80%, 0.6 of a step. The swing track of every track is the
+  unit's cleared one, every second step from step 2, until the editor can set it.
 - **The joystick** (the unit's KIT > ASSIGN, tabs JOY R/L and JOY U/D). From MIDI the stick is the pitch bend
   (right and left), controller 1, the mod wheel (up), and controller 2, breath (down). Each of the four
   directions has two rows, **n JOY R 1 PAGE, DEST, ADD** and so on: the page and the parameter it moves (DEST 1 to 8,
@@ -153,7 +156,10 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 - **A row of JOY R or JOY U edited with its MIRR on and the stick off centre** leaves the direction across with the
   stick's value until the stick next crosses to that side, so the two rows cancel each other meanwhile. The unit
   does this (its setter hands the first direction's value to the second), and so does the plug-in.
-- **TRANSPOSE at PER TRACK** is that of track 1's pattern for all six.
+- **TRANSPOSE at PER TRACK** is that of track 1's pattern for all six; SWING is each track's own pattern's.
+- **The swing tracks cannot be edited yet**: every track swings every second step.
+- **Swing follows the host's clock to the sample**, as the unit's own clock does; the unit on an external MIDI
+  clock rounds it to clocks.
 - **The song's transposes** (a song row's, which the unit adds) are not built: there are no songs yet.
 - **One pattern for all six is six sequencers given the same**, not the unit's one. They cannot drift: each runs
   the unit's clock routine from the same clock. But what the unit does to all tracks at once is still done to the
@@ -192,6 +198,7 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | A track's held keys and KIT > TRIG: what each note-on and release writes (trigs, pitch, velocity, KIT ASSIGN's KEY and VEL), the lists and PORTAMENTO's flag, on six tracks at random, notes 0 and 127 among them | the main OS's own note-on, release and setters in a 68020 emulator | 12 runs, 180,000 events | 0 differ |
 | PORTAMENTO's flag through the frames: every word of the track's block, with locks on PORT and LFOs and KIT ASSIGN rows aimed at it | the main OS's frame code (its two lines that clear PORT, the undo, the adding, the slew) | 8 runs, 400,000 frames | 0 differ |
 | KIT ASSIGN's twelve rows with the stick moving, rows of all six sources edited and MIRR switched: every word of the track's block | the main OS's stick routines, row and MIRR setters, and its frame code | 8 runs, 400,000 frames | 0 differ |
+| Swing: when each track's step runs, with the amount, six swing masks, tempo, speed and length at random | the main OS's clock routine on its own timer | 30 runs of 70 steps on six tracks | 0 differ (to a clock's rounding) |
 | A machine change on a running track | each kernel, with random changes | see below | partly |
 | Each track alone, and the main CPU's parts (LFOs, slew, POLY's allocator, locks, the clock routine, pattern changes, page copy, recording, a step's notes, KIT ASSIGN's VEL and KEY) | the firmware and the main OS in emulators, as listed in Mono Track's README | as there | 0 differ |
 | VO-6: the whole track from random block words, with trigs, every consonant, CLEN and V-SW moving, dense and sparse | the firmware in the emulator | 800,000 blocks, 25.6 M samples | 0 differ¹ |
@@ -271,11 +278,11 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   MULTI ENV, TRIG POS and its chain, a key let go under another, the LEGATO trigs, PORTAMENTO in both settings,
   one pattern for all six and PER TRACK, TRANSPOSE (the track's, the pattern's, FIX, MAJ, MIN, a change under a
   held key, each pattern its own, POLY), the joystick (the bend's range both ways, the controllers, a row aimed
-  elsewhere, the channels), the mutes (the envelope's release, MULTI TRIG, a muted track's
+  elsewhere, the channels), swing (a swung step's place at 80%, the next step's, 50%), the mutes (the envelope's release, MULTI TRIG, a muted track's
   pattern), POLY, a machine change while it sounds, its state (the older versions' too: 0.1.0's loads with MULTI
   TRIG off, as it played, 0.3.0's with PORTAMENTO ALWAYS and the LEGATO trigs on, 0.4.0's with no track muted,
   0.5.0's with each track's patterns its own, 0.6.0's with no transpose, 0.7.1's with the controllers moving
-  nothing) and another sample rate.
+  nothing, 0.8.0's with no swing) and another sample rate.
 - `tests/clap_test.c` and `tests/gui_test.m` are Mono Track's: they check a single track and its editor. The
   bundle lists Mono Super alone; the tests reach the single tracks through a factory of their own
   (`works.reconstruction.monosuper.tracks`), which no host asks for.
