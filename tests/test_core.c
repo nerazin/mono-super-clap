@@ -15,7 +15,7 @@
 #include "../source/mono_six_host.h"
 #define ENV_HASH 0xb47512e3u
 #define NOTE_HASH 0xc3482e9fu
-#define TRIG_HASH 0xe14619b4u
+#define TRIG_HASH 0x700aefbfu
 
 /* Mono Super's own: MULTI ENV on a kernel, and where a note goes. Both ran against the firmware and the main OS from
  * random words and events with no difference; the hashes are the code's own at that time, kept so it stays as it was. */
@@ -50,6 +50,20 @@ static uint32_t trig_hash(void) {
       else got = m6_voice_off(&c, t, key, &back);
       x = st_fnv(st_fnv(st_fnv(st_fnv(x, got), back), c.count[t]), c.top[t]);
       for (int i = 0; i < M6_TRACKS; ++i) x = st_fnv(st_fnv(st_fnv(x, c.low[i]), c.no_port[i]), c.some_off[i]);
+   }
+   c.multi_ch = 6;   /* the same lists through the note handler, with mutes (as the OS's setter makes them) and AUTO TRACK's note 127 */
+   c.auto_ch = 8;
+   for (int e = 0; e < 40000; ++e) {
+      const uint32_t r = six_rng(&seed) % 100;
+      M6Msg m[M6_OUT];
+      int n = 0;
+      if (r < 8) n = m6_mute(&c, (int)(six_rng(&seed) % 6), (int)(six_rng(&seed) % 2), m, 0);
+      else if (r < 10) c.shown = (int)(six_rng(&seed) % 6);
+      else n = m6_note(&c, (int)(six_rng(&seed) % 10), six_rng(&seed) % 3 ? 124 + (int)(six_rng(&seed) % 4) : 40 + (int)(six_rng(&seed) % 2), six_rng(&seed) % 2 ? 100 : 0, M6_SRC_MIDI, m, 0);
+      x = st_fnv(x, n);
+      for (int i = 0; i < n && i < M6_OUT; ++i) x = st_fnv(st_fnv(st_fnv(st_fnv(st_fnv(x, m[i].on), m[i].track), m[i].key), m[i].r), m[i].back);
+      for (int i = 0; i < M6_TRACKS; ++i) x = st_fnv(st_fnv(x, c.mute[i]), c.count[i]);
+      c.env = 0;
    }
    mt_host_reset(&h);
    h.word[W_TICK] = 2880;

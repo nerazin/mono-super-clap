@@ -63,6 +63,10 @@ here.
     REL 127 holds. It is fully open until the first such note, and notes on other channels leave it alone.
   - **SPLIT KEY**: keys below **SPLIT KEY** play the tracks before **SPLIT TRACK**, the others that track and
     those after it. MULTI ENV does not move.
+- **MUTE** (per track): the unit's mute. A muted track's sequencer plays no step and sets no lock, and MULTI TRIG
+  passes it by. Muting ends the notes its sequencer holds; if it holds none, the AMP envelope is released, a key
+  held from outside too. Notes on the track's own channel still play it. TRIG POS does not pass the sequencer's
+  notes on to a muted track.
 - **POLY**: the track shown plays with six voices, which take the six tracks' places on the two DSPs (the first
   note the sixth). The other tracks and their sequencers stand still, and notes on their channels play nothing.
   The poly track is the one shown: showing another moves it. Turning it on or off ends every held note.
@@ -111,8 +115,12 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 - **An effect is held open.** At an assign the unit puts AMP's DEC and REL at 64 for every machine, and an effect
   sounds only while its envelope is trigged. Here an effect gets DEC and REL 127 and an open envelope.
 - **After a machine change the first moments can differ from the unit** (see Accuracy).
-- **The new parameters have no controls in the editor yet**: MULTI TRIG, MULTI ENV, TRIG POS, POLY, PORTAMENTO and
-  the LEGATO trigs are host parameters.
+- **The new parameters have no controls in the editor yet**: MULTI TRIG, MULTI ENV, TRIG POS, POLY, PORTAMENTO,
+  the LEGATO trigs and the mutes are host parameters.
+- **AUTO TRACK's note 127 can lose its note-off**, as on the unit: the OS keeps where that note came from in a byte
+  that track 1's list of held keys also writes, so after a key played alone on track 1 (note 32 or higher) the
+  note-off of a G9 held on the AUTO TRACK channel goes nowhere, until that note is played again. (With a note
+  below 32 there the OS does something else, which is not ported: the note-off then arrives as usual.)
 - **With a LEGATO trig off, two keys pressed in the same 48 samples can lose the first one's trig.** The unit
   writes a trig it does not give as "none", which takes back one still waiting for the next frame; so does the
   plug-in. A host that sends a chord's notes at one instant meets this more often than hands on a keyboard do.
@@ -123,7 +131,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 - MULTI TRIG's other two modes, SEQ START and SEQ TRNSP, are not built yet, nor MULTI MAP.
 - **SID 6581 is not in it.** Its MIXED waveform reads a table of 4096 values sampled from a real chip, which no
   formula gives, and this repository copies no table from the firmware beyond the oscillators' impulse.
-- Not built yet: the arpeggiators, swing, slide, mutes, songs, kits, the MIDI sequencer and sysex.
+- Not built yet: the arpeggiators, swing, slide, songs, kits, the MIDI sequencer and sysex. Controller 3, which
+  mutes a track on the unit, is not read.
   The four DigiPRO machines (WAVE, BBOX, DDRW, DENS) are not planned.
 - The step timing is the host's transport, not the unit's clock.
 - The analog stages after the DACs are not modelled.
@@ -136,6 +145,7 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | MULTI ENV: its level and stage, and the three tracks under it, with its four knobs and commands at random | the same | 800,000 blocks, 142 M words | 0 differ¹ |
 | The plug-in's own code: six tracks with random knobs, LFOs, notes on the tracks' and MULTI TRIG's channels, MULTI ENV, TRIG POS, bends, tempo, routing and input | both kernels, joined as below | 12 runs, 240,000 blocks, 23 M words | 0 differ¹ in 11 runs; 1 differs² |
 | The same in POLY: one instrument's six voices on the six tracks | the same | 6 runs, 120,000 blocks, 11.5 M words | 0 differ¹ |
+| The same handler with the tracks' own note-on and release running, tracks muted and opened through the OS's setter: the messages, the lists of held keys, the trig each track is left with, the mute states | the main OS's handler, voice routines and mute setter | 16 runs, 240,000 events | 0 differ (one event set aside: the unported case of AUTO TRACK's note 127 above) |
 | Where a note goes: every note-on and release the handler hands to the tracks, in order, and its counts and marks, with notes from MIDI and from the sequencer, MULTI MODE, the split, TRIG POS and the track shown changing at random | the main OS's note handler, TRIG POS setter and MULTI TRIG routines in a 68020 emulator | 180,000 events, 277,000 note-ons and releases | 0 differ |
 | A track's held keys and KIT > TRIG: what each note-on and release writes (trigs, pitch, velocity, KIT ASSIGN's KEY and VEL), the lists and PORTAMENTO's flag, on six tracks at random, notes 0 and 127 among them | the main OS's own note-on, release and setters in a 68020 emulator | 12 runs, 180,000 events | 0 differ |
 | PORTAMENTO's flag through the frames: every word of the track's block, with locks on PORT and LFOs and KIT ASSIGN rows aimed at it | the main OS's frame code (its two lines that clear PORT, the undo, the adding, the slew) | 8 runs, 400,000 frames | 0 differ |
@@ -184,7 +194,8 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
 - **KIT > TRIG in POLY.** As the OS is written, a voice takes PORTAMENTO and the LEGATO trigs of the track whose
   place it plays on, not the poly track's. Built so; whether the unit copies the settings at POLY's switch was not
   traced.
-- **The mutes.** The note handler's rules for a muted track are ported and checked, but nothing can mute one yet.
+- **A muted track's sequencer.** That its steps and locks are skipped is read from the OS (two early returns)
+  and tested in the plug-in, not run against the OS. The song's own mutes are not built.
 - **RINGMOD's EXT** takes the plug-in's input one sample late; the firmware's offset comes from buffer positions the
   emulator does not fill as the unit does.
 - What Mono Track's README lists as not verified for a single track holds here too.
@@ -211,8 +222,9 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
 - `tests/super_test.c` loads Mono Super from the bundle: its parameters, which track a note's channel and a
   parameter reach, the outputs, NEIBOR, the input, MACHINE and what an assign resets, MULTI TRIG's two modes,
   MULTI ENV, TRIG POS and its chain, a key let go under another, the LEGATO trigs, PORTAMENTO in both settings,
-  POLY, a machine change while it sounds, its state (the older versions' too: 0.1.0's loads with MULTI TRIG off,
-  as it played, 0.3.0's with PORTAMENTO ALWAYS and the LEGATO trigs on) and another sample rate.
+  the mutes (the envelope's release, MULTI TRIG, a muted track's pattern), POLY, a machine change while it
+  sounds, its state (the older versions' too: 0.1.0's loads with MULTI TRIG off, as it played, 0.3.0's with
+  PORTAMENTO ALWAYS and the LEGATO trigs on, 0.4.0's with no track muted) and another sample rate.
 - `tests/clap_test.c` and `tests/gui_test.m` are Mono Track's: they check a single track and its editor. The
   bundle lists Mono Super alone; the tests reach the single tracks through a factory of their own
   (`works.reconstruction.monosuper.tracks`), which no host asks for.

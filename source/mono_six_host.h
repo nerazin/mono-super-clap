@@ -29,7 +29,11 @@ enum { M6_TRACKS = 6, M6_OUT = 128 };
 enum { M6_SRC_MIDI = 0, M6_SRC_SEQ = 1, M6_SRC_POS = 3, M6_SRC_AUTO = 8 };   /* the handler's second argument */
 enum { M6_ALL_TRK, M6_SPLIT_KEY };
 
-typedef struct { uint8_t on, track, key, vel, src; } M6Msg;   /* on: 0x246060(track, key, vel), else 0x24b6f6(track, key) */
+/* What the handler does to a track. on 1: the note-on 0x246060(track, key, vel); 0: the release 0x24b6f6(track, key);
+ * M6_CUT: the track's trig cell set to 2, the AMP envelope's release with the held keys left as they are (a mute).
+ * r, back: what m6_voice_on or m6_voice_off made of it; M6_LATER in POLY, where the allocator picks the voice first. */
+enum { M6_CUT = 2, M6_LATER = 0xff };
+typedef struct { uint8_t on, track, key, vel, src, r; int8_t back; } M6Msg;
 
 typedef struct {
    /* settings: channels 0-15, -1 none */
@@ -38,7 +42,7 @@ typedef struct {
    int mode, split_key, split_track;
    int shown;               /* the track selected (0x224800) */
    int poly, poly_track;    /* POLY (0x2bff12, 0x2bff16): the poly track's notes go to its own voices, the others' nowhere */
-   int mute[M6_TRACKS];     /* 0x2bfeaa: 0 open, 1 muted, 2 muted with a note still held */
+   int mute[M6_TRACKS];     /* 0x2bfeaa: 0 open, 2 just muted, 1 muted and MULTI TRIG's note-offs have emptied its list */
    /* TRIG POS */
    int8_t pos[M6_TRACKS];             /* the kit's bytes (0x7002d5): the track a track's notes go on to, -1 none */
    uint8_t pos_on[M6_TRACKS];         /* 0x2bff9a */
@@ -173,8 +177,10 @@ static int m6_seq_off(MonoSixHost *c, int t, M6Msg *out, int n) {
    return n;
 }
 
-static int m6_put(M6Msg *out, int n, int on, int t, int key, int vel, int src) {
-   if (n < M6_OUT) out[n] = (M6Msg){(uint8_t)on, (uint8_t)t, (uint8_t)key, (uint8_t)vel, (uint8_t)src};
+static int m6_put(MonoSixHost *c, M6Msg *out, int n, int on, int t, int key, int vel, int src) {
+   int back = -1;
+   const int r = c->poly ? M6_LATER : on == M6_CUT ? 0 : on ? m6_voice_on(c, t, key) : m6_voice_off(c, t, key, &back);
+   if (n < M6_OUT) out[n] = (M6Msg){(uint8_t)on, (uint8_t)t, (uint8_t)key, (uint8_t)vel, (uint8_t)src, (uint8_t)r, (int8_t)back};
    return n + 1;
 }
 
@@ -185,7 +191,7 @@ static int m6_put(M6Msg *out, int n, int on, int t, int key, int vel, int src) {
  * track's sequencer holds. */
 static int m6_track(MonoSixHost *c, int t, int key, int vel, int src, M6Msg *out, int n) {
    const int outside = (src & 7) == 0;
-   if (c->poly) return t == c->poly_track ? m6_put(out, n, vel != 0, t, key, vel, src) : n;   /* its allocator takes it from there */
+   if (c->poly) return t == c->poly_track ? m6_put(c, out, n, vel != 0, t, key, vel, src) : n;   /* its allocator takes it from there */
    if (c->pos_on[t] && (outside || src == M6_SRC_SEQ))
       for (int i = 0; i < M6_TRACKS; ++i) {
          if (c->to[t][i] == -1) continue;
@@ -205,28 +211,42 @@ static int m6_track(MonoSixHost *c, int t, int key, int vel, int src, M6Msg *out
    int *held = &c->held[t][key];
    if (vel) {
       if (outside) n = m6_seq_off(c, t, out, n);
-      if (++*held != 1) n = m6_put(out, n, 0, t, key, 0, src);   /* still held: let go first */
+      if (++*held != 1) n = m6_put(c, out, n, 0, t, key, 0, src);   /* still held: let go first */
       if (outside) ++c->keys[t];
-      return m6_put(out, n, 1, t, key, vel, src);
+      return m6_put(c, out, n, 1, t, key, vel, src);
    }
    if (outside && --c->keys[t] < 0) c->keys[t] = 0;
-   if (--*held == 0) n = m6_put(out, n, 0, t, key, 0, src);
+   if (--*held == 0) n = m6_put(c, out, n, 0, t, key, 0, src);
    if (*held < 0) *held = 0;
    return n;
 }
 
 /* MULTI TRIG's tracks: all six, or SPLIT KEY's side of the keyboard. A muted
- * track gets no note-on; a note-off passes one that is muted with a note held.
- * shortcut: the OS then turns that state 2 into 1 once the track's own list is empty (0x2c010e); port it with the mutes. */
+ * track gets no note-on. A mute begins as state 2, in which note-offs still pass, and becomes state 1 at the first one
+ * that leaves the track with no key held.
+ * shortcut: in POLY the list is the allocator's to empty, after this; state 2 then lasts one note-off longer. */
 static int m6_multi(MonoSixHost *c, int key, int vel, M6Msg *out, int n) {
    int from = 0, to = M6_TRACKS;
    if (c->mode == M6_SPLIT_KEY) { if (key < c->split_key) to = c->split_track; else from = c->split_track; }
    for (int t = from; t < to; ++t)
-      if (vel ? c->mute[t] == 0 : c->mute[t] != 1) n = m6_note(c, c->base + t, key, vel, M6_SRC_AUTO, out, n);
+      if (vel ? c->mute[t] == 0 : c->mute[t] != 1) {
+         n = m6_note(c, c->base + t, key, vel, M6_SRC_AUTO, out, n);
+         if (!vel && c->mute[t] == 2 && c->count[t] == 0) c->mute[t] = 1;
+      }
    if (c->mode != M6_ALL_TRK) return n;
    if (vel) { c->env = 1; ++c->multi_held; }
    else if (--c->multi_held == 0) c->env = 2;
    return n;
+}
+
+/* A track muted or opened (0x247a94; mute mode's keys, and controller 3 on the track's channel). Muting ends the notes
+ * the track's sequencer holds; with none held it releases the AMP envelope whatever holds it, a key from outside too.
+ * A muted track's sequencer plays no step and sets no lock (0x234062, 0x2313c4); notes on its own channel still play. */
+static int m6_mute(MonoSixHost *c, int t, int on, M6Msg *out, int n) {
+   if (!on) { c->mute[t] = 0; return n; }
+   c->mute[t] = 2;
+   if (c->seq_n[t] && *c->seq_n[t]) return m6_seq_off(c, t, out, n);
+   return m6_put(c, out, n, M6_CUT, t, 0, 0, M6_SRC_SEQ);
 }
 
 /* The note handler: a note-on (vel > 0) or note-off on MIDI channel ch from
@@ -240,9 +260,15 @@ static int m6_note(MonoSixHost *c, int ch, int key, int vel, int src, M6Msg *out
          if (!vel) {
             if (c->auto_key[key] < 0) return n;
             c->auto_key[key] = -1;
+            /* The OS keeps each such note's source for its note-off, and note 127's in the byte that is index -1 of
+               track 1's list: a key played alone on track 1 since has put its number there. From 32 up that reads as a
+               MIDI track, and the note-off is lost: the track's note 127 hangs until it is played again.
+               shortcut: a number below 32 there is taken as it was; the OS's handler takes other ways with it, not traced. */
+            if (key == 127 && (c->high[0] & 0xe0)) return n;
             return m6_note(c, c->auto_ch_of[key], key, 0, M6_SRC_AUTO, out, n);
          }
          c->auto_key[key] = (int8_t)key;
+         if (key == 127) c->high[0] = M6_SRC_AUTO;   /* where the OS keeps this note's source: track 1's list at index -1 */
          c->auto_ch_of[key] = (int8_t)(c->base + c->shown);
          return m6_note(c, c->base + c->shown, key, vel, M6_SRC_AUTO, out, n);
       }

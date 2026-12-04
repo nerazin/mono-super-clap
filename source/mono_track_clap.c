@@ -94,7 +94,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.4.0"
+#define MT_VERSION "0.5.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -599,6 +599,7 @@ static void voice_release(Voice *v) {
 }
 static int su_voice_on(void *super, const Plugin *s, const Voice *v, int key);   /* in Mono Super: the unit's own list of a track's held notes */
 static int su_voice_off(void *super, const Plugin *s, const Voice *v, int key, int *back);
+static bool su_muted(void *super, const Plugin *s);
 /* A note-on also sets KIT ASSIGN's KEY and VEL (0x246060). trigs: MIDI TRIGS' for a host's note, all three for the sequencer's. */
 static void voice_on(Plugin *s, Voice *v, int key, int vel, unsigned trigs) {
    if (s->super) {   /* the unit's list, and KIT > TRIG's LEGATO TRIG MODES: each trig the note may give is written, given or not */
@@ -777,6 +778,11 @@ static void seq_msg(Plugin *s, MtMsg m) {
 /* The playhead reaches a step (0x234062, its messages sent as 0x23901e sends them): its locks, then its notes and trigs,
  * which go where MIDI in's go. Locks end at an AMP trig. */
 static void seq_step(Plugin *s, int step) {
+   if (s->super && su_muted(s->super, s)) {   /* a muted track's step sets no lock and plays nothing (0x2313c4, 0x234062) */
+      s->seq_step = step;
+      atomic_store_explicit(&s->ui.step, step, memory_order_relaxed);
+      return;
+   }
    const MtPattern *q = pat_now(s);
    const unsigned bits = pat_bits(q, step);
    seq_apply(s, step, bits & MT_TRIG_AMP, false);

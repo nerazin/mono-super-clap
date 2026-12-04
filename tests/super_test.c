@@ -24,7 +24,7 @@
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
 enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO,
-       MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, PORTA = TRIG_POS + TRACKS, LEGATO = PORTA + TRACKS, OWNED = LEGATO + 3 * TRACKS,
+       MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, PORTA = TRIG_POS + TRACKS, LEGATO = PORTA + TRACKS, MUTE = LEGATO + 3 * TRACKS, OWNED = MUTE + TRACKS,
        AMP_DEC = 10, AMP_REL = 11, AMP_PORT = 15, LEVEL = 56, FRAMES = 22050 };
 enum { SAW = 2, PULS = 3, THRU = 8, VO6 = 15 };
 #define T(t, id) ((t) * STRIDE + (id))
@@ -76,6 +76,7 @@ static double get(const clap_plugin_t *p, int id) {
 }
 /* FRAMES frames: a note on `channel` from frame 64 (none for key -1), noise at the input if asked. out: six channels, A-F. */
 static float out[6][FRAMES];
+static int playing;   /* the transport runs, from beat 0 at each render */
 static void render(const clap_plugin_t *p, int channel, int key, int noise) {
    static float in[2][FRAMES];
    uint32_t seed = 7;
@@ -97,6 +98,12 @@ static void render(const clap_plugin_t *p, int channel, int key, int noise) {
       memset(&pr, 0, sizeof pr);
       pr.frames_count = FRAMES - done_ < 64 ? (uint32_t)(FRAMES - done_) : 64;
       pr.steady_time = -1;
+      clap_event_transport_t tr;
+      memset(&tr, 0, sizeof tr);
+      tr.tempo = 120;
+      tr.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
+      tr.song_pos_beats = (clap_beattime)llround(done_ * (120 / 60.0 / 44100.0) * CLAP_BEATTIME_FACTOR);
+      if (playing) pr.transport = &tr;
       pr.audio_outputs = ob;
       pr.audio_outputs_count = 3;
       pr.audio_inputs = &ib;
@@ -319,6 +326,7 @@ int main(int argc, char **argv) {
       set(p, OWN + TRIG_POS + 3, 6);
       set(p, OWN + PORTA + 2, 0);
       set(p, OWN + LEGATO + TRACKS + 4, 0);
+      set(p, OWN + MUTE + 4, 1);
       Buffer a = {0}, b = {0};
       clap_ostream_t os = {&a, buf_write};
       clap_istream_t is = {&a, buf_read};
@@ -332,6 +340,7 @@ int main(int argc, char **argv) {
       CHECK(get(q, OWN + MULTI_CH) == 12 && get(q, OWN + MULTI_MODE) == 1 && get(q, OWN + SPLIT_KEY) == 48 && get(q, OWN + SPLIT_TRACK) == 2
             && get(q, OWN + MENV_ATK) == 33 && get(q, OWN + MENV_REL) == 44 && get(q, OWN + TRIG_POS + 3) == 6, "MULTI TRIG and TRIG POS after the load");
       CHECK(get(q, OWN + PORTA + 2) == 0 && get(q, OWN + PORTA + 3) == 1 && get(q, OWN + LEGATO + TRACKS + 4) == 0 && get(q, OWN + LEGATO + 4) == 1, "KIT > TRIG after the load");
+      CHECK(get(q, OWN + MUTE + 4) == 1 && get(q, OWN + MUTE + 3) == 0, "the mutes after the load");
       static float first[6][FRAMES];
       render(p, 0, 60, 0);
       memcpy(first, out, sizeof first);
@@ -351,9 +360,10 @@ int main(int argc, char **argv) {
          free(bad.data);
       }
       {  /* older states: Mono Track 0.24.0's (version 1) ends before AUTO TRACK CH, Mono Super 0.1.0's (version 2) with it,
-            0.2.0's and 0.3.0's (version 3) before KIT > TRIG. What they lack: the channels off, as they played, the rest as a new kit. */
-         for (int version = 1; version <= 3; ++version) {
-            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : PORTA), from = 8 + 8 * (uint64_t)OWNED;
+            0.2.0's and 0.3.0's (version 3) before KIT > TRIG, 0.4.0's (version 4) before the mutes. What they lack: the
+            channels off, as they played, the rest as a new kit. */
+         for (int version = 1; version <= 4; ++version) {
+            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : MUTE), from = 8 + 8 * (uint64_t)OWNED;
             Buffer old = {malloc(a.size), cut + a.size - from, 0, a.size};
             memcpy(old.data, a.data, cut);
             memcpy(old.data + cut, a.data + from, a.size - from);
@@ -362,8 +372,10 @@ int main(int argc, char **argv) {
             CHECK(state->load(q, &is) && get(q, OWN + AUTO) == (version == 1 ? 0 : 1) && get(q, OWN + ROUTING) == 1, "version %d: auto track channel %g", version, get(q, OWN + AUTO));
             if (version < 3) CHECK(get(q, OWN + MULTI_CH) == 0 && get(q, OWN + MULTI_MODE) == 0 && get(q, OWN + SPLIT_KEY) == 60 && get(q, OWN + MENV_SUS) == 127
                   && get(q, OWN + TRIG_POS + 3) == 0 && get(q, OWN + POLY) == 0, "version %d: MULTI TRIG CH %g", version, get(q, OWN + MULTI_CH));
-            else CHECK(get(q, OWN + MULTI_CH) == 12 && get(q, OWN + TRIG_POS + 3) == 6, "version 3 keeps MULTI TRIG and TRIG POS");
-            CHECK(get(q, OWN + PORTA + 2) == 1 && get(q, OWN + LEGATO + TRACKS + 4) == 1, "version %d: KIT > TRIG as a new kit's", version);
+            else CHECK(get(q, OWN + MULTI_CH) == 12 && get(q, OWN + TRIG_POS + 3) == 6, "version %d keeps MULTI TRIG and TRIG POS", version);
+            if (version < 4) CHECK(get(q, OWN + PORTA + 2) == 1 && get(q, OWN + LEGATO + TRACKS + 4) == 1, "version %d: KIT > TRIG as a new kit's", version);
+            else CHECK(get(q, OWN + PORTA + 2) == 0 && get(q, OWN + LEGATO + TRACKS + 4) == 0, "version 4 keeps KIT > TRIG");
+            CHECK(get(q, OWN + MUTE + 4) == 0, "version %d: no track muted", version);
             free(old.data);
          }
          a.pos = 0;
@@ -531,6 +543,71 @@ int main(int argc, char **argv) {
       CHECK(over > 3 * crossings(0), "ONLY LEGATO: a note over a held one glides: %d crossings, %d played alone", over, crossings(0));
       done(p);
    }
+   {  /* the mutes */
+      const clap_plugin_t *p = create(44100);
+      const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
+      set(p, OWN + ROUTING, 2);
+      set(p, OWN + AUTO, 0);
+      set(p, OWN + MULTI_CH, 8);
+      for (int t = 0; t < TRACKS; ++t) { set(p, T(t, AMP_DEC), 127); set(p, T(t, AMP_REL), 0); }
+      render(p, 0, 60, 0);
+      CHECK(tail(0) > 1e-3, "a held key sounds: %g", tail(0));
+      set(p, OWN + MUTE + 0, 1);
+      render(p, 0, -1, 0);
+      CHECK(tail(0) < 1e-5, "muting a track releases its envelope: %g", tail(0));
+      render(p, 0, 62, 0);
+      CHECK(tail(0) > 1e-3, "a muted track still plays its own channel's notes: %g", tail(0));
+      note_off(p, 0, 60); note_off(p, 0, 62);
+      render(p, 0, -1, 0);
+      set(p, OWN + MUTE + 2, 1);
+      render(p, 7, 60, 0);
+      CHECK(loud() == 0x3a, "MULTI TRIG plays the tracks that are not muted: outputs %x", loud());
+      note_off(p, 7, 60);
+      set(p, OWN + MUTE + 0, 0);
+      set(p, OWN + MUTE + 2, 0);
+      render(p, 7, 60, 0);
+      CHECK(loud() == 0x3f, "and all six once they are open: outputs %x", loud());
+      note_off(p, 7, 60);
+      render(p, 0, -1, 0);
+      {  /* track 1 with pattern A01, a note on every step: its state replaced by a version 11 one */
+         enum { P11 = 5 * 8 + 2 + 64 * (1 + 5 + 56), SIZE = 8 + 8 * NPARAM + 5 + P11 };
+         Buffer a = {0};
+         clap_ostream_t os = {&a, buf_write};
+         CHECK(state->save(p, &os), "save");
+         const uint64_t at = 8 + 8 * (uint64_t)OWNED, len = a.data[at] | (uint64_t)a.data[at + 1] << 8 | (uint64_t)a.data[at + 2] << 16 | (uint64_t)a.data[at + 3] << 24;
+         Buffer b = {calloc(1, a.size - len + SIZE), a.size - len + SIZE, 0, a.size - len + SIZE};
+         memcpy(b.data, a.data, at);
+         uint8_t *t = b.data + at + 4, *q = t + 8 + 8 * NPARAM + 5;
+         for (int i = 0; i < 4; ++i) b.data[at + i] = (uint8_t)((uint32_t)SIZE >> (8 * i));
+         memcpy(t, a.data + at + 4, 4);
+         t[7] = 11;
+         for (int i = 0; i < NPARAM; ++i) { const double v = get(p, T(0, i)); memcpy(t + 8 + 8 * i, &v, 8); }
+         q[-2] = 1;   /* one pattern, A01 */
+         for (int k = 0; k < 5; ++k) if (k != 3) q[8 * k] = q[8 * k + 1] = 0xff;   /* AMP, FILT, LFO and the trig itself on steps 1-16 */
+         q[40] = 16;
+         memset(q + 42, 0xff, 64 * 6 + 64 * 56);
+         memset(q + 42, 60, 16);
+         memcpy(t + SIZE, a.data + at + 4 + len, a.size - at - 4 - len);
+         clap_istream_t is = {&b, buf_read};
+         CHECK(state->load(p, &is), "load a pattern into track 1");
+         free(a.data);
+         free(b.data);
+      }
+      set(p, T(0, AMP_DEC), 40);
+      playing = 1;
+      render(p, 0, -1, 0);
+      const double plays = rms(0);
+      CHECK(plays > 1e-3 && loud() == 0x01, "track 1's pattern plays: %g, outputs %x", plays, loud());
+      set(p, OWN + MUTE + 0, 1);
+      render(p, 0, -1, 0);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) < 1e-3 * plays, "a muted track's pattern plays nothing: %g of %g", rms(0), plays);
+      set(p, OWN + MUTE + 0, 0);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) > 0.5 * plays, "and plays again once open: %g of %g", rms(0), plays);
+      playing = 0;
+      done(p);
+   }
    {  /* POLY: the track shown plays on all six, a voice a track */
       const clap_plugin_t *p = create(44100);
       set(p, OWN + ROUTING, 2);
@@ -601,6 +678,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, POLY, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the mutes, POLY, state and rates");
    return 0;
 }
