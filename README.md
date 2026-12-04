@@ -81,8 +81,8 @@ here.
   - **n SCALE**: `---`, the sum of both; **FIX**, only the track's own (for a track of drums, which a transposed
     pattern should leave alone); **MAJ** and **MIN**, the sum, and a note that then lies off the major or minor
     scale of **n KEY** plays a semitone lower.
-  - They move the notes a track plays, from the sequencer and from outside alike; a note moved out of the MIDI range
-    is not played. TRIG POS passes a note on as it came, and each track it reaches transposes it its own way.
+  - They move the notes a track plays, from the sequencer and from outside alike, and a step's pitch that comes
+    with no trig; a note moved out of the MIDI range is not played. TRIG POS passes a note on as it came, and each track it reaches transposes it its own way.
   - A change waits until the track has no key held, so a held note is let go as the note it began as.
 - **MUTE** (per track): the unit's mute. A muted track's sequencer plays no step and sets no lock, and MULTI TRIG
   passes it by. Muting ends the notes its sequencer holds; if it holds none, the AMP envelope is released, a key
@@ -173,7 +173,7 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | MULTI ENV: its level and stage, and the three tracks under it, with its four knobs and commands at random | the same | 800,000 blocks, 142 M words | 0 differ¹ |
 | The plug-in's own code: six tracks with random knobs, LFOs, notes on the tracks' and MULTI TRIG's channels, MULTI ENV, TRIG POS, bends, tempo, routing and input | both kernels, joined as below | 12 runs, 240,000 blocks, 23 M words | 0 differ¹ in 11 runs; 1 differs² |
 | The same in POLY: one instrument's six voices on the six tracks | the same | 6 runs, 120,000 blocks, 11.5 M words | 0 differ¹ |
-| The same handler with the tracks' own note-on and release running, tracks muted and opened through the OS's setter, and TRANSPOSE's settings changing at random: the messages, the lists of held keys, the trig each track is left with, the mute states, what moves each track's notes | the main OS's handler, voice routines, mute setter and transpose routines | 16 runs, 240,000 events | 0 differ (two events set aside: the unported case of AUTO TRACK's note 127 above) |
+| The same handler with the tracks' own note-on and release running, tracks muted and opened through the OS's setter, TRANSPOSE's settings changing at random and steps' pitches sent alone: the messages, the lists of held keys, the trig each track is left with, the mute states, what moves each track's notes | the main OS's handler, voice routines, mute setter and transpose routines | 16 runs, 240,000 events | 0 differ (two events set aside: the unported case of AUTO TRACK's note 127 above) |
 | Where a note goes: every note-on and release the handler hands to the tracks, in order, and its counts and marks, with notes from MIDI and from the sequencer, MULTI MODE, the split, TRIG POS and the track shown changing at random | the main OS's note handler, TRIG POS setter and MULTI TRIG routines in a 68020 emulator | 180,000 events, 277,000 note-ons and releases | 0 differ |
 | A track's held keys and KIT > TRIG: what each note-on and release writes (trigs, pitch, velocity, KIT ASSIGN's KEY and VEL), the lists and PORTAMENTO's flag, on six tracks at random, notes 0 and 127 among them | the main OS's own note-on, release and setters in a 68020 emulator | 12 runs, 180,000 events | 0 differ |
 | PORTAMENTO's flag through the frames: every word of the track's block, with locks on PORT and LFOs and KIT ASSIGN rows aimed at it | the main OS's frame code (its two lines that clear PORT, the undo, the adding, the slew) | 8 runs, 400,000 frames | 0 differ |

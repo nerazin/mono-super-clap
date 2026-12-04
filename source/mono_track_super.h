@@ -118,6 +118,7 @@ static void su_pattern_sync(Super *u);
 static void su_scene_sync(Super *u);
 static void su_set(Super *u, int k, double x) {
    x = clamp(x, 0, su_hi(k));
+   if (k >= SU_TR) su_scene_sync(u);   /* first what a load or another pattern put there: the move is of that */
    atomic_store_explicit(&u->value[k], to_bits(x), memory_order_relaxed);
    if (k >= SU_PAT_BANK && k < SU_TR) su_pattern_sync(u);
    if (k >= SU_PAT_BANK) su_scene_sync(u);   /* a setting moved, or another pattern's are the ones to show */
@@ -510,6 +511,7 @@ static int su_voice_off(void *super, const Plugin *s, const Voice *v, int key, i
    const int note = m6_moved(&u->cpu, su_list(s, v), key);
    return note < 0 ? 0 : m6_voice_off(&u->cpu, su_list(s, v), note, back);
 }
+static int su_seq_pitch(void *super, const Plugin *s, int note) { return m6_moved(&((Super *)super)->cpu, s->base / SU_STRIDE, note); }
 static bool su_muted(void *super, const Plugin *s) { return ((Super *)super)->cpu.mute[s->base / SU_STRIDE] != 0; }
 
 /* A parameter event goes to its track with the track's own id; a note where the unit's handler sends it. */

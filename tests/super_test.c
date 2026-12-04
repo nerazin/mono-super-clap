@@ -143,8 +143,9 @@ static int crossings(int c) { int n = 0; for (int i = 65; i < 4064; ++i) n += (o
 static double rms(int c) { double s = 0; for (int i = 0; i < FRAMES; ++i) s += (double)out[c][i] * out[c][i]; return sqrt(s / FRAMES); }
 /* which of the six outputs carry sound, a bit each */
 static int loud(void) { int m = 0; for (int c = 0; c < 6; ++c) m |= (rms(c) > 1e-4) << c; return m; }
-/* Track 1 gets pattern A01 with a note on every step and the length given: its state replaced by a version 11 one. */
-static void load_pattern(const clap_plugin_t *p, int length) {
+/* Track 1 gets pattern A01 with the length given: its state replaced by a version 11 one. slide < 0: `note` on every
+ * step. Else `note` on step 1 and, on step 3, the pitch `slide` alone, with no trig. */
+static void load_notes(const clap_plugin_t *p, int length, int note, int slide) {
    const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
    enum { P11 = 5 * 8 + 2 + 64 * (1 + 5 + 56), SIZE = 8 + 8 * NPARAM + 5 + P11 };
    Buffer a = {0};
@@ -159,10 +160,12 @@ static void load_pattern(const clap_plugin_t *p, int length) {
    t[7] = 11;
    for (int i = 0; i < NPARAM; ++i) { const double v = get(p, T(0, i)); memcpy(t + 8 + 8 * i, &v, 8); }
    q[-2] = 1;   /* one pattern, A01 */
-   for (int k = 0; k < 5; ++k) if (k != 3) q[8 * k] = q[8 * k + 1] = 0xff;   /* AMP, FILT, LFO and the trig itself on steps 1-16 */
+   for (int k = 0; k < 5; ++k) if (k != 3) q[8 * k] = slide < 0 ? 0xff : 1, q[8 * k + 1] = slide < 0 ? 0xff : 0;   /* AMP, FILT, LFO and the trig itself */
+   if (slide >= 0) q[8 * 4] |= 4;   /* step 3: a trigless trig */
    q[40] = (uint8_t)length;
    memset(q + 42, 0xff, 64 * 6 + 64 * 56);
-   memset(q + 42, 60, 16);
+   memset(q + 42, note, 16);
+   if (slide >= 0) { memset(q + 43, 0xff, 15); q[42 + 2] = (uint8_t)slide; }
    memcpy(t + SIZE, a.data + at + 4 + len, a.size - at - 4 - len);
    clap_istream_t is = {&b, buf_read};
    CHECK(state->load(p, &is), "load a pattern into track 1");
@@ -170,6 +173,7 @@ static void load_pattern(const clap_plugin_t *p, int length) {
    free(b.data);
 }
 /* The length of track 2's pattern A01, from its state: 78 parameters, eight trig bytes, then the length. */
+static void load_pattern(const clap_plugin_t *p, int length) { load_notes(p, length, 60, -1); }
 static int length_of_track_2(const clap_plugin_t *p) {
    const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
    Buffer a = {0};
@@ -681,6 +685,22 @@ int main(int argc, char **argv) {
       q->reset(q);
       render(q, 0, 48, 0);
       CHECK(!memcmp(plain, out[0], sizeof plain), "pattern A04's +12 plays C3 as C4");
+      done(p);
+      done(q);
+      /* a step's pitch alone is transposed too */
+      p = create(44100);
+      q = create(44100);
+      for (int i = 0; i < 2; ++i) { const clap_plugin_t *x = i ? q : p; set(x, OWN + ROUTING, 2); set(x, T(0, AMP_DEC), 127); }
+      load_notes(p, 16, 60, 67);
+      load_notes(q, 16, 48, 55);
+      set(q, OWN + TR_TRACK + 0, 64 + 12);
+      playing = 1;
+      render(p, 0, -1, 0);
+      memcpy(plain, out[0], sizeof plain);
+      CHECK(crossings(0) > 0 && rms(0) > 1e-3, "the pattern sounds");
+      render(q, 0, -1, 0);
+      playing = 0;
+      CHECK(!memcmp(plain, out[0], sizeof plain), "C3 then G3 alone at +12 sound as C4 then G4 alone");
       done(p);
       done(q);
       /* in POLY every voice takes the poly track's transpose */

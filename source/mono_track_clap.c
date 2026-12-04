@@ -94,7 +94,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.7.0"
+#define MT_VERSION "0.7.1"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -600,6 +600,7 @@ static void voice_release(Voice *v) {
 static int su_voice_on(void *super, const Plugin *s, const Voice *v, int *key);   /* in Mono Super: the unit's own list of a track's held notes */
 static int su_voice_off(void *super, const Plugin *s, const Voice *v, int key, int *back);
 static bool su_muted(void *super, const Plugin *s);
+static int su_seq_pitch(void *super, const Plugin *s, int note);
 /* A note-on also sets KIT ASSIGN's KEY and VEL (0x246060). trigs: MIDI TRIGS' for a host's note, all three for the sequencer's. */
 static void voice_on(Plugin *s, Voice *v, int key, int vel, unsigned trigs) {
    if (s->super) {   /* the unit's list, and KIT > TRIG's LEGATO TRIG MODES: each trig the note may give is written, given or not */
@@ -770,7 +771,10 @@ static void seq_msg(Plugin *s, MtMsg m) {
    switch (m.kind) {
    case MT_MSG_ON: if (s->super) su_seq_note(s->super, s, m.a, 100); else note_play(s, m.a, 100, PEND_ON | PEND_FILT | PEND_LFO); break;
    case MT_MSG_OFF: if (s->super) su_seq_note(s->super, s, m.a, 0); else note_off(s, m.a); break;
-   case MT_MSG_PITCH: v->note = m.a; break;
+   case MT_MSG_PITCH: {   /* in Mono Super moved by TRANSPOSE as a note is, and dropped if that takes it out of range (0x24bb50) */
+      const int note = s->super ? su_seq_pitch(s->super, s, m.a) : m.a;
+      if (note >= 0) v->note = note;
+   } break;
    case MT_MSG_TRIGS: voice_trig(v, (m.a & MT_TRIG_AMP ? PEND_ON : 0u) | (m.a & MT_TRIG_FILT ? PEND_FILT : 0u) | (m.a & MT_TRIG_LFO ? PEND_LFO : 0u)); break;
    default: v->pending = (v->pending & ~(unsigned)PEND_ON) | PEND_OFF; v->gate = false; break;
    }
