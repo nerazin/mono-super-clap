@@ -1027,9 +1027,13 @@ int main(int argc, char **argv) {
       for (int t = 0; t < TRACKS; ++t) { set(p, T(t, AMP_DEC), 127); set(p, T(t, AMP_REL), 0); }
       render(p, 0, 60, 0);
       CHECK(tail(0) > 1e-3, "a held key sounds: %g", tail(0));
-      set(p, OWN + MUTE + 0, 1);
+      midi_now(p, 0xb0, 3, 127);
+      CHECK(get(p, OWN + MUTE + 0) == 1, "controller 3 on a track's channel mutes it: %g", get(p, OWN + MUTE + 0));
       render(p, 0, -1, 0);
       CHECK(tail(0) < 1e-5, "muting a track releases its envelope: %g", tail(0));
+      midi_now(p, 0xb0, 3, 0);
+      CHECK(get(p, OWN + MUTE + 0) == 0, "and at 0 opens it: %g", get(p, OWN + MUTE + 0));
+      set(p, OWN + MUTE + 0, 1);
       render(p, 0, 62, 0);
       CHECK(tail(0) > 1e-3, "a muted track still plays its own channel's notes: %g", tail(0));
       note_off(p, 0, 60); note_off(p, 0, 62);

@@ -15,6 +15,7 @@
 #include "../source/mono_six_host.h"
 #define ENV_HASH 0xb47512e3u
 #define NOTE_HASH 0xc3482e9fu
+static MfPitch trn0;   /* no transpose glide: it stays at 0 */
 #define TRIG_HASH 0x3bdfb740u
 
 /* Mono Super's own: MULTI ENV on a kernel, and where a note goes. Both ran against the firmware and the main OS from
@@ -552,7 +553,7 @@ static void amp_filt(void) {
             const int32_t to = (notes[j][1] << 11) / 12;
             mf_pitch_reset(&p, (notes[j][0] << 11) / 12);
             long n = 0;
-            do { mf_pitch(&p, to, 64 << 16, k << 16 | 0xc000, 24 * bpm, 64 << 16, 0); ++n; } while (p.start != p.target && n < 300000);
+            do { mf_pitch(&p, &trn0, to, 64 << 16, k << 16 | 0xc000, 24 * bpm, 64 << 16, 0, 0, 0); ++n; } while (p.start != p.target && n < 300000);
             const double want = mu_value(MU_PORT, k << 16 | 0xc000, 0) * 240 / bpm * 44100 / 16;
             if (!k) { near_to("PORT 0", j, n, 2, 0); near_to("PORT 0 has no length", j, want, 0, 0); }
             else near_to("PORT", 1000 * bpm + 10 * k + j, n, want, 1.1 + 0.012 * want);
@@ -821,9 +822,9 @@ static void efx_syn(void) {
          double st[2];
          for (int j = 0; j < 2; ++j) {
             mf_pitch_reset(&p, 0x3000);
-            const int at = mf_pitch(&p, 0x3000, 64 << 16, 0, 2880, j ? hi : lo, 0);
+            const int at = mf_pitch(&p, &trn0, 0x3000, 64 << 16, 0, 2880, j ? hi : lo, 0, 0, 0);
             mf_pitch_reset(&p, 0x3000);
-            st[j] = (at - mf_pitch(&p, 0x3000, 64 << 16, 0, 2880, rest, 0)) * 12 / 2048.0;
+            st[j] = (at - mf_pitch(&p, &trn0, 0x3000, 64 << 16, 0, 2880, rest, 0, 0, 0)) * 12 / 2048.0;
          }
          const MuKind kind = wave < 6 ? MU_DPTH : wave == 10 ? MU_DPTH_RND : wave & 1 ? MU_DPTH_DOWN : MU_DPTH_UP;
          const double want = mu_value(kind, depth << 16, range << 16), slack = 0.012 + 0.03 * fabs(want);

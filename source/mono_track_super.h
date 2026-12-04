@@ -699,6 +699,12 @@ static void su_event(Super *u, const clap_event_header_t *h) {
       su_cpu_sync(u);
       if ((e->data[0] & 0xf0) == 0xe0) su_stick(u, channel, -1, (e->data[2] & 0x7f) * 2 + ((e->data[1] & 0x7f) >> 6));
       else if ((e->data[0] & 0xf0) == 0xb0 && (e->data[1] == 1 || e->data[1] == 2)) su_stick(u, channel, e->data[1] == 1 ? MT_JOY_U : MT_JOY_D, e->data[2] & 0x7f);
+      else if ((e->data[0] & 0xf0) == 0xb0 && e->data[1] == 3 && channel < SU_TRACKS) {   /* controller 3 on a track's channel mutes it, 0 opens it (0x24bb50) */
+         atomic_store_explicit(&u->value[SU_MUTE + channel], to_bits((e->data[2] & 0x7f) != 0), memory_order_relaxed);
+         atomic_store(&u->stale, true);
+         if (u->host->request_callback) u->host->request_callback(u->host);
+         su_cpu_sync(u);
+      }
       return;
    }
    int vel = 0;

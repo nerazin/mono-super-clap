@@ -51,7 +51,8 @@ enum {
    W_BASE = 8, W_WDTH, W_HPQ, W_LPQ, W_FATK, W_FDEC, W_BOFS, W_WOFS,
    W_EQF = 16, W_EQG, W_SRR, W_DTIM, W_DSND, W_DFB, W_DBAS, W_DWID,
    W_MATK = 24, W_MDEC, W_MSUS, W_MREL,   /* MULTI ENV, read on a kernel's first track (mono_six.h) */
-   W_PMOD = 30, W_LEVEL = 31, W_FTRIG = 32, W_MCMD = 33, W_RECIP = 35, W_ROUTE = 37, W_MTUNE = 38,
+   W_MPORT = 28,                          /* its PORT: the speed of the transpose's glide */
+   W_PMOD = 30, W_LEVEL = 31, W_FTRIG = 32, W_MCMD = 33, W_TRN = 34, W_RECIP = 35, W_ROUTE = 37, W_MTUNE = 38,
    W_NOTE = 40, W_PITCH = 41, W_TICK = 42, W_SYN = 44, MT_WORDS = 52
 };
 #define MT_LP_KEY (1 << 9)    /* word 37: the low-pass follows the pitch */
@@ -80,7 +81,7 @@ typedef struct {
    int init;                    /* an FX machine's init routine is still to run (it reads the SYN words) */
    int32_t in[2][MT_FRAMES];    /* an FX machine's input for the next block, and RINGMOD's EXT */
    int32_t ext[2][MT_FRAMES];
-   MfPitch glide;
+   MfPitch glide, trn;   /* the note's glide, and the transpose's (words 34 and 28) */
    int32_t fenv, fstage;        /* filter envelope: X:$5db, Y:$5db */
    MonoCore filter;
    MfAmp amp;
@@ -113,6 +114,7 @@ static void mt_reset(MonoTrack *t, int machine, int32_t word) {
    md_reset(&t->delay);
    sr_reset(&t->srr);
    mf_pitch_reset(&t->glide, word);
+   mf_pitch_reset(&t->trn, 0);
    if (MT_FX(machine) || machine == MT_VO6) t->init = 1;   /* VO-6's init reads its knobs too */
    else if (machine >= MT_STAT) mf_init(&t->fm, machine - MT_STAT);
    else if (machine >= MT_SAW) ms_init(&t->sw, machine - MT_SAW);
@@ -299,7 +301,7 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
    /* X:$1, the pitch's +-2 semitones: the 8th SYN knob (TUNE), or 64 when the
     * track reads the aux buffer or a bus (P:$11b; an FX machine's 8th knob is INP) */
    const int32_t tune = w[W_ROUTE] & 0x18 ? 0x400000 : syn[7];
-   const int32_t pitch = mf_pitch(&t->glide, w[W_PITCH], tune, w[W_PORT], w[W_TICK], w[W_PMOD], w[W_MTUNE]);
+   const int32_t pitch = mf_pitch(&t->glide, &t->trn, w[W_PITCH], tune, w[W_PORT], w[W_TICK], w[W_PMOD], w[W_MTUNE], w[W_TRN], w[W_MPORT]);
 
    /* the machine */
    int32_t x[2][MT_FRAMES];

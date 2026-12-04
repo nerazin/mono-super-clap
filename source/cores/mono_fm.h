@@ -152,13 +152,16 @@ static void mf_tables(void) {
  * eighth word) times the tick (block word 42, 24 x BPM), so its length is in
  * beats: about 0.0036 x 2^(13 PORT/128) beats for the whole way. With PORT
  * at 0 a new note is reached in two blocks: 127/128 of the way, then the
- * rest. The kernel's second glide (words 34 and 28, the MULTI TRIG
- * transpose) is left out: with word 34 at 0 it adds nothing. */
+ * rest. Beside it the kernel runs a second glide of the same kind (trn): to
+ * block word 34, MULTI TRIG's transpose of the sequencer's notes, at the
+ * speed of word 28, MULTI ENV's PORT. It is added to the pitch, saturated
+ * to 48 bits; with word 34 at 0 it adds nothing. */
 typedef struct { mf_acc now; int32_t start, target; } MfPitch;
 
 static void mf_pitch_reset(MfPitch *g, int32_t word) { g->now = mf_w(word); g->start = g->target = word; }
 
-static int32_t mf_pitch(MfPitch *g, int32_t word, int32_t tune, int32_t port, int32_t tick, int32_t pmod, int32_t mtune) {
+/* One block of a glide towards word, at the speed word port gives. */
+static mf_acc mf_glide(MfPitch *g, int32_t word, int32_t port, int32_t tick) {
    if (word != g->target) {   /* a glide still under way restarts from where it is */
       const int32_t now = mf_hi(g->now);
       if ((word < now && g->target >= now) || (word >= now && g->target < now)) g->start = g->target;
@@ -170,7 +173,13 @@ static int32_t mf_pitch(MfPitch *g, int32_t word, int32_t tune, int32_t port, in
    mf_acc a = g->now + mf_mpy(mf_sat(dist), rate);
    if (dist >= 0 ? a > mf_w(g->target) : a < mf_w(g->target)) { g->start = g->target; a = mf_w(g->target); }
    g->now = mf_raw(a);
-   const mf_acc p = a + mf_w(mtune) + mf_mpy(0x2ab, tune) + mf_mpy(0xb000, pmod) - mf_w(0x5800);   /* TUNE: 341.5 at 64 */
+   return a;
+}
+/* trn, trans, tport: the second glide, its target (word 34) and its speed (word 28). */
+static int32_t mf_pitch(MfPitch *g, MfPitch *trn, int32_t word, int32_t tune, int32_t port, int32_t tick, int32_t pmod, int32_t mtune, int32_t trans, int32_t tport) {
+   const mf_acc t = mf_sat48(mf_glide(trn, trans, tport, tick));   /* the kernel runs it first */
+   const mf_acc a = mf_glide(g, word, port, tick);
+   const mf_acc p = a + mf_w(mtune) + mf_mpy(0x2ab, tune) + mf_mpy(0xb000, pmod) - mf_w(0x5800) + t;   /* TUNE: 341.5 at 64 */
    return p < 0 ? 0 : p >= mf_w(MF_PITCH_MAX) ? MF_PITCH_MAX : mf_hi(p);
 }
 

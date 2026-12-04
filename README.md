@@ -118,7 +118,8 @@ here.
   - A track's **BEND** is JOY R's first DEST by another name.
   - On a track's own channel the stick moves that track; on MULTI TRIG's channel all six; on AUTO TRACK's the track
     shown; in POLY the poly track's channel moves every voice.
-- **MUTE** (per track): the unit's mute. A muted track's sequencer plays no step and sets no lock, and MULTI TRIG
+- **MUTE** (per track): the unit's mute. MIDI controller 3 on a track's channel sets it, as on the unit (0 opens
+  the track, any other value mutes it). A muted track's sequencer plays no step and sets no lock, and MULTI TRIG
   passes it by. Muting ends the notes its sequencer holds; if it holds none, the AMP envelope is released, a key
   held from outside too. Notes on the track's own channel still play it. TRIG POS does not pass the sequencer's
   notes on to a muted track.
@@ -204,11 +205,13 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   key held through the switch dead for one press.
 - **From 0.4.0 a key let go no longer retrigs the key under it** (it did, as in Mono Track, up to 0.3.0). A
   project saved before sounds different where it relied on that.
-- MULTI TRIG's other two modes, SEQ START and SEQ TRNSP, are not built yet, nor MULTI MAP.
+- **MULTI TRIG's SEQ START and SEQ TRNSP, and MULTI MAP, are not built.** On the unit their notes start, restart
+  and stop its sequencer, at a step and with a loop of their choosing. The plug-in's sequencers are placed by the
+  host's transport and have no transport of their own to start. The DSP's part of them is in: the second pitch
+  glide, to the transpose those modes send, at MULTI ENV's PORT speed. Nothing sends that transpose yet.
 - **SID 6581 is not in it.** Its MIXED waveform reads a table of 4096 values sampled from a real chip, which no
   formula gives, and this repository copies no table from the firmware beyond the oscillators' impulse.
-- Not built yet: the arpeggiators, swing, slide, songs, kits, the MIDI sequencer and sysex. Controller 3, which
-  mutes a track on the unit, is not read.
+- Not built yet: songs, kits, the MIDI sequencer and sysex.
   The four DigiPRO machines (WAVE, BBOX, DDRW, DENS) are not planned.
 - The step timing is the host's transport, not the unit's clock.
 - The analog stages after the DACs are not modelled.
@@ -218,6 +221,7 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | What | Checked against | Amount | Result |
 |---|---|---|---|
 | Three tracks on one DSP, any machines, with NEIBOR, the inputs, bus sums, inserts, AB=MIX and 6xMONO, from random block words | each of the firmware's two kernels in a DSP56300 emulator, with its own track loop and mix | 1.2 M blocks, 211 M words | 0 differ¹ |
+| The second pitch glide (the sequencer's transpose, block word 34, at the speed of word 28), in the same three-track runs with both words at random | the same | 12 runs, 300,000 blocks | 0 differ¹ |
 | MULTI ENV: its level and stage, and the three tracks under it, with its four knobs and commands at random | the same | 800,000 blocks, 142 M words | 0 differ¹ |
 | The plug-in's own code: six tracks with random knobs, LFOs, notes on the tracks' and MULTI TRIG's channels, MULTI ENV, TRIG POS, bends, tempo, routing and input | both kernels, joined as below | 12 runs, 240,000 blocks, 23 M words | 0 differ¹ in 11 runs; 1 differs² |
 | The same in POLY: one instrument's six voices on the six tracks | the same | 6 runs, 120,000 blocks, 11.5 M words | 0 differ¹ |
