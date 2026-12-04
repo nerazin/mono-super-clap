@@ -20,8 +20,11 @@ enum { SU_MACHINE, SU_OUT_AB, SU_OUT_CD, SU_OUT_EF, SU_INPUT, SU_PER,   /* a tra
        SU_MULTI_CH, SU_MULTI_MODE, SU_SPLIT_KEY, SU_SPLIT_TRACK, SU_MENV, SU_POLY = SU_MENV + 4, SU_TRIG_POS,
        SU_PORTA = SU_TRIG_POS + SU_TRACKS, SU_LEGATO = SU_PORTA + SU_TRACKS,   /* KIT > TRIG: PORTAMENTO, then LEGATO AMP, FILT, LFO, six of each */
        SU_MUTE = SU_LEGATO + 3 * SU_TRACKS,
-       SU_PAT_BANK = SU_MUTE + SU_TRACKS, SU_PAT_NUMBER, SU_PAT_NOW, SU_PAT_LINK, SU_PARAMS };
-enum { SU_PARAMS_V1 = SU_AUTO, SU_PARAMS_V2 = SU_MULTI_CH, SU_PARAMS_V3 = SU_PORTA, SU_PARAMS_V4 = SU_MUTE, SU_PARAMS_V5 = SU_PAT_BANK };   /* Mono Track 0.24.0 had no AUTO TRACK CH; Mono Super 0.1.0 nothing after it; 0.2.0 no KIT > TRIG; 0.4.0 no mutes; 0.5.0 no pattern of its own */
+       SU_PAT_BANK = SU_MUTE + SU_TRACKS, SU_PAT_NUMBER, SU_PAT_NOW, SU_PAT_LINK,
+       SU_TR, SU_TR_TRACK = SU_TR + 1, SU_TR_SCALE = SU_TR_TRACK + SU_TRACKS, SU_TR_KEY = SU_TR_SCALE + SU_TRACKS,   /* TRANSPOSE: the pattern's, then six of each */
+       SU_PARAMS = SU_TR_KEY + SU_TRACKS };
+enum { SU_SCENE = SU_PARAMS - SU_TR };   /* a pattern's settings that are not a track's steps: one byte each, in the parameters' order */
+enum { SU_PARAMS_V1 = SU_AUTO, SU_PARAMS_V2 = SU_MULTI_CH, SU_PARAMS_V3 = SU_PORTA, SU_PARAMS_V4 = SU_MUTE, SU_PARAMS_V5 = SU_PAT_BANK, SU_PARAMS_V6 = SU_TR };   /* Mono Track 0.24.0 had no AUTO TRACK CH; Mono Super 0.1.0 nothing after it; 0.2.0 no KIT > TRIG; 0.4.0 no mutes; 0.5.0 no pattern of its own */
 static const char *const su_own[SU_PARAMS - SU_ROUTING] = {"ROUTING", "EDIT TRACK", "AUTO TRACK CH", "MULTI TRIG CH", "MULTI MODE", "SPLIT KEY",
    "SPLIT TRACK", "MULTI ENV ATK", "MULTI ENV DEC", "MULTI ENV SUS", "MULTI ENV REL", "POLY",
    "1 TRIG POS", "2 TRIG POS", "3 TRIG POS", "4 TRIG POS", "5 TRIG POS", "6 TRIG POS",
@@ -29,13 +32,18 @@ static const char *const su_own[SU_PARAMS - SU_ROUTING] = {"ROUTING", "EDIT TRAC
    "1 LEGATO AMP", "2 LEGATO AMP", "3 LEGATO AMP", "4 LEGATO AMP", "5 LEGATO AMP", "6 LEGATO AMP",
    "1 LEGATO FILT", "2 LEGATO FILT", "3 LEGATO FILT", "4 LEGATO FILT", "5 LEGATO FILT", "6 LEGATO FILT",
    "1 LEGATO LFO", "2 LEGATO LFO", "3 LEGATO LFO", "4 LEGATO LFO", "5 LEGATO LFO", "6 LEGATO LFO",
-   "1 MUTE", "2 MUTE", "3 MUTE", "4 MUTE", "5 MUTE", "6 MUTE", "PATTERN BANK", "PATTERN NUMBER", "PATTERN CHANGE", "PATTERNS"};
+   "1 MUTE", "2 MUTE", "3 MUTE", "4 MUTE", "5 MUTE", "6 MUTE", "PATTERN BANK", "PATTERN NUMBER", "PATTERN CHANGE", "PATTERNS",
+   "PATTERN TRANSPOSE", "1 TRANSPOSE", "2 TRANSPOSE", "3 TRANSPOSE", "4 TRANSPOSE", "5 TRANSPOSE", "6 TRANSPOSE",
+   "1 SCALE", "2 SCALE", "3 SCALE", "4 SCALE", "5 SCALE", "6 SCALE", "1 KEY", "2 KEY", "3 KEY", "4 KEY", "5 KEY", "6 KEY"};
 static const unsigned char su_own_hi[SU_PARAMS - SU_ROUTING] = {2, SU_TRACKS - 1, 16, 16, 1, 127, SU_TRACKS - 1, 127, 127, 127, 127, 1, 6, 6, 6, 6, 6, 6,
-   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7, 15, 1, 1};
+   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7, 15, 1, 1,
+   127, 127, 127, 127, 127, 127, 127, 3, 3, 3, 3, 3, 3, 11, 11, 11, 11, 11, 11};
 static const unsigned char su_own_def[SU_PARAMS - SU_ROUTING] = {0, 0, 1, 7, 0, 60, 3, 0, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0,   /* the unit's kit and channels, but AUTO TRACK CH */
    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* PORTAMENTO ALWAYS, every legato trig on */
-   0, 0, 0, 0, 0, 0, 0, 0, 0, 1};   /* no mute; pattern A01, a change at the end, one pattern for all six */
-static bool su_number(int k) { return k == SU_SPLIT_KEY || (k >= SU_MENV && k < SU_MENV + 4); }
+   0, 0, 0, 0, 0, 0, 0, 0, 0, 1,   /* no mute; pattern A01, a change at the end, one pattern for all six */
+   64, 64, 64, 64, 64, 64, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};   /* no transpose (64 is 0), SCALE ---, KEY C */
+static bool su_signed(int k) { return k >= SU_TR && k < SU_TR_SCALE; }   /* a transpose: 64 is 0 */
+static bool su_number(int k) { return k == SU_SPLIT_KEY || (k >= SU_MENV && k < SU_MENV + 4) || su_signed(k); }
 static const char *const su_input[7] = {"NEIBOR", "INP A", "INP B", "INP A+B", "BUS AB", "BUS CD", "BUS EF"};
 static const char *const su_routing[3] = {"NORMAL", "AB=MIX", "6xMONO"};
 static const char *const su_per[SU_PER] = {"MACHINE", "OUT AB", "OUT CD", "OUT EF", "INPUT"};
@@ -67,7 +75,11 @@ typedef struct {
    _Atomic uint8_t pat_told;          /* which of the three a track's own moved: the host is told SUPER's new value */
    _Atomic bool stale;                /* the tracks' own were moved here: the host reads the values again */
    _Atomic bool pat_fresh;            /* a state was loaded: SUPER's pattern and track 1's lengths are the ones to give */
+   _Atomic bool scene_fresh;          /* and the playing pattern's settings the ones to show */
    bool linked;                       /* PATTERNS as it was at the last look */
+   _Atomic int8_t scene[UI_PATTERNS][SU_SCENE];   /* each pattern's TRANSPOSE settings, as the unit keeps them in the pattern */
+   int scene_at;                      /* the pattern whose settings the parameters show, -1 none yet */
+   double scene_seen[SU_SCENE];       /* and the parameters as last taken */
    bool poly;                         /* the six tracks are the voices of track poly_track */
    int poly_track;
    int32_t adc[MK_BUS], ext[2][MT_FRAMES], ext_last[2];   /* the input block being collected; RINGMOD's EXT, one sample behind */
@@ -103,10 +115,12 @@ static void set_machine(Plugin *s, int m) {
 }
 
 static void su_pattern_sync(Super *u);
+static void su_scene_sync(Super *u);
 static void su_set(Super *u, int k, double x) {
    x = clamp(x, 0, su_hi(k));
    atomic_store_explicit(&u->value[k], to_bits(x), memory_order_relaxed);
-   if (k >= SU_PAT_BANK) su_pattern_sync(u);
+   if (k >= SU_PAT_BANK && k < SU_TR) su_pattern_sync(u);
+   if (k >= SU_PAT_BANK) su_scene_sync(u);   /* a setting moved, or another pattern's are the ones to show */
    if (k < SU_ROUTING && k % SU_PER == SU_MACHINE) set_machine(u->track[k / SU_PER], (int)lrint(x));
    else if (k != SU_EDIT) return;
    atomic_store(&u->changed, true);
@@ -213,6 +227,41 @@ static void su_pattern_sync(Super *u) {
    }
 }
 
+/* TRANSPOSE's settings are the pattern's, as on the unit. The parameters show those of the pattern playing (track 1's at
+ * PER TRACK): another pattern puts its own into them, and a parameter moved goes into the pattern. The handler then
+ * takes what changed, each track's when its last key is up (0x22f3ae). */
+static void su_scene_sync(Super *u) {
+   MonoSixHost *c = &u->cpu;
+   const int k = u->track[0]->seq.pat;
+   if (atomic_exchange(&u->scene_fresh, false) || k != u->scene_at) {
+      for (int i = 0; i < SU_SCENE; ++i) {
+         u->scene_seen[i] = atomic_load_explicit(&u->scene[k][i], memory_order_relaxed) + (su_signed(SU_TR + i) ? 64 : 0);
+         if (su_value(u, SU_TR + i) == u->scene_seen[i]) continue;
+         atomic_store_explicit(&u->value[SU_TR + i], to_bits(u->scene_seen[i]), memory_order_relaxed);
+         atomic_store(&u->stale, true);
+      }
+      u->scene_at = k;
+      if (atomic_load(&u->stale) && u->host->request_callback) u->host->request_callback(u->host);
+   } else
+      for (int i = 0; i < SU_SCENE; ++i) {
+         const double v = su_value(u, SU_TR + i);
+         if (v == u->scene_seen[i]) continue;
+         u->scene_seen[i] = v;
+         atomic_store_explicit(&u->scene[k][i], (int8_t)((int)lrint(v) - (su_signed(SU_TR + i) ? 64 : 0)), memory_order_relaxed);
+      }
+   int8_t v[SU_SCENE];
+   for (int i = 0; i < SU_SCENE; ++i) v[i] = atomic_load_explicit(&u->scene[k][i], memory_order_relaxed);
+   const bool all = c->tr_pat != v[0];
+   c->tr_pat = v[0];
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      const bool moved = all || c->tr_track[t] != v[1 + t] || c->tr_scale[t] != v[1 + SU_TRACKS + t] || c->tr_key[t] != v[1 + 2 * SU_TRACKS + t];
+      c->tr_track[t] = v[1 + t];
+      c->tr_scale[t] = v[1 + SU_TRACKS + t];
+      c->tr_key[t] = v[1 + 2 * SU_TRACKS + t];
+      if (moved) for (int i = 0; i < SU_TRACKS; ++i) if (i == t || u->poly) m6_transpose(c, i);   /* in POLY the poly track's are every voice's */
+   }
+}
+
 /* POLY on, off, or on another track (0x24a342, 0x2479fa): the track shown gives its sound to six voices, which take the
  * six tracks' places on the two DSPs; the other tracks stand still, their sequencers too. Every held note is let go. */
 static void su_poly_sync(Super *u) {
@@ -248,12 +297,13 @@ static void su_poly_sync(Super *u) {
    u->poly_track = track;
    u->cpu.poly = on;
    u->cpu.poly_track = track;
+   for (int t = 0; t < SU_TRACKS; ++t) m6_transpose(&u->cpu, t);   /* each voice takes the poly track's transpose, or its own again (0x24a596) */
 }
 
 /* One block of all six, as native_frame's of one. In POLY the six are the poly track's voices. */
 static void su_block(Super *u) {
    const bool frame_start = u->blocks++ % 3 == 0;
-   if (frame_start) { su_cpu_sync(u); su_poly_sync(u); su_pattern_sync(u); }
+   if (frame_start) { su_cpu_sync(u); su_poly_sync(u); su_scene_sync(u); su_pattern_sync(u); }
    int32_t w[SU_TRACKS][MT_WORDS], bus[3][MK_BUS];
    Voice *voice[SU_TRACKS];
    const int env = frame_start ? u->cpu.env : 0;   /* MULTI ENV's command: one frame carries it (0x247dbe) */
@@ -425,11 +475,11 @@ static void su_deliver(Super *u, const M6Msg *m, int n) {
          Voice *v = u->poly ? &u->track[u->poly_track]->voice[m[i].track] : &s->voice[0];
          v->pending = (v->pending & ~(unsigned)PEND_ON) | PEND_OFF;
          v->gate = false;
-      } else if (m[i].on) {
-         if (outside) note_on(s, m[i].key, m[i].vel);
-         else note_play(s, m[i].key, m[i].vel, m[i].src == M6_SRC_SEQ ? PEND_ON | PEND_FILT | PEND_LFO : midi_trigs(s));
-      } else if (outside) host_off(s, m[i].key);
-      else note_off(s, m[i].key);
+      } else if (m[i].on) {   /* the note as it came: the track's list has the transposed one already (su_voice_on) */
+         if (outside) note_on(s, m[i].raw, m[i].vel);
+         else note_play(s, m[i].raw, m[i].vel, m[i].src == M6_SRC_SEQ ? PEND_ON | PEND_FILT | PEND_LFO : midi_trigs(s));
+      } else if (outside) host_off(s, m[i].raw);
+      else note_off(s, m[i].raw);
    }
    u->msg = NULL;
 }
@@ -437,18 +487,28 @@ static void su_note(Super *u, int channel, int key, int vel, int src) {
    M6Msg m[M6_OUT];
    su_deliver(u, m, m6_note(&u->cpu, channel, key, vel, src, m, 0));
 }
-static void su_seq_note(void *super, Plugin *s, int key, int vel) { su_note(super, s->base / SU_STRIDE, key, vel, M6_SRC_SEQ); }
+static void su_seq_note(void *super, Plugin *s, int key, int vel) {
+   Super *u = super;
+   if (u->track[0]->seq.pat != u->scene_at) su_scene_sync(u);   /* a new pattern's transposes before its first notes (0x233dfc) */
+   su_note(u, s->base / SU_STRIDE, key, vel, M6_SRC_SEQ);
+}
 /* The list a voice's notes are in: the track's, in POLY the one of the kernel track the voice plays on. */
 static int su_list(const Plugin *s, const Voice *v) { return s->poly ? (int)(v - s->voice) : s->base / SU_STRIDE; }
 /* What the track's list makes of a note: the handler has asked it already, but in POLY, where the allocator picks the voice. */
-static int su_voice_on(void *super, const Plugin *s, const Voice *v, int key) {
+/* key: the note as it came in, the note the track plays out (TRANSPOSE). */
+static int su_voice_on(void *super, const Plugin *s, const Voice *v, int *key) {
    Super *u = super;
-   return u->msg && u->msg->r != M6_LATER ? u->msg->r : m6_voice_on(&u->cpu, su_list(s, v), key);
+   if (u->msg && u->msg->r != M6_LATER) { *key = u->msg->key; return u->msg->r; }
+   const int note = m6_moved(&u->cpu, su_list(s, v), *key);   /* POLY: each voice transposes, as the allocator's replay does */
+   if (note < 0) return 0;
+   *key = note;
+   return m6_voice_on(&u->cpu, su_list(s, v), note);
 }
 static int su_voice_off(void *super, const Plugin *s, const Voice *v, int key, int *back) {
    Super *u = super;
    if (u->msg && u->msg->r != M6_LATER) { *back = u->msg->back; return u->msg->r; }
-   return m6_voice_off(&u->cpu, su_list(s, v), key, back);
+   const int note = m6_moved(&u->cpu, su_list(s, v), key);
+   return note < 0 ? 0 : m6_voice_off(&u->cpu, su_list(s, v), note, back);
 }
 static bool su_muted(void *super, const Plugin *s) { return ((Super *)super)->cpu.mute[s->base / SU_STRIDE] != 0; }
 
@@ -591,8 +651,8 @@ static bool su_params_info(const clap_plugin_t *p, uint32_t i, clap_param_info_t
              | (k == SU_PAT_BANK || k == SU_PAT_NUMBER ? CLAP_PARAM_IS_MODULATABLE : 0);
    if (k >= SU_ROUTING) {
       snprintf(pi->name, sizeof pi->name, "%s", su_own[k - SU_ROUTING]);
-      snprintf(pi->module, sizeof pi->module, k >= SU_PAT_BANK ? "SUPER/PATTERN" : k >= SU_MUTE ? "TRACK %d" : k >= SU_PORTA ? "TRACK %d/TRIG" : k >= SU_TRIG_POS ? "TRACK %d/ROUTING" : k >= SU_MULTI_CH && k < SU_POLY ? "SUPER/MULTI TRIG" : "SUPER",
-               (k - SU_TRIG_POS) % SU_TRACKS + 1);
+      snprintf(pi->module, sizeof pi->module, k >= SU_TR_TRACK ? "TRACK %d/TRANSPOSE" : k >= SU_PAT_BANK ? "SUPER/PATTERN" : k >= SU_MUTE ? "TRACK %d" : k >= SU_PORTA ? "TRACK %d/TRIG" : k >= SU_TRIG_POS ? "TRACK %d/ROUTING" : k >= SU_MULTI_CH && k < SU_POLY ? "SUPER/MULTI TRIG" : "SUPER",
+               (k >= SU_TR_TRACK ? k - SU_TR_TRACK : k - SU_TRIG_POS) % SU_TRACKS + 1);
    } else {
       snprintf(pi->name, sizeof pi->name, "%d %s", k / SU_PER + 1, su_per[f]);
       snprintf(pi->module, sizeof pi->module, "TRACK %d/ROUTING", k / SU_PER + 1);
@@ -612,6 +672,9 @@ static bool su_params_get(const clap_plugin_t *p, clap_id id, double *v) {
 static const char *su_name(int k, int v) {
    if (k == SU_ROUTING) return su_routing[v];
    static const char *const number[17] = {"OFF", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"};
+   static const char *const scale[4] = {"---", "FIX", "MAJ", "MIN"}, *const key[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+   if (k >= SU_TR_KEY) return key[v];
+   if (k >= SU_TR_SCALE) return scale[v];
    static const char *const bank[8] = {"A", "B", "C", "D", "E", "F", "G", "H"};
    if (k == SU_PAT_BANK) return bank[v];
    if (k == SU_PAT_NUMBER) return number[v + 1];
@@ -631,7 +694,8 @@ static bool su_params_to_text(const clap_plugin_t *p, clap_id id, double v, char
    if (id < SU_OWN) return params_to_text(&u->track[id / SU_STRIDE]->plugin, id % SU_STRIDE, v, out, cap);
    const int k = (int)(id - SU_OWN);
    if (k >= SU_PARAMS || !isfinite(v)) return false;
-   if (su_number(k)) snprintf(out, cap, "%d", (int)lrint(clamp(v, 0, su_hi(k))));
+   if (su_signed(k)) snprintf(out, cap, "%+d", (int)lrint(clamp(v, 0, su_hi(k))) - 64);
+   else if (su_number(k)) snprintf(out, cap, "%d", (int)lrint(clamp(v, 0, su_hi(k))));
    else snprintf(out, cap, "%s", su_name(k, (int)lrint(clamp(v, 0, su_hi(k)))));
    return true;
 }
@@ -644,7 +708,7 @@ static bool su_params_from_text(const clap_plugin_t *p, clap_id id, const char *
    while (*text == ' ') ++text;
    if (su_number(k)) {
       char *end;
-      const double x = strtod(text, &end);
+      const double x = strtod(text, &end) + (su_signed(k) ? 64 : 0);
       if (end == text || !isfinite(x) || x < 0 || x > su_hi(k)) return false;
       *v = lrint(x);
       return true;
@@ -665,6 +729,7 @@ static void su_params_flush(const clap_plugin_t *p, const clap_input_events_t *i
       seq_pattern(u->track[t]);
       ui_flush(u->track[t], out);
    }
+   su_scene_sync(u);
    su_ui_flush(u, out);
 }
 static const clap_plugin_params_t su_params = {su_params_count, su_params_info, su_params_get, su_params_to_text, su_params_from_text, su_params_flush};
@@ -673,7 +738,9 @@ static const clap_plugin_params_t su_params = {su_params_count, su_params_info, 
  * 0.24.0) has no AUTO TRACK CH and loads with it off, as it played; version 2 (Mono Super 0.1.0) has it and nothing after it,
  * and loads with MULTI TRIG CH off, as it played, and the rest as a new kit; version 3 (0.2.0, 0.3.0) lacks KIT > TRIG and
  * loads with a new kit's (PORTAMENTO ALWAYS, every legato trig on); version 4 (0.4.0) lacks the mutes; version 5 (0.5.0) lacks SUPER's
- * pattern and loads with PATTERNS at PER TRACK, each track's patterns its own as they played; version 6 has all. A state before version 4 was made
+ * pattern and loads with PATTERNS at PER TRACK, each track's patterns its own as they played; version 6 (0.6.0) lacks
+ * TRANSPOSE; version 7 has all: behind the parameters come the patterns' own settings, a record's size (which later
+ * versions may make longer) and 128 records of TRANSPOSE's PAT, six TRACK, six SCALE, six KEY. A state before version 4 was made
  * when a key let go retrigged the key held under it; from 0.4.0 that key sounds on with no trig, as on the unit. ------ */
 
 typedef struct { uint8_t *at; uint64_t left; } SuBytes;
@@ -686,9 +753,13 @@ static int64_t su_write(const clap_ostream_t *st, const void *b, uint64_t size) 
    return (int64_t)size;
 }
 #define SU_HEAD (8 + 8 * SU_PARAMS)
+#define SU_SCENES (1 + UI_PATTERNS * SU_SCENE)   /* version 7 on: a record's size, then every pattern's record */
 static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32_t context) {
    const Super *u = p->plugin_data;
-   uint8_t head[SU_HEAD] = {'M', 'T', 'S', 'U', 0, 0, 0, 6}, *buf = malloc(4 + STATE_MAX);
+   uint8_t head[SU_HEAD + SU_SCENES] = {'M', 'T', 'S', 'U', 0, 0, 0, 7}, *buf = malloc(4 + STATE_MAX);
+   head[SU_HEAD] = SU_SCENE;
+   for (int k = 0; k < UI_PATTERNS; ++k)
+      for (int i = 0; i < SU_SCENE; ++i) head[SU_HEAD + 1 + SU_SCENE * k + i] = (uint8_t)atomic_load_explicit(&u->scene[k][i], memory_order_relaxed);
    for (int k = 0; k < SU_PARAMS; ++k)
       for (int b = 0; b < 8; ++b) head[8 + 8 * k + b] = (uint8_t)(to_bits(su_value(u, k)) >> (8 * b));
    bool ok = buf && put(st, head, sizeof head);
@@ -706,7 +777,7 @@ static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32
 static void su_main(const clap_plugin_t *p);
 static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32_t context) {
    Super *u = p->plugin_data;
-   const uint64_t cap = SU_HEAD + SU_TRACKS * (4 + (uint64_t)STATE_MAX);
+   const uint64_t cap = SU_HEAD + 1 + UI_PATTERNS * 255 + SU_TRACKS * (4 + (uint64_t)STATE_MAX);
    uint8_t *buf = malloc(cap + 1);   /* one more: a longer state is no state */
    uint64_t got = 0;
    while (buf && got < cap + 1) {
@@ -715,9 +786,20 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
       if (n == 0) break;
       got += (uint64_t)n;
    }
-   const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : buf && got >= 8 && buf[7] == 2 ? SU_PARAMS_V2 : buf && got >= 8 && buf[7] == 3 ? SU_PARAMS_V3 : buf && got >= 8 && buf[7] == 4 ? SU_PARAMS_V4 : buf && got >= 8 && buf[7] == 5 ? SU_PARAMS_V5 : SU_PARAMS;
-   const uint64_t head = 8 + 8 * (uint64_t)count;
-   bool ok = buf && got >= head && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 6;
+   const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : buf && got >= 8 && buf[7] == 2 ? SU_PARAMS_V2 : buf && got >= 8 && buf[7] == 3 ? SU_PARAMS_V3 : buf && got >= 8 && buf[7] == 4 ? SU_PARAMS_V4 : buf && got >= 8 && buf[7] == 5 ? SU_PARAMS_V5 : buf && got >= 8 && buf[7] == 6 ? SU_PARAMS_V6 : SU_PARAMS;
+   const uint64_t params = 8 + 8 * (uint64_t)count;
+   bool ok = buf && got >= params && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 7;
+   /* the patterns' own settings, from version 7: a record's size, which may grow, then 128 records */
+   const uint64_t record = ok && buf[7] >= 7 && got > params ? buf[params] : 0, head = params + (ok && buf[7] >= 7 ? 1 + UI_PATTERNS * record : 0);
+   int8_t scene[UI_PATTERNS][SU_SCENE];
+   memset(scene, 0, sizeof scene);
+   ok = ok && got >= head && (buf[7] < 7 || record >= SU_SCENE);
+   for (int k = 0; k < UI_PATTERNS && ok && record; ++k)
+      for (int i = 0; i < SU_SCENE; ++i) {
+         scene[k][i] = (int8_t)buf[params + 1 + record * k + i];
+         const int hi = (int)su_hi(SU_TR + i);
+         ok = ok && (su_signed(SU_TR + i) ? scene[k][i] >= -64 && scene[k][i] <= 63 : scene[k][i] >= 0 && scene[k][i] <= hi);
+      }
    uint64_t at = head, size[SU_TRACKS];
    double own[SU_PARAMS];
    for (int k = 0; k < SU_PARAMS; ++k) own[k] = k == SU_AUTO || k == SU_MULTI_CH || k == SU_PAT_LINK ? 0 : su_def(k);   /* what an older state lacks: its channels off, each track's patterns its own */
@@ -739,12 +821,15 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
    if (ok) {   /* from here on something is taken: a track's state that does not hold leaves the others loaded */
       at = head;
       for (int k = 0; k < SU_PARAMS; ++k) atomic_store_explicit(&u->value[k], to_bits(own[k]), memory_order_relaxed);
+      for (int k = 0; k < UI_PATTERNS; ++k)
+         for (int i = 0; i < SU_SCENE; ++i) atomic_store_explicit(&u->scene[k][i], scene[k][i], memory_order_relaxed);
       for (int t = 0; t < SU_TRACKS; ++t) {
          set_machine(u->track[t], (int)lrint(own[SU_PER * t + SU_MACHINE]));
          ok = state_take(u->track[t], buf + at + 4, size[t], context) && ok;
          at += 4 + size[t];
       }
       atomic_store(&u->pat_fresh, true);
+      atomic_store(&u->scene_fresh, true);
       atomic_store(&u->changed, true);
       su_main(p);
    }
@@ -881,6 +966,9 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    atomic_init(&u->changed, false);
    atomic_init(&u->stale, false);
    atomic_init(&u->pat_fresh, false);
+   atomic_init(&u->scene_fresh, false);
+   for (int k = 0; k < UI_PATTERNS; ++k) for (int i = 0; i < SU_SCENE; ++i) atomic_init(&u->scene[k][i], 0);
+   u->scene_at = -1;
    atomic_init(&u->pat_told, 0);
    memset(u->scale, 0xff, sizeof u->scale);
    for (int i = 0; i < 3; ++i) u->pat_seen[i] = -1;

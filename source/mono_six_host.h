@@ -16,8 +16,9 @@
  * TRIG's PORTAMENTO and LEGATO TRIG MODES (setters 0x24300a, 0x24309a,
  * 0x243122, 0x2431aa).
  * In POLY the poly track's notes pass through to its voice allocator.
- * Not here yet: the arpeggiators, recording, the MIDI tracks, transpose
- * and scale, the mutes' own keys, MULTI MAP and the SEQ modes of MULTI TRIG.
+ * TRANSPOSE is here too: what moves each track's notes, and its scales.
+ * Not here yet: the arpeggiators, recording, the MIDI tracks, the song's
+ * transposes, MULTI MAP and the SEQ modes of MULTI TRIG.
  * C99. SPDX-License-Identifier: GPL-3.0-only */
 #ifndef MONO_SIX_HOST_H
 #define MONO_SIX_HOST_H
@@ -31,9 +32,11 @@ enum { M6_ALL_TRK, M6_SPLIT_KEY };
 
 /* What the handler does to a track. on 1: the note-on 0x246060(track, key, vel); 0: the release 0x24b6f6(track, key);
  * M6_CUT: the track's trig cell set to 2, the AMP envelope's release with the held keys left as they are (a mute).
+ * key: the note the track plays, after TRANSPOSE; raw: the note as it came (in POLY key is raw too: the allocator is
+ * given the note as it came, and each voice transposes).
  * r, back: what m6_voice_on or m6_voice_off made of it; M6_LATER in POLY, where the allocator picks the voice first. */
 enum { M6_CUT = 2, M6_LATER = 0xff };
-typedef struct { uint8_t on, track, key, vel, src, r; int8_t back; } M6Msg;
+typedef struct { uint8_t on, track, key, vel, src, r; int8_t back; uint8_t raw; } M6Msg;
 
 typedef struct {
    /* settings: channels 0-15, -1 none */
@@ -74,6 +77,11 @@ typedef struct {
    int legato[3][M6_TRACKS];          /* 0x2bff52, 0x2bff6a, 0x2bff82: LEGATO TRIG MODES AMP, FILT, LFO */
    int some_off[M6_TRACKS];           /* 0x2bff3a: one of the three was turned off */
    int no_port[M6_TRACKS];            /* 0x1001868: the frame routine sends PORT as 0, and ends the flag at its next slew */
+   /* TRANSPOSE: the pattern's settings (its bytes 0x427 PAT, 0x428 TRACK x 6, 0x42e SCALE x 6, 0x434 KEY x 6) and the song's */
+   int8_t tr_pat, tr_track[M6_TRACKS], tr_scale[M6_TRACKS], tr_key[M6_TRACKS];
+   int tr_song, tr_song_track[M6_TRACKS];   /* 0x2bdf06, 0x2bdf0a */
+   int tr[M6_TRACKS], scale[M6_TRACKS];     /* 0x2c0d12, 0x2c0d2a: what moves a track's notes; scale -1 none, -2 FIX, else 12 or 21 less the key */
+   int tr_wait[M6_TRACKS];                  /* 0x2c0d72: a change waits for the track's last key to go */
 } MonoSixHost;
 
 static void m6_host_reset(MonoSixHost *c) {
@@ -88,6 +96,38 @@ static void m6_host_reset(MonoSixHost *c) {
    memset(c->low, -1, sizeof c->low);
    memset(c->high, -1, sizeof c->high);
    for (int t = 0; t < M6_TRACKS; ++t) c->port_always[t] = c->legato[0][t] = c->legato[1][t] = c->legato[2][t] = 1;   /* a new kit's (0x24333a) */
+   memset(c->scale, -1, sizeof c->scale);
+}
+
+/* ---- TRANSPOSE ---------------------------------------------------------------------
+ * What moves a track's notes (0x22f07e): the track's and the song track's transpose, and unless SCALE is FIX the
+ * pattern's and the song's too. In POLY every voice has the poly track's. */
+enum { M6_SCALE_OFF, M6_SCALE_FIX, M6_SCALE_MAJ, M6_SCALE_MIN };
+static void m6_transpose_now(MonoSixHost *c, int t) {
+   const int from = c->poly ? c->poly_track : t, mode = c->tr_scale[from];
+   c->tr[t] = c->tr_song_track[from] + c->tr_track[from];
+   if (mode == M6_SCALE_FIX) { c->scale[t] = -2; return; }
+   c->tr[t] += c->tr_song + c->tr_pat;
+   if (mode == M6_SCALE_OFF) c->scale[t] = -1;
+   else if (mode == M6_SCALE_MAJ) c->scale[t] = 12 - c->tr_key[from];
+   else if (mode == M6_SCALE_MIN) c->scale[t] = 21 - c->tr_key[from];
+}
+/* A transpose setting of track t changed, or its pattern (0x22f3ae): taken at once with no key held on the track, else
+ * when its last key goes, so a held note's release finds the note it began as. */
+static void m6_transpose(MonoSixHost *c, int t) {
+   if (c->count[t]) { c->tr_wait[t] = 1; return; }
+   c->tr_wait[t] = 0;
+   m6_transpose_now(c, t);
+}
+/* A note as track t plays it: moved, and in MAJ or MIN a note off the key's scale a semitone down. -1: it left 0..127
+ * and is dropped. (Below its table's start the OS reads what lies before it; all of that leaves the note out of range.) */
+static int m6_moved(const MonoSixHost *c, int t, int key) {
+   int n = key + c->tr[t];
+   if (c->scale[t] >= 0) {
+      if (n + c->scale[t] < 0) return -1;
+      n -= 0x54a >> (n + c->scale[t]) % 12 & 1;   /* the five black keys of C major (0x257e64) */
+   }
+   return n < 0 || n > 127 ? -1 : n;
 }
 
 /* ---- a track's held notes, and KIT > TRIG -----------------------------------------
@@ -137,7 +177,12 @@ static int m6_voice_off(MonoSixHost *c, int t, int note, int *back) {
    c->in[t][note] = 0;
    const int n = c->count[t];
    int8_t *bottom = &c->low[t], *prev = c->low + M6_TRACKS + 128 * t, *next = c->high + 1 + 128 * t;
-   if (n == 1) { *bottom = c->top[t] = -1; c->count[t] = 0; return M6_RELEASE; }
+   if (n == 1) {
+      *bottom = c->top[t] = -1;
+      c->count[t] = 0;
+      if (c->tr_wait[t]) { c->tr_wait[t] = 0; m6_transpose_now(c, t); }
+      return M6_RELEASE;
+   }
    c->count[t] = n - 1;
    if (c->top[t] == note) { *back = c->top[t] = prev[note]; return M6_NOTE; }
    if (*bottom != note) { const int under = prev[note]; next[under] = next[note]; prev[next[note]] = (int8_t)under; }
@@ -177,10 +222,10 @@ static int m6_seq_off(MonoSixHost *c, int t, M6Msg *out, int n) {
    return n;
 }
 
-static int m6_put(MonoSixHost *c, M6Msg *out, int n, int on, int t, int key, int vel, int src) {
+static int m6_put(MonoSixHost *c, M6Msg *out, int n, int on, int t, int key, int vel, int src, int raw) {
    int back = -1;
    const int r = c->poly ? M6_LATER : on == M6_CUT ? 0 : on ? m6_voice_on(c, t, key) : m6_voice_off(c, t, key, &back);
-   if (n < M6_OUT) out[n] = (M6Msg){(uint8_t)on, (uint8_t)t, (uint8_t)key, (uint8_t)vel, (uint8_t)src, (uint8_t)r, (int8_t)back};
+   if (n < M6_OUT) out[n] = (M6Msg){(uint8_t)on, (uint8_t)t, (uint8_t)key, (uint8_t)vel, (uint8_t)src, (uint8_t)r, (int8_t)back, (uint8_t)raw};
    return n + 1;
 }
 
@@ -191,7 +236,7 @@ static int m6_put(MonoSixHost *c, M6Msg *out, int n, int on, int t, int key, int
  * track's sequencer holds. */
 static int m6_track(MonoSixHost *c, int t, int key, int vel, int src, M6Msg *out, int n) {
    const int outside = (src & 7) == 0;
-   if (c->poly) return t == c->poly_track ? m6_put(c, out, n, vel != 0, t, key, vel, src) : n;   /* its allocator takes it from there */
+   if (c->poly) return t == c->poly_track ? m6_put(c, out, n, vel != 0, t, key, vel, src, key) : n;   /* its allocator takes it from there */
    if (c->pos_on[t] && (outside || src == M6_SRC_SEQ))
       for (int i = 0; i < M6_TRACKS; ++i) {
          if (c->to[t][i] == -1) continue;
@@ -208,15 +253,17 @@ static int m6_track(MonoSixHost *c, int t, int key, int vel, int src, M6Msg *out
             *sent = 0;
          }
       }
-   int *held = &c->held[t][key];
+   if (vel && outside) n = m6_seq_off(c, t, out, n);
+   const int note = m6_moved(c, t, key);   /* TRIG POS passed the note on as it came; from here on it is the track's */
+   if (note < 0) return n;
+   int *held = &c->held[t][note];
    if (vel) {
-      if (outside) n = m6_seq_off(c, t, out, n);
-      if (++*held != 1) n = m6_put(c, out, n, 0, t, key, 0, src);   /* still held: let go first */
+      if (++*held != 1) n = m6_put(c, out, n, 0, t, note, 0, src, key);   /* still held: let go first */
       if (outside) ++c->keys[t];
-      return m6_put(c, out, n, 1, t, key, vel, src);
+      return m6_put(c, out, n, 1, t, note, vel, src, key);
    }
    if (outside && --c->keys[t] < 0) c->keys[t] = 0;
-   if (--*held == 0) n = m6_put(c, out, n, 0, t, key, 0, src);
+   if (--*held == 0) n = m6_put(c, out, n, 0, t, note, 0, src, key);
    if (*held < 0) *held = 0;
    return n;
 }
@@ -246,7 +293,7 @@ static int m6_mute(MonoSixHost *c, int t, int on, M6Msg *out, int n) {
    if (!on) { c->mute[t] = 0; return n; }
    c->mute[t] = 2;
    if (c->seq_n[t] && *c->seq_n[t]) return m6_seq_off(c, t, out, n);
-   return m6_put(c, out, n, M6_CUT, t, 0, 0, M6_SRC_SEQ);
+   return m6_put(c, out, n, M6_CUT, t, 0, 0, M6_SRC_SEQ, 0);
 }
 
 /* The note handler: a note-on (vel > 0) or note-off on MIDI channel ch from

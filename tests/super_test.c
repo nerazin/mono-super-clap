@@ -24,7 +24,9 @@
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
 enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO,
-       MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, PORTA = TRIG_POS + TRACKS, LEGATO = PORTA + TRACKS, MUTE = LEGATO + 3 * TRACKS, PAT_BANK = MUTE + TRACKS, PAT_NUMBER, PAT_NOW, PAT_LINK, OWNED,
+       MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, PORTA = TRIG_POS + TRACKS, LEGATO = PORTA + TRACKS, MUTE = LEGATO + 3 * TRACKS, PAT_BANK = MUTE + TRACKS, PAT_NUMBER, PAT_NOW, PAT_LINK,
+       TR, TR_TRACK = TR + 1, TR_SCALE = TR_TRACK + TRACKS, TR_KEY = TR_SCALE + TRACKS, OWNED = TR_KEY + TRACKS,
+       SCENE = 19, HEAD = 8 + 8 * OWNED + 1 + 128 * SCENE,   /* the parameters, then each pattern's own settings */
        AMP_DEC = 10, AMP_REL = 11, AMP_PORT = 15, LEVEL = 56, BANK = 78, PAT_CHANGE = 79, NUMBER = 80, FRAMES = 22050 };
 enum { SAW = 2, PULS = 3, THRU = 8, VO6 = 15 };
 #define T(t, id) ((t) * STRIDE + (id))
@@ -148,7 +150,7 @@ static void load_pattern(const clap_plugin_t *p, int length) {
    Buffer a = {0};
    clap_ostream_t os = {&a, buf_write};
    CHECK(state->save(p, &os), "save");
-   const uint64_t at = 8 + 8 * (uint64_t)OWNED, len = a.data[at] | (uint64_t)a.data[at + 1] << 8 | (uint64_t)a.data[at + 2] << 16 | (uint64_t)a.data[at + 3] << 24;
+   const uint64_t at = HEAD, len = a.data[at] | (uint64_t)a.data[at + 1] << 8 | (uint64_t)a.data[at + 2] << 16 | (uint64_t)a.data[at + 3] << 24;
    Buffer b = {calloc(1, a.size - len + SIZE), a.size - len + SIZE, 0, a.size - len + SIZE};
    memcpy(b.data, a.data, at);
    uint8_t *t = b.data + at + 4, *q = t + 8 + 8 * NPARAM + 5;
@@ -173,7 +175,7 @@ static int length_of_track_2(const clap_plugin_t *p) {
    Buffer a = {0};
    clap_ostream_t os = {&a, buf_write};
    CHECK(state->save(p, &os), "save");
-   uint64_t at = 8 + 8 * (uint64_t)OWNED;
+   uint64_t at = HEAD;
    at += 4 + (a.data[at] | (uint64_t)a.data[at + 1] << 8 | (uint64_t)a.data[at + 2] << 16 | (uint64_t)a.data[at + 3] << 24);
    CHECK(a.data[at + 4 + 7] < 9, "track 2's state is the short one: version %d", a.data[at + 4 + 7]);
    const int length = a.data[at + 4 + 8 + 8 * 78 + 8];
@@ -368,6 +370,8 @@ int main(int argc, char **argv) {
       set(p, OWN + MUTE + 4, 1);
       set(p, OWN + PAT_LINK, 0);
       set(p, T(3, NUMBER), 9);
+      set(p, OWN + TR_TRACK + 2, 64 - 7);
+      set(p, OWN + TR_SCALE + 2, 3);
       Buffer a = {0}, b = {0};
       clap_ostream_t os = {&a, buf_write};
       clap_istream_t is = {&a, buf_read};
@@ -382,6 +386,9 @@ int main(int argc, char **argv) {
             && get(q, OWN + MENV_ATK) == 33 && get(q, OWN + MENV_REL) == 44 && get(q, OWN + TRIG_POS + 3) == 6, "MULTI TRIG and TRIG POS after the load");
       CHECK(get(q, OWN + PORTA + 2) == 0 && get(q, OWN + PORTA + 3) == 1 && get(q, OWN + LEGATO + TRACKS + 4) == 0 && get(q, OWN + LEGATO + 4) == 1, "KIT > TRIG after the load");
       CHECK(get(q, OWN + MUTE + 4) == 1 && get(q, OWN + MUTE + 3) == 0, "the mutes after the load");
+      CHECK(get(q, OWN + TR_TRACK + 2) == 64 - 7 && get(q, OWN + TR_SCALE + 2) == 3 && get(q, OWN + TR_KEY + 2) == 0, "TRANSPOSE after the load");
+      set(q, OWN + SPLIT_KEY, 48);   /* a flush: the parameters show what the pattern holds */
+      CHECK(get(q, OWN + TR_TRACK + 2) == 64 - 7 && get(q, OWN + TR_SCALE + 2) == 3, "the pattern's own TRANSPOSE after the load: %g", get(q, OWN + TR_TRACK + 2));
       static float first[6][FRAMES];
       render(p, 0, 60, 0);
       memcpy(first, out, sizeof first);
@@ -395,7 +402,7 @@ int main(int argc, char **argv) {
          if (k == 0) bad.size -= 5;
          if (k == 1) bad.data[bad.size++] = 0;
          if (k == 2) bad.data[3] = 'X';
-         if (k == 3) bad.data[8 + 8 * OWNED + 4] ^= 1;   /* track 1's state under another machine's name */
+         if (k == 3) bad.data[HEAD + 4] ^= 1;   /* track 1's state under another machine's name */
          is.ctx = &bad;
          CHECK(!state->load(q, &is), "bad state %d taken", k);
          free(bad.data);
@@ -403,8 +410,8 @@ int main(int argc, char **argv) {
       {  /* older states: Mono Track 0.24.0's (version 1) ends before AUTO TRACK CH, Mono Super 0.1.0's (version 2) with it,
             0.2.0's and 0.3.0's (version 3) before KIT > TRIG, 0.4.0's (version 4) before the mutes. What they lack: the
             channels off, as they played, the rest as a new kit. */
-         for (int version = 1; version <= 5; ++version) {
-            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : PAT_BANK), from = 8 + 8 * (uint64_t)OWNED;
+         for (int version = 1; version <= 6; ++version) {
+            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : version == 5 ? PAT_BANK : TR), from = HEAD;
             Buffer old = {malloc(a.size), cut + a.size - from, 0, a.size};
             memcpy(old.data, a.data, cut);
             memcpy(old.data + cut, a.data + from, a.size - from);
@@ -416,8 +423,9 @@ int main(int argc, char **argv) {
             else CHECK(get(q, OWN + MULTI_CH) == 12 && get(q, OWN + TRIG_POS + 3) == 6, "version %d keeps MULTI TRIG and TRIG POS", version);
             if (version < 4) CHECK(get(q, OWN + PORTA + 2) == 1 && get(q, OWN + LEGATO + TRACKS + 4) == 1, "version %d: KIT > TRIG as a new kit's", version);
             else CHECK(get(q, OWN + PORTA + 2) == 0 && get(q, OWN + LEGATO + TRACKS + 4) == 0, "version 4 keeps KIT > TRIG");
-            CHECK(get(q, OWN + MUTE + 4) == (version == 5), "version %d: the mutes", version);
+            CHECK(get(q, OWN + MUTE + 4) == (version >= 5), "version %d: the mutes", version);
             CHECK(get(q, OWN + PAT_LINK) == 0 && get(q, T(3, NUMBER)) == 9 && get(q, T(2, NUMBER)) == 0, "version %d: each track's pattern its own, as it played", version);
+            CHECK(get(q, OWN + TR_TRACK + 2) == 64 && get(q, OWN + TR_SCALE + 2) == 0, "version %d: no transpose", version);
             free(old.data);
          }
          a.pos = 0;
@@ -617,6 +625,95 @@ int main(int argc, char **argv) {
       CHECK(length_of_track_2(p) == 12, "ALL TRACKS: the pattern's length is track 1's on track 2: %d", length_of_track_2(p));
       done(p);
    }
+   {  /* TRANSPOSE */
+      const clap_plugin_t *p = create(44100), *q = create(44100);
+      static float plain[FRAMES], other[FRAMES];
+      for (int i = 0; i < 2; ++i) { const clap_plugin_t *x = i ? q : p; set(x, OWN + ROUTING, 2); set(x, OWN + AUTO, 0); set(x, T(0, AMP_DEC), 127); set(x, T(0, AMP_REL), 0); set(x, T(1, AMP_DEC), 127); }
+      render(p, 0, 60, 0);
+      memcpy(plain, out[0], sizeof plain);
+      note_off(p, 0, 60);
+      render(p, 1, 60, 0);
+      memcpy(other, out[1], sizeof other);
+      set(q, OWN + TR_TRACK + 0, 64 + 12);
+      render(q, 0, 48, 0);
+      CHECK(!memcmp(plain, out[0], sizeof plain), "track 1 at +12 plays C3 as C4");
+      set(q, OWN + TR_TRACK + 0, 64 - 2);
+      note_off(q, 0, 48);   /* the key goes as the note it began as, and only then the new transpose is taken */
+      render(q, 0, -1, 0);
+      CHECK(tail(0) < 1e-6, "a transpose changed under a held key leaves no note hanging: %g", tail(0));
+      q->reset(q);
+      set(q, OWN + TR, 64 + 5);
+      set(q, OWN + TR_SCALE + 0, 1);
+      set(q, OWN + TR_TRACK + 0, 64);
+      render(q, 0, 60, 0);
+      CHECK(!memcmp(plain, out[0], sizeof plain), "FIX: the pattern's transpose leaves track 1 alone");
+      note_off(q, 0, 60);
+      render(q, 1, 55, 0);
+      CHECK(!memcmp(other, out[1], sizeof other), "and moves track 2: G3 as C4");
+      q->reset(q);
+      set(q, OWN + TR, 64);
+      set(q, OWN + TR_SCALE + 0, 2);
+      set(q, OWN + TR_TRACK + 0, 64 + 1);
+      render(q, 0, 60, 0);
+      CHECK(!memcmp(plain, out[0], sizeof plain), "MAJ in C: C4 at +1 is C#4, off the scale, and plays as C4");
+      q->reset(q);
+      set(q, OWN + TR_KEY + 0, 1);
+      render(q, 0, 60, 0);
+      CHECK(memcmp(plain, out[0], sizeof plain), "MAJ in C#: C#4 is on the scale and stays");
+      q->reset(q);
+      set(q, OWN + TR_SCALE + 0, 3);
+      set(q, OWN + TR_KEY + 0, 9);
+      set(q, OWN + TR_TRACK + 0, 64 + 1);
+      render(q, 0, 60, 0);
+      CHECK(!memcmp(plain, out[0], sizeof plain), "MIN in A is C major's notes: C#4 plays as C4");
+      q->reset(q);
+      set(q, OWN + TR_SCALE + 0, 0);
+      set(q, OWN + TR_TRACK + 0, 64 + 63);
+      render(q, 0, 100, 0);
+      CHECK(rms(0) < 1e-9, "a note transposed past G9 is not played: %g", rms(0));
+      /* the settings are the pattern's */
+      set(q, OWN + PAT_NUMBER, 3);
+      CHECK(get(q, OWN + TR_TRACK + 0) == 64 && get(q, OWN + TR_KEY + 0) == 0, "another pattern has its own transposes: %g", get(q, OWN + TR_TRACK + 0));
+      set(q, OWN + TR_TRACK + 0, 64 + 12);
+      set(q, OWN + PAT_NUMBER, 0);
+      CHECK(get(q, OWN + TR_TRACK + 0) == 64 + 63 && get(q, OWN + TR_KEY + 0) == 9, "and the first one its own again: %g", get(q, OWN + TR_TRACK + 0));
+      set(q, OWN + PAT_NUMBER, 3);
+      q->reset(q);
+      render(q, 0, 48, 0);
+      CHECK(!memcmp(plain, out[0], sizeof plain), "pattern A04's +12 plays C3 as C4");
+      done(p);
+      done(q);
+      /* in POLY every voice takes the poly track's transpose */
+      p = create(44100);
+      q = create(44100);
+      static float six[6][FRAMES];
+      set(p, T(0, AMP_DEC), 127);   /* a note that hangs is heard */
+      set(q, T(0, AMP_DEC), 127);
+      set(p, OWN + POLY, 1);
+      set(q, OWN + POLY, 1);
+      set(q, OWN + TR_TRACK + 0, 64 + 12);
+      render(p, 0, 60, 0);
+      memcpy(six, out, sizeof six);
+      CHECK(loud(), "POLY sounds");
+      render(q, 0, 48, 0);
+      CHECK(!memcmp(six, out, sizeof six), "POLY: the voice plays C3 as C4 at the poly track's +12");
+      note_off(q, 0, 48);
+      note_off(p, 0, 60);
+      render(q, 0, -1, 0);
+      render(p, 0, -1, 0);
+      set(q, OWN + TR_TRACK + 0, 64);
+      render(p, 0, 72, 0);   /* a note neither has played: the allocator picks alike */
+      memcpy(six, out, sizeof six);
+      render(q, 0, 72, 0);
+      CHECK(!memcmp(six, out, sizeof six), "POLY: a transpose taken back is taken back on the next voice too");
+      note_off(q, 0, 72);
+      set(q, T(0, AMP_REL), 0);
+      render(q, 0, -1, 0);
+      render(q, 0, -1, 0);
+      CHECK(!loud(), "and its note-off finds the voice: outputs %x", loud());
+      done(p);
+      done(q);
+   }
    {  /* the mutes */
       const clap_plugin_t *p = create(44100);
       const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
@@ -729,6 +826,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, the mutes, POLY, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the mutes, POLY, state and rates");
    return 0;
 }

@@ -74,6 +74,16 @@ here.
 - **PATTERNS**: **ALL TRACKS**, as above; **PER TRACK**, each track plays the pattern its own parameters name, with
   its own length and speed, and SUPER's three do nothing. A project saved by 0.5.0 or earlier opens at PER TRACK,
   as it played.
+- **TRANSPOSE** (the unit's TRANSPOSE window). These are settings of the pattern, as on the unit: the parameters
+  show those of the pattern playing and change with it, and moving one changes that pattern.
+  - **PATTERN TRANSPOSE** (-64 to +63 semitones): moves the notes of every track.
+  - **n TRANSPOSE**: moves track n's notes.
+  - **n SCALE**: `---`, the sum of both; **FIX**, only the track's own (for a track of drums, which a transposed
+    pattern should leave alone); **MAJ** and **MIN**, the sum, and a note that then lies off the major or minor
+    scale of **n KEY** plays a semitone lower.
+  - They move the notes a track plays, from the sequencer and from outside alike; a note moved out of the MIDI range
+    is not played. TRIG POS passes a note on as it came, and each track it reaches transposes it its own way.
+  - A change waits until the track has no key held, so a held note is let go as the note it began as.
 - **MUTE** (per track): the unit's mute. A muted track's sequencer plays no step and sets no lock, and MULTI TRIG
   passes it by. Muting ends the notes its sequencer holds; if it holds none, the AMP envelope is released, a key
   held from outside too. Notes on the track's own channel still play it. TRIG POS does not pass the sequencer's
@@ -127,7 +137,10 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   sounds only while its envelope is trigged. Here an effect gets DEC and REL 127 and an open envelope.
 - **After a machine change the first moments can differ from the unit** (see Accuracy).
 - **The new parameters have no controls in the editor yet**: MULTI TRIG, MULTI ENV, TRIG POS, POLY, PORTAMENTO,
-  the LEGATO trigs, the mutes and PATTERNS are host parameters. The editor's pattern grid picks the pattern.
+  the LEGATO trigs, the mutes, PATTERNS and TRANSPOSE are host parameters. The editor's pattern grid picks the
+  pattern.
+- **TRANSPOSE at PER TRACK** is that of track 1's pattern for all six.
+- **The song's transposes** (a song row's, which the unit adds) are not built: there are no songs yet.
 - **One pattern for all six is six sequencers given the same**, not the unit's one. They cannot drift: each runs
   the unit's clock routine from the same clock. But what the unit does to all tracks at once is still done to the
   track shown only: lengthening a pattern fills the new pages on that track, and the grid's CPY and PST copy that
@@ -160,7 +173,7 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | MULTI ENV: its level and stage, and the three tracks under it, with its four knobs and commands at random | the same | 800,000 blocks, 142 M words | 0 differ¹ |
 | The plug-in's own code: six tracks with random knobs, LFOs, notes on the tracks' and MULTI TRIG's channels, MULTI ENV, TRIG POS, bends, tempo, routing and input | both kernels, joined as below | 12 runs, 240,000 blocks, 23 M words | 0 differ¹ in 11 runs; 1 differs² |
 | The same in POLY: one instrument's six voices on the six tracks | the same | 6 runs, 120,000 blocks, 11.5 M words | 0 differ¹ |
-| The same handler with the tracks' own note-on and release running, tracks muted and opened through the OS's setter: the messages, the lists of held keys, the trig each track is left with, the mute states | the main OS's handler, voice routines and mute setter | 16 runs, 240,000 events | 0 differ (one event set aside: the unported case of AUTO TRACK's note 127 above) |
+| The same handler with the tracks' own note-on and release running, tracks muted and opened through the OS's setter, and TRANSPOSE's settings changing at random: the messages, the lists of held keys, the trig each track is left with, the mute states, what moves each track's notes | the main OS's handler, voice routines, mute setter and transpose routines | 16 runs, 240,000 events | 0 differ (two events set aside: the unported case of AUTO TRACK's note 127 above) |
 | Where a note goes: every note-on and release the handler hands to the tracks, in order, and its counts and marks, with notes from MIDI and from the sequencer, MULTI MODE, the split, TRIG POS and the track shown changing at random | the main OS's note handler, TRIG POS setter and MULTI TRIG routines in a 68020 emulator | 180,000 events, 277,000 note-ons and releases | 0 differ |
 | A track's held keys and KIT > TRIG: what each note-on and release writes (trigs, pitch, velocity, KIT ASSIGN's KEY and VEL), the lists and PORTAMENTO's flag, on six tracks at random, notes 0 and 127 among them | the main OS's own note-on, release and setters in a 68020 emulator | 12 runs, 180,000 events | 0 differ |
 | PORTAMENTO's flag through the frames: every word of the track's block, with locks on PORT and LFOs and KIT ASSIGN rows aimed at it | the main OS's frame code (its two lines that clear PORT, the undo, the adding, the slew) | 8 runs, 400,000 frames | 0 differ |
@@ -239,10 +252,11 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
 - `tests/super_test.c` loads Mono Super from the bundle: its parameters, which track a note's channel and a
   parameter reach, the outputs, NEIBOR, the input, MACHINE and what an assign resets, MULTI TRIG's two modes,
   MULTI ENV, TRIG POS and its chain, a key let go under another, the LEGATO trigs, PORTAMENTO in both settings,
-  one pattern for all six and PER TRACK, the mutes (the envelope's release, MULTI TRIG, a muted track's
+  one pattern for all six and PER TRACK, TRANSPOSE (the track's, the pattern's, FIX, MAJ, MIN, a change under a
+  held key, each pattern its own, POLY), the mutes (the envelope's release, MULTI TRIG, a muted track's
   pattern), POLY, a machine change while it sounds, its state (the older versions' too: 0.1.0's loads with MULTI
   TRIG off, as it played, 0.3.0's with PORTAMENTO ALWAYS and the LEGATO trigs on, 0.4.0's with no track muted,
-  0.5.0's with each track's patterns its own) and another sample rate.
+  0.5.0's with each track's patterns its own, 0.6.0's with no transpose) and another sample rate.
 - `tests/clap_test.c` and `tests/gui_test.m` are Mono Track's: they check a single track and its editor. The
   bundle lists Mono Super alone; the tests reach the single tracks through a factory of their own
   (`works.reconstruction.monosuper.tracks`), which no host asks for.

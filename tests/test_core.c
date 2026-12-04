@@ -15,7 +15,7 @@
 #include "../source/mono_six_host.h"
 #define ENV_HASH 0xb47512e3u
 #define NOTE_HASH 0xc3482e9fu
-#define TRIG_HASH 0x700aefbfu
+#define TRIG_HASH 0x2414c468u
 
 /* Mono Super's own: MULTI ENV on a kernel, and where a note goes. Both ran against the firmware and the main OS from
  * random words and events with no difference; the hashes are the code's own at that time, kept so it stays as it was. */
@@ -59,10 +59,18 @@ static uint32_t trig_hash(void) {
       int n = 0;
       if (r < 8) n = m6_mute(&c, (int)(six_rng(&seed) % 6), (int)(six_rng(&seed) % 2), m, 0);
       else if (r < 10) c.shown = (int)(six_rng(&seed) % 6);
+      else if (r < 14) {   /* TRANSPOSE: a setting of the pattern's, taken as the OS takes it */
+         const int t = (int)(six_rng(&seed) % 6), what = (int)(six_rng(&seed) % 4);
+         if (what == 0) c.tr_pat = (int8_t)((int)(six_rng(&seed) % 9) - 4);
+         else if (what == 1) c.tr_track[t] = (int8_t)(six_rng(&seed) % 4 ? (int)(six_rng(&seed) % 25) - 12 : (int)(six_rng(&seed) % 128) - 64);
+         else if (what == 2) c.tr_scale[t] = (int8_t)(six_rng(&seed) % 4);
+         else c.tr_key[t] = (int8_t)(six_rng(&seed) % 12);
+         for (int i = 0; i < M6_TRACKS; ++i) if (!what || i == t) m6_transpose(&c, i);
+      }
       else n = m6_note(&c, (int)(six_rng(&seed) % 10), six_rng(&seed) % 3 ? 124 + (int)(six_rng(&seed) % 4) : 40 + (int)(six_rng(&seed) % 2), six_rng(&seed) % 2 ? 100 : 0, M6_SRC_MIDI, m, 0);
       x = st_fnv(x, n);
       for (int i = 0; i < n && i < M6_OUT; ++i) x = st_fnv(st_fnv(st_fnv(st_fnv(st_fnv(x, m[i].on), m[i].track), m[i].key), m[i].r), m[i].back);
-      for (int i = 0; i < M6_TRACKS; ++i) x = st_fnv(st_fnv(x, c.mute[i]), c.count[i]);
+      for (int i = 0; i < M6_TRACKS; ++i) x = st_fnv(st_fnv(st_fnv(st_fnv(x, c.mute[i]), c.count[i]), c.tr[i]), c.scale[i]);
       c.env = 0;
    }
    mt_host_reset(&h);
