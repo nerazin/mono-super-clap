@@ -91,6 +91,22 @@ here.
   the value it is next locked to, a step each MIDI clock, and arrives when that step does. What moves is the knob's
   target, which the sound follows as it follows a knob. The slide tracks are stored with each pattern, but
   nothing can set one yet: a slide track comes only from a saved state until the editor has it.
+- **The arpeggiators**, one a track, their settings the pattern's (the parameters show the pattern playing's):
+  - **n ARP MODE**: OFF; **KEY**, the keys held, a key let go leaves the cycle, the last one stops it; **SID**, a
+    chord goes on playing after its keys are let go, until a new key (one key alone does not arpeggiate); **ADD**,
+    keys add to the cycle until all are let go.
+  - **n ARP SPD** (1 to 96): MIDI clocks a step; 6 is a 16th.
+  - **n ARP PLAY**: TRUE (the order played), UP, DOWN, CYCLE (up and down), RND.
+  - **n ARP RNGE** (1 to 9 octaves) and **n ARP OJMP** (how many steps before the chord's end the octave moves on).
+  - **n ARP TRIG AMP, FILT, LFO**: whether each note trigs them. With all three on a note is a note-off and a
+    note-on; with one off the pitch moves and the trigs that are on are set. A cycle's first note trigs all.
+  - **n ARP LEN** (1 to 16): the length of the rhythm and offset track. The track itself (which steps rest, and each
+    step's offset in semitones) is stored with the pattern but cannot be edited yet: every step plays, none is moved.
+  - A pattern change silences a cycle that is playing: the new pattern's arpeggiator is taken at the next note,
+    and the old one rests until then. So does the unit.
+  - The sequencer's notes go into the arpeggiator as keys do. Its notes are transposed as any (TRANSPOSE).
+  - Its clock is the host's while that plays, and runs on at the host's tempo while it is stopped, as the unit's
+    does.
 - **The joystick** (the unit's KIT > ASSIGN, tabs JOY R/L and JOY U/D). From MIDI the stick is the pitch bend
   (right and left), controller 1, the mod wheel (up), and controller 2, breath (down). Each of the four
   directions has two rows, **n JOY R 1 PAGE, DEST, ADD** and so on: the page and the parameter it moves (DEST 1 to 8,
@@ -161,8 +177,13 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   stick's value until the stick next crosses to that side, so the two rows cancel each other meanwhile. The unit
   does this (its setter hands the first direction's value to the second), and so does the plug-in.
 - **TRANSPOSE at PER TRACK** is that of track 1's pattern for all six; SWING is each track's own pattern's.
-- **The swing tracks and slide tracks cannot be edited yet**: every track swings every second step, and none
-  slides.
+- **The swing tracks, slide tracks and the arpeggiators' rhythm tracks cannot be edited yet**: every track swings
+  every second step, none slides, and an arpeggiator plays every step with no offset.
+- **No arpeggiator in POLY**, and none for the MIDI tracks (there are none yet).
+- **An arpeggiator's first note on track 1 or 4 opens MULTI ENV**, as on the unit: the OS writes its "first note"
+  mark where the DSP of tracks 1-3 or 4-6 reads MULTI ENV's command.
+- **With more than 32 keys in an arpeggiator** the unit writes into the next track's list; here the 33rd is not
+  taken.
 - **A slide on an LFO page** reaches the LFO up to 8 frames (9 ms) early: the unit hands an LFO page's knobs to its
   LFOs only at each knob slew, the plug-in at each frame.
 - **Swing follows the host's clock to the sample**, as the unit's own clock does; the unit on an external MIDI
@@ -200,7 +221,7 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | MULTI ENV: its level and stage, and the three tracks under it, with its four knobs and commands at random | the same | 800,000 blocks, 142 M words | 0 differ¹ |
 | The plug-in's own code: six tracks with random knobs, LFOs, notes on the tracks' and MULTI TRIG's channels, MULTI ENV, TRIG POS, bends, tempo, routing and input | both kernels, joined as below | 12 runs, 240,000 blocks, 23 M words | 0 differ¹ in 11 runs; 1 differs² |
 | The same in POLY: one instrument's six voices on the six tracks | the same | 6 runs, 120,000 blocks, 11.5 M words | 0 differ¹ |
-| The same handler with the tracks' own note-on and release running, tracks muted and opened through the OS's setter, TRANSPOSE's settings changing at random and steps' pitches sent alone: the messages, the lists of held keys, the trig each track is left with, the mute states, what moves each track's notes | the main OS's handler, voice routines, mute setter and transpose routines | 16 runs, 240,000 events | 0 differ (two events set aside: the unported case of AUTO TRACK's note 127 above) |
+| The same handler with the tracks' own note-on and release running, tracks muted and opened through the OS's setter, TRANSPOSE's settings changing at random, steps' pitches sent alone, and the arpeggiators (their settings through the OS's setter, keys and the sequencer's notes into their lists, their clock at random): the messages, each arpeggiator's whole state and RND's words, the lists of held keys, the trig each track is left with, the mute states, what moves each track's notes | the main OS's handler, voice routines, mute setter and transpose routines | 16 runs, 240,000 events | 0 differ (a few events set aside: the unported case of AUTO TRACK's note 127 above) |
 | Where a note goes: every note-on and release the handler hands to the tracks, in order, and its counts and marks, with notes from MIDI and from the sequencer, MULTI MODE, the split, TRIG POS and the track shown changing at random | the main OS's note handler, TRIG POS setter and MULTI TRIG routines in a 68020 emulator | 180,000 events, 277,000 note-ons and releases | 0 differ |
 | A track's held keys and KIT > TRIG: what each note-on and release writes (trigs, pitch, velocity, KIT ASSIGN's KEY and VEL), the lists and PORTAMENTO's flag, on six tracks at random, notes 0 and 127 among them | the main OS's own note-on, release and setters in a 68020 emulator | 12 runs, 180,000 events | 0 differ |
 | PORTAMENTO's flag through the frames: every word of the track's block, with locks on PORT and LFOs and KIT ASSIGN rows aimed at it | the main OS's frame code (its two lines that clear PORT, the undo, the adding, the slew) | 8 runs, 400,000 frames | 0 differ |
@@ -251,6 +272,10 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
   while it sounds is a machine change on five tracks (above).
 - **Which channels move the stick** is read from the OS (the bend's and the controllers' handlers), not run; AUTO
   TRACK's channel moving the track shown is the plug-in's, as for notes.
+- **A pattern change with the arpeggiators on.** The settings are taken as the unit's pattern select has them
+  taken (at the next note into the list, the cycle silent meanwhile); run against the OS with one pattern only.
+- **The arpeggiators' clock against the sequencer's steps** within a MIDI clock is as the unit's clock routine
+  orders them (steps first); not run against it.
 - **KIT > TRIG in POLY.** As the OS is written, a voice takes PORTAMENTO and the LEGATO trigs of the track whose
   place it plays on, not the poly track's. Built so; whether the unit copies the settings at POLY's switch was not
   traced.
@@ -287,11 +312,12 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   one pattern for all six and PER TRACK, TRANSPOSE (the track's, the pattern's, FIX, MAJ, MIN, a change under a
   held key, each pattern its own, POLY), the joystick (the bend's range both ways, the controllers, a row aimed
   elsewhere, the channels), swing (a swung step's place at 80%, the next step's, 50%), slide (VOL rising between two locks, through a
-  step that does not lock it, to the same end), the mutes (the envelope's release, MULTI TRIG, a muted track's
+  step that does not lock it, to the same end), the arpeggiators (KEY with UP, RNGE, the stop, SID, the trig
+  switches, the rate, each pattern its own, a rhythm track from a state), the mutes (the envelope's release, MULTI TRIG, a muted track's
   pattern), POLY, a machine change while it sounds, its state (the older versions' too: 0.1.0's loads with MULTI
   TRIG off, as it played, 0.3.0's with PORTAMENTO ALWAYS and the LEGATO trigs on, 0.4.0's with no track muted,
   0.5.0's with each track's patterns its own, 0.6.0's with no transpose, 0.7.1's with the controllers moving
-  nothing, 0.8.0's with no swing, 0.9.0's) and another sample rate.
+  nothing, 0.8.0's with no swing, 0.9.0's, 0.10.0's with no arpeggiator) and another sample rate.
 - `tests/clap_test.c` and `tests/gui_test.m` are Mono Track's: they check a single track and its editor. The
   bundle lists Mono Super alone; the tests reach the single tracks through a factory of their own
   (`works.reconstruction.monosuper.tracks`), which no host asks for.

@@ -15,7 +15,7 @@
 #include "../source/mono_six_host.h"
 #define ENV_HASH 0xb47512e3u
 #define NOTE_HASH 0xc3482e9fu
-#define TRIG_HASH 0x2414c468u
+#define TRIG_HASH 0x3bdfb740u
 
 /* Mono Super's own: MULTI ENV on a kernel, and where a note goes. Both ran against the firmware and the main OS from
  * random words and events with no difference; the hashes are the code's own at that time, kept so it stays as it was. */
@@ -72,6 +72,32 @@ static uint32_t trig_hash(void) {
       for (int i = 0; i < n && i < M6_OUT; ++i) x = st_fnv(st_fnv(st_fnv(st_fnv(st_fnv(x, m[i].on), m[i].track), m[i].key), m[i].r), m[i].back);
       for (int i = 0; i < M6_TRACKS; ++i) x = st_fnv(st_fnv(st_fnv(st_fnv(x, c.mute[i]), c.count[i]), c.tr[i]), c.scale[i]);
       c.env = 0;
+   }
+   for (int e = 0; e < 60000; ++e) {   /* the arpeggiators: settings through their setter, keys and the sequencer's notes, the clock */
+      const uint32_t r = six_rng(&seed) % 100;
+      const int t = (int)(six_rng(&seed) % 6);
+      M6Msg m[M6_OUT];
+      int n = 0;
+      if (r < 4) {
+         M6ArpSet v = c.arp_set[c.pattern][t];
+         const int what = (int)(six_rng(&seed) % 7);
+         if (what == 0) v.play = (int8_t)(six_rng(&seed) % 5 | (six_rng(&seed) % 4) << 3);
+         else if (what == 1) v.mode = (int8_t)(six_rng(&seed) % 4);
+         else if (what == 2) v.range = (int8_t)(six_rng(&seed) % 4);
+         else if (what == 3) v.speed = (int8_t)(six_rng(&seed) % 3);
+         else if (what == 4) v.trigs = (int8_t)(six_rng(&seed) % 2 ? 7 : six_rng(&seed) % 8);
+         else if (what == 5) v.length = (int8_t)(1 + six_rng(&seed) % 16);
+         else v.step[six_rng(&seed) % 16] = (int8_t)(six_rng(&seed) % 4 ? 64 + (int)(six_rng(&seed) % 25) - 12 : -1);
+         n = m6_arp_settings(&c, t, &v, m, 0);
+      } else if (r < 45) { if (c.arp[t].mode) n = m6_arp_clock(&c, t, m, 0); }
+      else if (r < 47) n = m6_arp_changed(&c, t, m, 0);
+      else n = m6_note(&c, t, 48 + (int)(six_rng(&seed) % 6) * 5, six_rng(&seed) % 2 ? 90 : 0, six_rng(&seed) % 4 ? M6_SRC_MIDI : M6_SRC_SEQ, m, 0);
+      x = st_fnv(x, n);
+      for (int i = 0; i < n && i < M6_OUT; ++i) x = st_fnv(st_fnv(st_fnv(st_fnv(st_fnv(x, m[i].on), m[i].track), m[i].key), m[i].r), m[i].back);
+      const M6Arp *a = &c.arp[t];
+      x = st_fnv(st_fnv(st_fnv(st_fnv(st_fnv(st_fnv(st_fnv(x, a->pos), a->count), a->keys), a->oct), a->at), a->mode), (int32_t)c.rnd_a);
+      x = st_fnv(st_fnv(x, c.env), c.env_a);
+      c.env = c.env_a = 0;
    }
    mt_host_reset(&h);
    h.word[W_TICK] = 2880;

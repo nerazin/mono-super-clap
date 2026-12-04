@@ -26,8 +26,10 @@
 enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO,
        MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, PORTA = TRIG_POS + TRACKS, LEGATO = PORTA + TRACKS, MUTE = LEGATO + 3 * TRACKS, PAT_BANK = MUTE + TRACKS, PAT_NUMBER, PAT_NOW, PAT_LINK,
        TR, TR_TRACK = TR + 1, TR_SCALE = TR_TRACK + TRACKS, TR_KEY = TR_SCALE + TRACKS,
-       JOY = TR_KEY + TRACKS, JOY_PER = 26, SWING = JOY + JOY_PER * TRACKS, OWNED,   /* a track's: R, L, U, D x two rows x PAGE, DEST, ADD, then MIRR R/L, U/D */
-       SCENE = 20 + 16 * TRACKS, HEAD = 8 + 8 * OWNED + 1 + 128 * SCENE,   /* the parameters, then each pattern's own settings, swing masks and slide masks */
+       JOY = TR_KEY + TRACKS, JOY_PER = 26, SWING = JOY + JOY_PER * TRACKS,
+       ARP, ARP_PER = 9, OWNED = ARP + ARP_PER * TRACKS,   /* a track's: MODE, SPD, PLAY, OJMP, RNGE, LEN, TRIG AMP, FILT, LFO */   /* a track's: R, L, U, D x two rows x PAGE, DEST, ADD, then MIRR R/L, U/D */
+       SCENE = 20 + 16 * TRACKS + ARP_PER * TRACKS + 16 * TRACKS,   /* a pattern's record: settings, swing masks, slide masks, arpeggiators, rhythm tracks */
+       HEAD = 8 + 8 * OWNED + 2 + 128 * SCENE,   /* the parameters, the record's size, the records */
        AMP_DEC = 10, AMP_REL = 11, AMP_PORT = 15, LEVEL = 56, BEND = 59, BANK = 78, PAT_CHANGE = 79, NUMBER = 80, FRAMES = 22050 };
 enum { SAW = 2, PULS = 3, THRU = 8, VO6 = 15 };
 #define T(t, id) ((t) * STRIDE + (id))
@@ -151,6 +153,17 @@ static int periods(int c) {
    return n;
 }
 static double energy(int c, int from, int to) { double s = 0; for (int i = from; i < to; ++i) s += (double)out[c][i] * out[c][i]; return s; }
+/* How many notes begin in the render: blocks of 256 frames at least eight times as loud as the one before. */
+static int bursts(int c) {
+   int n = 0;
+   double last = 1;
+   for (int i = 0; i + 256 <= FRAMES; i += 256) {
+      const double e = energy(c, i, i + 256);
+      if (e > 8 * last && e > 1e-4) ++n;
+      last = e;
+   }
+   return n;
+}
 /* A MIDI message: 64 frames with it at their start. */
 static void midi_now(const clap_plugin_t *p, int status, int a, int b) {
    static float l[64], r[64];
@@ -414,6 +427,9 @@ int main(int argc, char **argv) {
       set(p, T(2, BEND), 5);
       set(p, OWN + JOY + JOY_PER * 2 + 14, 64 + 20);
       set(p, OWN + SWING, 17);
+      set(p, OWN + ARP + ARP_PER * 2, 2);
+      set(p, OWN + ARP + ARP_PER * 2 + 1, 11);
+      set(p, OWN + ARP + ARP_PER * 2 + 6, 0);
       Buffer a = {0}, b = {0};
       clap_ostream_t os = {&a, buf_write};
       clap_istream_t is = {&a, buf_read};
@@ -433,6 +449,8 @@ int main(int argc, char **argv) {
       set(q, OWN + SPLIT_KEY, 48);   /* a flush: the parameters show what the pattern holds */
       CHECK(get(q, OWN + TR_TRACK + 2) == 64 - 7 && get(q, OWN + TR_SCALE + 2) == 3, "the pattern's own TRANSPOSE after the load: %g", get(q, OWN + TR_TRACK + 2));
       CHECK(get(q, OWN + SWING) == 17, "the pattern's swing after the load: %g", get(q, OWN + SWING));
+      CHECK(get(q, OWN + ARP + ARP_PER * 2) == 2 && get(q, OWN + ARP + ARP_PER * 2 + 1) == 11 && get(q, OWN + ARP + ARP_PER * 2 + 6) == 0 && get(q, OWN + ARP + ARP_PER * 3 + 1) == 5,
+            "the pattern's arpeggiators after the load: %g %g", get(q, OWN + ARP + ARP_PER * 2), get(q, OWN + ARP + ARP_PER * 2 + 1));
       static float first[6][FRAMES];
       render(p, 0, 60, 0);
       memcpy(first, out, sizeof first);
@@ -454,12 +472,16 @@ int main(int argc, char **argv) {
       {  /* older states: Mono Track 0.24.0's (version 1) ends before AUTO TRACK CH, Mono Super 0.1.0's (version 2) with it,
             0.2.0's and 0.3.0's (version 3) before KIT > TRIG, 0.4.0's (version 4) before the mutes. What they lack: the
             channels off, as they played, the rest as a new kit. */
-         for (int version = 1; version <= 9; ++version) {
-            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : version == 5 ? PAT_BANK : version == 6 ? TR : version == 7 ? JOY : version == 8 ? SWING : OWNED),
-                           from = version >= 7 ? 8 + 8 * (uint64_t)OWNED : HEAD;   /* versions 7 and 8 have the patterns' settings behind their parameters */
-            Buffer old = {malloc(a.size), cut + a.size - from, 0, a.size};
+         for (int version = 1; version <= 10; ++version) {
+            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : version == 5 ? PAT_BANK : version == 6 ? TR : version == 7 ? JOY : version == 8 ? SWING : ARP);
+            /* from version 7 the patterns' settings come behind the parameters: a record's size in one byte, then 128 records of
+               19 bytes (versions 7 and 8), 68 (9) or 116 (10), each the start of today's */
+            const uint64_t record = version < 7 ? 0 : version < 9 ? 19 : version == 9 ? 68 : 116, block = record ? 1 + 128 * record : 0;
+            Buffer old = {malloc(a.size), cut + block + a.size - HEAD, 0, a.size};
             memcpy(old.data, a.data, cut);
-            memcpy(old.data + cut, a.data + from, a.size - from);
+            if (record) old.data[cut] = (uint8_t)record;
+            for (int k = 0; k < 128 && record; ++k) memcpy(old.data + cut + 1 + record * k, a.data + 8 + 8 * OWNED + 2 + SCENE * k, record);
+            memcpy(old.data + cut + block, a.data + HEAD, a.size - HEAD);
             old.data[7] = (uint8_t)version;
             is.ctx = &old;
             CHECK(state->load(q, &is) && get(q, OWN + AUTO) == (version == 1 ? 0 : 1) && get(q, OWN + ROUTING) == 1, "version %d: auto track channel %g", version, get(q, OWN + AUTO));
@@ -477,7 +499,8 @@ int main(int argc, char **argv) {
                   "version %d: the bend with the track's BEND as its range, the controllers moving nothing: %g %g", version, get(q, OWN + JOY + JOY_PER * 2 + 1), get(q, OWN + JOY + JOY_PER * 2 + 14));
             else CHECK(get(q, OWN + JOY + JOY_PER * 2 + 14) == 64 + 20, "version 8 keeps the joystick's rows");
             set(q, OWN + SPLIT_KEY, 48);
-            CHECK(get(q, OWN + SWING) == (version == 9 ? 17 : 0), "version %d: swing: %g", version, get(q, OWN + SWING));
+            CHECK(get(q, OWN + SWING) == (version >= 9 ? 17 : 0), "version %d: swing: %g", version, get(q, OWN + SWING));
+            CHECK(get(q, OWN + ARP + ARP_PER * 2) == 0 && get(q, OWN + ARP + ARP_PER * 2 + 1) == 5 && get(q, OWN + ARP + ARP_PER * 2 + 6) == 1, "version %d: no arpeggiator", version);
             free(old.data);
          }
          a.pos = 0;
@@ -877,7 +900,7 @@ int main(int argc, char **argv) {
          clap_ostream_t os = {&a, buf_write};
          clap_istream_t is = {&a, buf_read};
          CHECK(state->save(q, &os), "save");
-         a.data[8 + 8 * OWNED + 1 + 20 + 8 * TRACKS] = 3;
+         a.data[8 + 8 * OWNED + 2 + 20 + 8 * TRACKS] = 3;
          CHECK(state->load(q, &is), "load a slide track");
          free(a.data);
       }
@@ -893,6 +916,107 @@ int main(int argc, char **argv) {
       CHECK(fabs(energy(0, 17500, 21500) - top) < 0.2 * top, "to the same value at step 4: %g for %g", energy(0, 17500, 21500), top);
       done(p);
       done(q);
+   }
+   {  /* the arpeggiators */
+      const clap_plugin_t *p = create(44100);
+      const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
+      set(p, OWN + ROUTING, 2);
+      set(p, OWN + AUTO, 0);
+      set(p, T(0, AMP_DEC), 127);
+      set(p, T(0, AMP_REL), 0);
+      note_now(p, 0, 60, 1); note_now(p, 0, 64, 1); note_now(p, 0, 67, 1);
+      render(p, 0, -1, 0);
+      const int held = periods(0);   /* the newest key, G4, for half a second: 196 periods */
+      CHECK(held > 185 && held < 205, "three keys held, no arpeggiator: the newest sounds: %d periods", held);
+      note_off(p, 0, 60); note_off(p, 0, 64); note_off(p, 0, 67);
+      render(p, 0, -1, 0);
+      set(p, OWN + ARP + 0, 1);   /* KEY */
+      set(p, OWN + ARP + 2, 1);   /* UP */
+      note_now(p, 0, 60, 1); note_now(p, 0, 64, 1); note_now(p, 0, 67, 1);
+      render(p, 0, -1, 0);
+      CHECK(periods(0) > 135 && periods(0) < 175, "KEY, UP: C4, E4 and G4 in turn, a 16th each: %d periods", periods(0));
+      set(p, OWN + ARP + 4, 1);   /* two octaves */
+      render(p, 0, -1, 0);
+      const int two = periods(0);
+      CHECK(two > 180, "RNGE 2: the octave above in turn: %d periods", two);
+      set(p, OWN + ARP + 4, 0);
+      note_off(p, 0, 60); note_off(p, 0, 64); note_off(p, 0, 67);
+      render(p, 0, -1, 0);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) < 1e-6, "KEY: the keys gone, it stops: %g", rms(0));
+      set(p, OWN + ARP + 0, 2);   /* SID */
+      note_now(p, 0, 60, 1); note_now(p, 0, 64, 1); note_now(p, 0, 67, 1);
+      render(p, 0, -1, 0);
+      note_off(p, 0, 60); note_off(p, 0, 64); note_off(p, 0, 67);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) > 1e-3 && periods(0) > 135 && periods(0) < 175, "SID: the keys gone, it plays on: %g, %d periods", rms(0), periods(0));
+      note_now(p, 0, 72, 1);
+      note_off(p, 0, 72);
+      render(p, 0, -1, 0);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) < 1e-6, "SID: one key stops it: %g", rms(0));
+      set(p, OWN + ARP + 0, 1);
+      set(p, OWN + ARP + 6, 0);   /* TRIG AMP off: only the first note trigs */
+      set(p, T(0, AMP_DEC), 30);
+      note_now(p, 0, 60, 1); note_now(p, 0, 64, 1); note_now(p, 0, 67, 1);
+      render(p, 0, -1, 0);
+      CHECK(head(0) > 1e-3 && tail(0) < 0.02 * head(0), "TRIG AMP off: the notes after the first do not trig: %g then %g", head(0), tail(0));
+      const double untrigged = energy(0, 16537, 22050);   /* the fourth step */
+      set(p, OWN + ARP + 6, 1);
+      render(p, 0, -1, 0);
+      render(p, 0, -1, 0);
+      CHECK(energy(0, 16537, 22050) > 10 * untrigged, "TRIG AMP on: every note trigs: %g for %g", energy(0, 16537, 22050), untrigged);
+      CHECK(bursts(0) >= 3 && bursts(0) <= 5, "a note every 16th: four in half a second at 120: %d", bursts(0));
+      set(p, OWN + ARP + 6, 0);
+      set(p, T(0, AMP_DEC), 127);
+      note_off(p, 0, 60); note_off(p, 0, 64); note_off(p, 0, 67);
+      render(p, 0, -1, 0);
+      note_now(p, 0, 60, 1); note_now(p, 0, 64, 1); note_now(p, 0, 67, 1);
+      render(p, 0, -1, 0);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) > 1e-3 && periods(0) > 140 && periods(0) < 175, "TRIG AMP off: the one note's pitch goes through the chord: %d periods", periods(0));
+      set(p, OWN + ARP + 6, 1);
+      note_off(p, 0, 60); note_off(p, 0, 64); note_off(p, 0, 67);
+      set(p, T(0, AMP_DEC), 127);
+      /* the settings are the pattern's */
+      set(p, OWN + PAT_NUMBER, 3);
+      CHECK(get(p, OWN + ARP + 0) == 0 && get(p, OWN + ARP + 2) == 0, "another pattern has its own arpeggiator: MODE %g", get(p, OWN + ARP + 0));
+      note_now(p, 0, 60, 1);
+      note_off(p, 0, 60);
+      render(p, 0, -1, 0);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) < 1e-6, "there, with its arpeggiator off, a key is a key again and ends when let go: %g", rms(0));
+      set(p, OWN + ARP + 0, 2);   /* SID in pattern A04 */
+      set(p, OWN + PAT_NUMBER, 0);
+      CHECK(get(p, OWN + ARP + 0) == 1 && get(p, OWN + ARP + 2) == 1, "and the first its own again: MODE %g", get(p, OWN + ARP + 0));
+      note_now(p, 0, 60, 1); note_now(p, 0, 64, 1); note_now(p, 0, 67, 1);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) > 1e-3, "the cycle plays: %g", rms(0));
+      set(p, OWN + PAT_NUMBER, 3);   /* another pattern: the cycle falls silent until a note takes that pattern's arpeggiator, as on the unit */
+      render(p, 0, -1, 0);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) < 1e-6, "a pattern change silences the cycle: %g", rms(0));
+      note_now(p, 0, 72, 1);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) > 1e-3, "and the next key starts the new pattern's: %g", rms(0));
+      note_off(p, 0, 60); note_off(p, 0, 64); note_off(p, 0, 67); note_off(p, 0, 72);
+      render(p, 0, -1, 0);
+      set(p, OWN + PAT_NUMBER, 0);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) < 1e-6, "all keys gone, silence: %g", rms(0));
+      {  /* the rhythm and offset track from a state: every step an octave up */
+         Buffer a = {0};
+         clap_ostream_t os = {&a, buf_write};
+         clap_istream_t is = {&a, buf_read};
+         CHECK(state->save(p, &os), "save");
+         memset(a.data + 8 + 8 * OWNED + 2 + SCENE - 16 * TRACKS, 64 + 12, 16);
+         CHECK(state->load(p, &is), "load a rhythm track");
+         free(a.data);
+      }
+      note_now(p, 0, 60, 1); note_now(p, 0, 64, 1); note_now(p, 0, 67, 1);
+      render(p, 0, -1, 0);
+      CHECK(periods(0) > 270 && periods(0) < 400, "offsets of +12: the same an octave up: %d periods", periods(0));
+      done(p);
    }
    {  /* the mutes */
       const clap_plugin_t *p = create(44100);
@@ -1006,6 +1130,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, slide, the mutes, POLY, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, slide, the arpeggiators, the mutes, POLY, state and rates");
    return 0;
 }
