@@ -30,7 +30,7 @@ typedef struct {
    int32_t level;           /* LEVEL << 16 */
    int32_t raw[3][8];       /* the LFO pages' values, 0..127 */
    int32_t bend;            /* what KIT ASSIGN adds to word 30 */
-   MtAssign assign[4];      /* KIT ASSIGN's velocity and key rows, in the order applied: VEL 1, KEY 1, VEL 2, KEY 2 */
+   MtAssign assign[12];     /* KIT ASSIGN's rows in the order applied (0x010003ba): JOY R, L, U, D, VEL, KEY, then the second row of each */
    int32_t shadow[3][8];    /* LFO parameters as the LFOs read them: raw << 16, plus LFO-to-LFO modulation */
    int32_t word[MT_WORDS];  /* the block before modulation */
    int32_t block[MT_WORDS]; /* the block the DSP gets */
@@ -184,7 +184,7 @@ static void mt_host_rebuild(MtHost *h, const int32_t *mod) {
          }
    /* KIT ASSIGN (0x010003ba): pitch bend, velocity and key; then the LFOs */
    h->block[W_PMOD] = mf_add_mod(h->block[W_PMOD], h->bend);
-   for (int i = 0; i < 4; ++i) {
+   for (int i = 0; i < 12; ++i) {
       const MtAssign *a = &h->assign[i];
       int32_t *p = a->page == 0 ? &h->block[W_PMOD] : a->page == 1 ? &h->block[W_SYN + a->dest]
                  : a->page <= 4 ? &h->block[(a->page - 2) * 8 + a->dest] : a->page <= 7 ? &h->shadow[a->page - 5][a->dest] : NULL;
@@ -197,6 +197,36 @@ static void mt_host_rebuild(MtHost *h, const int32_t *mod) {
  * step, 4 x the DEST range in semitones on PTCH (0x251b30) and $400 elsewhere. */
 static int32_t mt_assign_value(int ctl, int page, int dest, int add) {
    return ctl * add * (page == 0 ? 4 * mf_range[dest & 7] : 0x400);
+}
+
+/* The joystick's four directions as the main OS keeps them for a track, each 0..127 (0x23fbc4 right, 0x23fb5e left,
+ * 0x23faf6 up, 0x23fa8e down). A direction that moves sets the one across to 0 once, if that was off centre. From MIDI:
+ * the pitch bend is right and left, controller 1 up, controller 2 down. */
+enum { MT_JOY_R, MT_JOY_L, MT_JOY_U, MT_JOY_D, MT_SRC_VEL, MT_SRC_KEY, MT_SOURCES };
+typedef struct { uint8_t v[4], off[4]; } MtJoy;
+static void mt_joy(MtJoy *j, int dir, int v) {
+   j->v[dir] = (uint8_t)v;
+   j->off[dir] = v != 0;
+   if (j->off[dir ^ 1]) { j->off[dir ^ 1] = 0; j->v[dir ^ 1] = 0; }
+}
+/* v: the bend's top 8 bits, 128 at the centre (0x24ae2a). */
+static void mt_joy_bend(MtJoy *j, int v) {
+   if (v >= 128) mt_joy(j, MT_JOY_R, v - 128); else mt_joy(j, MT_JOY_L, 127 - v);
+}
+/* With MIRR on, setting a row of the first direction of a pair (0: right, 1: up), or turning MIRR on, sets the second
+ * direction's rows again and gives it the first one's value (0x24272e passes that one to 0x23f8ba). It keeps it until
+ * the stick next crosses to that side: an edit with the stick off centre leaves the two cancelling each other. */
+static void mt_joy_mirror(MtJoy *j, int pair) { j->v[2 * pair + 1] = j->v[2 * pair]; }
+/* KIT ASSIGN's twelve rows from its settings and the six sources' values. mirror[0]: JOY L takes JOY R's rows with
+ * ADD negated (MIRR, 0x24272e); mirror[1]: JOY D takes JOY U's. */
+typedef struct { int8_t page, dest, add; } MtRow;
+static void mt_assign_rows(MtHost *h, const MtRow row[MT_SOURCES][2], const int ctl[MT_SOURCES], const int mirror[2]) {
+   for (int slot = 0; slot < 2; ++slot)
+      for (int src = 0; src < MT_SOURCES; ++src) {
+         MtRow r = row[src][slot];
+         if (src < 4 && (src & 1) && mirror[src >> 1]) { r = row[src - 1][slot]; r.add = (int8_t)-r.add; }
+         h->assign[MT_SOURCES * slot + src] = (MtAssign){r.page, r.dest, mt_assign_value(ctl[src], r.page, r.dest, r.add)};
+      }
 }
 
 /* Words at their targets, LFOs at rest. */
@@ -227,7 +257,7 @@ static void mt_host_begin(MtHost *h) {
  * after the adding else takes. */
 static int mt_port_kept(const MtHost *h) {
    for (int l = 0; l < 3; ++l) if (h->lfo[l].gate && h->lfo[l].page == 2 && h->lfo[l].dest == W_PORT) return 1;   /* INTL's gate shut: not added to */
-   for (int i = 0; i < 4; ++i) if (h->assign[i].page == 2 && h->assign[i].dest == W_PORT) return 1;
+   for (int i = 0; i < 12; ++i) if (h->assign[i].page == 2 && h->assign[i].dest == W_PORT) return 1;
    return 0;
 }
 

@@ -94,7 +94,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.7.1"
+#define MT_VERSION "0.8.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -368,6 +368,7 @@ static void publish_lfos(Plugin *s) {
    }
 }
 
+static void su_assign(void *super, const Plugin *s, const Voice *v, MtHost *h);   /* in Mono Super: KIT ASSIGN's twelve rows, the joystick's from SUPER */
 /* Start of a control frame (three blocks): the words the main CPU sends. */
 static void control_frame(Plugin *s, Voice *v) {
    MtHost *h = &v->cpu;
@@ -385,8 +386,9 @@ static void control_frame(Plugin *s, Voice *v) {
    h->bend = mf_bend(s->bend, (int)lrint(value(s, P_BEND)));
    for (int i = 0; i < 4; ++i) {   /* VEL 1, KEY 1, VEL 2, KEY 2 */
       const int id = P_ASSIGN + 6 * (i & 1) + 3 * (i >> 1), page = (int)lrint(value(s, id)), dest = (int)lrint(value(s, id + 1));
-      h->assign[i] = (MtAssign){page, dest, mt_assign_value(i & 1 ? v->key : v->vel, page, dest, (int)lrint(value(s, id + 2)) - 64)};
+      h->assign[MT_SOURCES * (i >> 1) + MT_SRC_VEL + (i & 1)] = (MtAssign){page, dest, mt_assign_value(i & 1 ? v->key : v->vel, page, dest, (int)lrint(value(s, id + 2)) - 64)};
    }
+   if (s->super) su_assign(s->super, s, v, h);
    const bool start = !v->settled;
    if (start) mt_host_reset(h);
    const int32_t tick = tick_of(s->tempo);
