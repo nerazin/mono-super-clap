@@ -25,7 +25,7 @@ here.
 ## Controls
 
 - **Tracks 1-3 and 4-6 are two groups**, as the unit has two DSPs of three tracks.
-- **MACHINE** (per track): GND SIN, GND NOIS, SWAVE SAW, SWAVE PULS, SWAVE ENS, FM+ STAT, FM+ PAR, FM+ DYN, and
+- **MACHINE** (per track): GND SIN, GND NOIS, SWAVE SAW, SWAVE PULS, SWAVE ENS, FM+ STAT, FM+ PAR, FM+ DYN, VO-6, and
   the FX machines THRU, REVERB, CHORUS, DYNAMIX, RINGMOD, PHASER and FLANGER. A new machine is assigned as the unit
   assigns one from its list: the SYN knobs take the machine's defaults, and AMP, FILT, EFX and the three LFOs go
   back to theirs; LEVEL, KIT ASSIGN and the patterns stay. The track keeps running: its filter, envelope, SRR and
@@ -66,6 +66,23 @@ here.
 
 A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`.
 
+### VO-6
+
+The unit's voice machine: a pulse and noise through four formants, with a consonant in front of the vowel at each
+trig. Its SYN knobs:
+
+- **VOC1, VOC2**: the first and second formant, which between them make the vowel.
+- **V-SW**: ON from 64 up, the vowel sounds after the consonant; OFF, it is cut short, for words that end on a
+  consonant. With no consonant the vowel sounds either way.
+- **VOIC**: from a voice (the pulse) to a whisper (noise).
+- **CONS**: the consonant, one of `-` (none), B, D, F, G, H, J, K, L, M, N, P, R, RR, S, SJ, T, TJ, TH, V, Z. The
+  knob's value is shown as its name, and a name can be typed.
+- **CLEN, CVOL**: the consonant's length and volume, for those that have them.
+- **TUNE**.
+
+A trig starts the consonant; while it sounds, the formants and the pitch stay where the last vowel left them. The
+machine follows the track's AMP envelope: once that has fallen away, the vowel does too.
+
 ## How it behaves
 
 - The plug-in runs the unit's 16-sample blocks at 44.1 kHz. At other rates it resamples; the latency it reports is
@@ -87,7 +104,9 @@ A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`
 - **The new parameters have no controls in the editor yet**: MULTI TRIG, MULTI ENV, TRIG POS and POLY are host
   parameters.
 - MULTI TRIG's other two modes, SEQ START and SEQ TRNSP, are not built yet, nor MULTI MAP.
-- Not built yet: SID 6581, VO-6, the arpeggiators, swing, slide, mutes, songs, kits, the MIDI sequencer and sysex.
+- **SID 6581 is not in it.** Its MIXED waveform reads a table of 4096 values sampled from a real chip, which no
+  formula gives, and this repository copies no table from the firmware beyond the oscillators' impulse.
+- Not built yet: the arpeggiators, swing, slide, mutes, songs, kits, the MIDI sequencer and sysex.
   The four DigiPRO machines (WAVE, BBOX, DDRW, DENS) are not planned.
 - The step timing is the host's transport, not the unit's clock.
 - The analog stages after the DACs are not modelled.
@@ -103,6 +122,10 @@ A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`
 | Where a note goes: every note-on and release the handler hands to the tracks, in order, and its counts and marks, with notes from MIDI and from the sequencer, MULTI MODE, the split, TRIG POS and the track shown changing at random | the main OS's note handler, TRIG POS setter and MULTI TRIG routines in a 68020 emulator | 180,000 events, 277,000 note-ons and releases | 0 differ |
 | A machine change on a running track | each kernel, with random changes | see below | partly |
 | Each track alone, and the main CPU's parts (LFOs, slew, POLY's allocator, locks, the clock routine, pattern changes, page copy, recording, a step's notes, KIT ASSIGN's VEL and KEY) | the firmware and the main OS in emulators, as listed in Mono Track's README | as there | 0 differ |
+| VO-6: the whole track from random block words, with trigs, every consonant, CLEN and V-SW moving, dense and sparse | the firmware in the emulator | 800,000 blocks, 25.6 M samples | 0 differ¹ |
+| VO-6's tables as the formulas build them: the four formant gain curves and the level follower's logarithm | the firmware's tables | 6,528 entries | 0 differ |
+| VO-6 as a single track of the plug-in's own code, with random knobs, LFOs, notes, bends, tempo | the firmware through the host model | 240,000 blocks, 7.7 M samples | 0 differ¹ |
+| VO-6 among the six tracks, and two VO-6 tracks on one DSP | both kernels | 120,000 and 160,000 blocks | 0 differ¹ but one run of six, which met the delay's difference² on another track |
 | Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine | pass |
 
 ¹ With the scratch words SRR reads after a knob drop set to 0 in the firmware too. In a group of three tracks those
@@ -111,7 +134,8 @@ words are partly another track's, so after an SRR knob drop the unit's one block
 ² **A rare difference in the track delay.** One of the twelve runs differs from its block 1069 on. It was traced to
 the delay of one track (the code Mono Delay and Mono Track share): the tempo fell while DTIM was long, the delay
 line slowed down, and the first differing block is the first in which the line runs at less than half speed while
-its speed is still gliding. The delay's time and speed themselves match. The cause is not found yet. The same
+its speed is still gliding. The delay's time and speed themselves match. The cause is not found yet. A second run
+(with VO-6 on another track) met it the same way. The same
 happens with Mono Track 0.25.0's code on a run it had not had before (1 of 20 new runs), so about one run in
 thirty of 20,000 blocks (7 minutes of sound with knobs, tempo and notes moving at random) meets it.
 
@@ -159,7 +183,7 @@ tests/check.sh
 runs all of them on the bundle in `build/` at once, each native, on Intel (Rosetta) and under AddressSanitizer and
 UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` needs the window server.
 
-- `tests/test_core.c` needs no firmware: tables and every machine's track against hashes taken from the firmware,
+- `tests/test_core.c` needs no firmware: tables (VO-6's too) and every machine's track against hashes taken from the firmware,
   the values' formulas measured on the machines, and MULTI ENV and the note handler against hashes of their own,
   taken when they matched the firmware and the main OS.
 - `tests/super_test.c` loads Mono Super from the bundle: its parameters, which track a note's channel and a

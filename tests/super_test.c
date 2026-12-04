@@ -26,7 +26,7 @@
 enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO,
        MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, OWNED = TRIG_POS + TRACKS,
        AMP_DEC = 10, AMP_REL = 11, LEVEL = 56, FRAMES = 22050 };
-enum { SAW = 2, PULS = 3, THRU = 8 };
+enum { SAW = 2, PULS = 3, THRU = 8, VO6 = 15 };
 #define T(t, id) ((t) * STRIDE + (id))
 #define O(t, k) (OWN + (t) * PER + (k))
 
@@ -146,7 +146,7 @@ int main(int argc, char **argv) {
    const clap_plugin_entry_t *entry = dlsym(lib, "clap_entry");
    CHECK(entry && entry->init(argv[1]), "entry");
    factory = entry->get_factory("works.reconstruction.monosuper.tracks");
-   CHECK(factory && factory->get_plugin_count(factory) == 16, "sixteen plug-ins");
+   CHECK(factory && factory->get_plugin_count(factory) == 17, "seventeen plug-ins");
 
    {  /* parameters */
       const clap_plugin_t *p = create(44100);
@@ -515,6 +515,22 @@ int main(int argc, char **argv) {
       CHECK(tail(0) < 0.2 * early, "an instrument again: the input is gone, and the envelope that was open falls: %g then %g", early, tail(0));
       render(p, 0, 60, 0);
       CHECK(loud() & 1, "and it plays: outputs %x", loud());
+      done(p);
+   }
+   {  /* VO-6 on a track: its knobs' names, and it speaks */
+      const clap_plugin_t *p = create(44100);
+      const clap_plugin_params_t *params = p->get_extension(p, CLAP_EXT_PARAMS);
+      clap_param_info_t pi;
+      char text[64];
+      set(p, OWN + ROUTING, 2);
+      set(p, OWN + AUTO, 0);
+      set(p, O(1, MACHINE), VO6);
+      info(p, T(1, 4), &pi);
+      CHECK(!strcmp(pi.name, "2 CONS") && params->value_to_text(p, T(1, 4), 64, text, sizeof text) && !strcmp(text, "N"), "VO-6 on track 2: %s at 64 reads %s", pi.name, text);
+      CHECK(params->value_to_text(p, O(1, MACHINE), VO6, text, sizeof text) && !strcmp(text, "VO-6"), "its name in the list: %s", text);
+      set(p, T(1, AMP_DEC), 127);
+      render(p, 1, 48, 0);
+      CHECK(loud() == 2 && tail(1) > 1e-3, "it speaks on its own output: outputs %x, %g", loud(), tail(1));
       done(p);
    }
    {  /* another rate */
