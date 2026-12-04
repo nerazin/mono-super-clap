@@ -426,6 +426,36 @@ static int mt_step_msgs(unsigned bits, int pitch, const uint8_t chord[MT_CHORD],
    return n;
 }
 
+/* ---- slide -------------------------------------------------------------------------
+ * A parameter locked on a step of the track's slide track moves to the value it is next locked to, a step each MIDI
+ * clock: the lock routine 0x2313c4 sets it up, the clock routine 0x23901e steps it. What moves is the knob's target
+ * (value >> 16), which the word then follows by the slew; the next locked step sets the word itself. */
+typedef struct { int32_t inc, value, count; } MtSlide;   /* 0x2bc7f6 + 0x300 x track + 12 x parameter */
+/* lock: the parameter's lock on each step of the pattern playing, -1 none; step: the step now, in the slide track;
+ * clocks: MIDI clocks a step; amount, swing: the pattern's swing amount and the track's swing mask, since a swung step
+ * is that much later. Nothing is set up when no other step locks the parameter. */
+static void mt_slide_set(MtSlide *q, const int8_t lock[MT_STEPS], int step, int length, int clocks, int amount, uint64_t swing) {
+   int next = step + 1 < length ? step + 1 : 0;
+   for (int d = 1; d <= MT_STEPS; ++d, next = next + 1 < length ? next + 1 : 0) {
+      if (lock[next] < 0) continue;
+      if (next == step) return;
+      int n = d * clocks;
+      const int now = (int)(swing >> step & 1), then = (int)(swing >> next & 1);
+      if (now != then) n += (now ? -1 : 1) * (amount * clocks / 50);
+      q->inc = (int32_t)(((n < 0 ? n + 1 : n) >> 1) + (lock[next] - lock[step]) * 65536) / n;
+      q->value = lock[step] * 65536;
+      q->count = n;
+      return;
+   }
+}
+/* One MIDI clock of a slide. Returns the knob's new target, or -1 when it is not sliding. */
+static int mt_slide_clock(MtSlide *q) {
+   if (!q->count) return -1;
+   --q->count;
+   q->value += q->inc;
+   return (int16_t)((uint32_t)q->value >> 16);
+}
+
 /* One queued lock, as the frame routine applies it (0x2483e6): straight into the
  * word the DSP gets and the knob's target, with no slew. word: value << 16. */
 static void mt_host_lock(MtHost *h, int id, int32_t word) {

@@ -27,7 +27,7 @@ enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0
        MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, PORTA = TRIG_POS + TRACKS, LEGATO = PORTA + TRACKS, MUTE = LEGATO + 3 * TRACKS, PAT_BANK = MUTE + TRACKS, PAT_NUMBER, PAT_NOW, PAT_LINK,
        TR, TR_TRACK = TR + 1, TR_SCALE = TR_TRACK + TRACKS, TR_KEY = TR_SCALE + TRACKS,
        JOY = TR_KEY + TRACKS, JOY_PER = 26, SWING = JOY + JOY_PER * TRACKS, OWNED,   /* a track's: R, L, U, D x two rows x PAGE, DEST, ADD, then MIRR R/L, U/D */
-       SCENE = 20 + 8 * TRACKS, HEAD = 8 + 8 * OWNED + 1 + 128 * SCENE,   /* the parameters, then each pattern's own settings and swing masks */
+       SCENE = 20 + 16 * TRACKS, HEAD = 8 + 8 * OWNED + 1 + 128 * SCENE,   /* the parameters, then each pattern's own settings, swing masks and slide masks */
        AMP_DEC = 10, AMP_REL = 11, AMP_PORT = 15, LEVEL = 56, BEND = 59, BANK = 78, PAT_CHANGE = 79, NUMBER = 80, FRAMES = 22050 };
 enum { SAW = 2, PULS = 3, THRU = 8, VO6 = 15 };
 #define T(t, id) ((t) * STRIDE + (id))
@@ -80,6 +80,7 @@ static double get(const clap_plugin_t *p, int id) {
 /* FRAMES frames: a note on `channel` from frame 64 (none for key -1), noise at the input if asked. out: six channels, A-F. */
 static float out[6][FRAMES];
 static int playing;   /* the transport runs, from beat 0 at each render */
+static int vol_locks;   /* load_notes locks VOL at 10 on step 1 and at 120 on step 4 */
 static void render(const clap_plugin_t *p, int channel, int key, int noise) {
    static float in[2][FRAMES];
    uint32_t seed = 7;
@@ -199,6 +200,7 @@ static void load_notes(const clap_plugin_t *p, int length, int note, int slide) 
    memset(q + 42, 0xff, 64 * 6 + 64 * 56);
    memset(q + 42, note, 16);
    if (slide >= 0) { memset(q + 43, 0xff, 15); q[42 + 2] = (uint8_t)slide; }
+   if (vol_locks) { q[42 + 64 * 6 + 0 * 56 + 13] = 10; q[42 + 64 * 6 + 3 * 56 + 13] = 120; }
    memcpy(t + SIZE, a.data + at + 4 + len, a.size - at - 4 - len);
    clap_istream_t is = {&b, buf_read};
    CHECK(state->load(p, &is), "load a pattern into track 1");
@@ -452,8 +454,8 @@ int main(int argc, char **argv) {
       {  /* older states: Mono Track 0.24.0's (version 1) ends before AUTO TRACK CH, Mono Super 0.1.0's (version 2) with it,
             0.2.0's and 0.3.0's (version 3) before KIT > TRIG, 0.4.0's (version 4) before the mutes. What they lack: the
             channels off, as they played, the rest as a new kit. */
-         for (int version = 1; version <= 8; ++version) {
-            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : version == 5 ? PAT_BANK : version == 6 ? TR : version == 7 ? JOY : SWING),
+         for (int version = 1; version <= 9; ++version) {
+            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : version == 5 ? PAT_BANK : version == 6 ? TR : version == 7 ? JOY : version == 8 ? SWING : OWNED),
                            from = version >= 7 ? 8 + 8 * (uint64_t)OWNED : HEAD;   /* versions 7 and 8 have the patterns' settings behind their parameters */
             Buffer old = {malloc(a.size), cut + a.size - from, 0, a.size};
             memcpy(old.data, a.data, cut);
@@ -475,7 +477,7 @@ int main(int argc, char **argv) {
                   "version %d: the bend with the track's BEND as its range, the controllers moving nothing: %g %g", version, get(q, OWN + JOY + JOY_PER * 2 + 1), get(q, OWN + JOY + JOY_PER * 2 + 14));
             else CHECK(get(q, OWN + JOY + JOY_PER * 2 + 14) == 64 + 20, "version 8 keeps the joystick's rows");
             set(q, OWN + SPLIT_KEY, 48);
-            CHECK(get(q, OWN + SWING) == 0, "version %d: no swing: %g", version, get(q, OWN + SWING));
+            CHECK(get(q, OWN + SWING) == (version == 9 ? 17 : 0), "version %d: swing: %g", version, get(q, OWN + SWING));
             free(old.data);
          }
          a.pos = 0;
@@ -859,6 +861,39 @@ int main(int argc, char **argv) {
       playing = 0;
       done(p);
    }
+   {  /* slide: a lock on a step of the slide track moves to the value the parameter is next locked to */
+      const clap_plugin_t *p = create(44100), *q = create(44100);
+      const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
+      vol_locks = 1;
+      for (int i = 0; i < 2; ++i) {
+         const clap_plugin_t *x = i ? q : p;
+         set(x, OWN + ROUTING, 2);
+         set(x, T(0, AMP_DEC), 127);
+         load_notes(x, 16, 60, 61);   /* one note, held */
+      }
+      vol_locks = 0;
+      {  /* q: steps 1 and 2 of track 1 in pattern A01's slide track; VOL is locked on step 1, not on 2 */
+         Buffer a = {0};
+         clap_ostream_t os = {&a, buf_write};
+         clap_istream_t is = {&a, buf_read};
+         CHECK(state->save(q, &os), "save");
+         a.data[8 + 8 * OWNED + 1 + 20 + 8 * TRACKS] = 3;
+         CHECK(state->load(q, &is), "load a slide track");
+         free(a.data);
+      }
+      playing = 1;
+      render(p, 0, -1, 0);
+      const double low = energy(0, 6000, 16000), top = energy(0, 17500, 21500), second = energy(0, 6000, 9000);
+      render(q, 0, -1, 0);
+      playing = 0;
+      CHECK(top > 20 * low * 4000 / 10000, "without a slide VOL jumps at step 4: %g then %g", low, top);
+      CHECK(energy(0, 6000, 16000) > 5 * low, "with one it rises on the way there: %g for %g", energy(0, 6000, 16000), low);
+      CHECK(energy(0, 12000, 16000) > 2 * energy(0, 6000, 10000), "and keeps rising: %g then %g", energy(0, 6000, 10000), energy(0, 12000, 16000));
+      CHECK(energy(0, 6000, 9000) > 15 * second, "through step 2, which is in the slide track but does not lock VOL: %g for %g", energy(0, 6000, 9000), second);
+      CHECK(fabs(energy(0, 17500, 21500) - top) < 0.2 * top, "to the same value at step 4: %g for %g", energy(0, 17500, 21500), top);
+      done(p);
+      done(q);
+   }
    {  /* the mutes */
       const clap_plugin_t *p = create(44100);
       const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
@@ -971,6 +1006,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, the mutes, POLY, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, slide, the mutes, POLY, state and rates");
    return 0;
 }

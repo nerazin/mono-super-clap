@@ -94,7 +94,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.9.0"
+#define MT_VERSION "0.10.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -266,6 +266,7 @@ typedef struct Plugin {
    MtSeq seq;                         /* seq.pat: the pattern playing, published as ui.cur */
    bool seq_again;                    /* a pattern changed at once: its clock runs again, placed as at a jump */
    int seq_step;                      /* the step the playhead is in */
+   MtSlide slide[MT_LOCKS];           /* locks sliding to their next value (Mono Super) */
    int swing_step;                    /* a swung step waiting for its time, -1 none */
    double swing_at;                   /* and that time, in MIDI clocks */
    uint8_t lock_on[7];                /* parameters away from the kit (0x2bc7c0) */
@@ -753,6 +754,15 @@ static void rec_live(Plugin *s) {
    }
 }
 
+static bool su_slide(void *super, const Plugin *s, int step, int *amount, uint64_t *swing);   /* is the step in the track's slide track? */
+/* Has the pattern a lock anywhere on the page? At an AMP trig a slide of a parameter that returns to the kit ends only
+ * if not: on a page with locks it goes on (the lock routine's two branches, 0x2313c4). */
+static bool page_locked(const MtPattern *q, int page) {
+   for (int k = 0; k < MT_STEPS; ++k)
+      for (int i = 8 * page; i < 8 * page + 8; ++i)
+         if (atomic_load_explicit(&q->lock[k][i], memory_order_relaxed) >= 0) return true;
+   return false;
+}
 /* Queues what mt_step_locks found. only_returns: leave the step's own locks alone. */
 static void seq_apply(Plugin *s, int step, bool trig, bool only_returns) {
    int8_t lock[MT_LOCKS];
@@ -766,6 +776,19 @@ static void seq_apply(Plugin *s, int step, bool trig, bool only_returns) {
       s->queue[ids[i]] = (int8_t)(values[i] >= 0 ? values[i] : QUEUE_KIT);
       s->queued = true;
       atomic_store_explicit(&s->ui.active[ids[i]], (int8_t)values[i], memory_order_relaxed);
+      if (values[i] < 0 && s->slide[ids[i]].count && !page_locked(pat_now(s), ids[i] >> 3)) s->slide[ids[i]].count = 0;
+   }
+   /* Slide (Mono Super): each parameter the pattern locks on this step, if the step is in the track's slide track, starts
+      for the step that next locks it (0x2313c4). */
+   int amount;
+   uint64_t swing;
+   if (only_returns || !s->super || !su_slide(s->super, s, step, &amount, &swing)) return;
+   const MtPattern *q = pat_now(s);
+   for (int id = 0; id < MT_LOCKS; ++id) {
+      if (atomic_load_explicit(&q->lock[step][id], memory_order_relaxed) < 0) continue;
+      int8_t column[MT_STEPS];
+      for (int k = 0; k < MT_STEPS; ++k) column[k] = atomic_load_explicit(&q->lock[k][id], memory_order_relaxed);
+      mt_slide_set(&s->slide[id], column, step, pat_length(q), mt_clocks[s->seq.speed], amount, swing);
    }
 }
 
@@ -843,12 +866,16 @@ static void seq_run(Plugin *s, int64_t c, bool placed) {
    const MtPattern *next = &s->ui.pat[s->seq.next];
    const int was = s->seq.pat, step = mt_seq_clock(&s->seq, pat_speed(pat_now(s)), pat_length(next), pat_speed(next));
    if (s->seq.pat != was) pat_publish(s);
-   if (placed) s->swing_step = -1;
+   if (placed) { s->swing_step = -1; memset(s->slide, 0, sizeof s->slide); }
    /* Swing (Mono Super): a step in the track's swing mask runs later by the pattern's amount, a fiftieth of a step for each
       point from 50% (the clock routine's timers, 0x23901e). The step counter goes on meanwhile. */
    const double late = step >= 0 && s->super ? su_swing(s->super, s, step) : 0;
    if (late > 0) { s->swing_step = step; s->swing_at = (double)c + late * mt_clocks[s->seq.speed]; }
    else if (step >= 0) seq_step(s, step);
+   for (int id = 0; id < MT_LOCKS; ++id) {   /* the slides move a clock: the knob's target, which the word follows by the slew (0x23ada6) */
+      const int v = mt_slide_clock(&s->slide[id]);
+      if (v >= 0) atomic_store_explicit(&s->ui.active[id], (int8_t)v, memory_order_relaxed);
+   }
    if (!s->seq.clock) rec_arrive(s);   /* one clock before the step, as the clock routine's message (0x23a82c) */
    atomic_store_explicit(&s->ui.rec_step, (int8_t)s->seq.rec, memory_order_relaxed);
 }
@@ -900,6 +927,7 @@ static void seq_stop(Plugin *s) {
       }
    memset(s->lock_on, 0, sizeof s->lock_on);
    s->swing_step = -1;
+   memset(s->slide, 0, sizeof s->slide);
    s->seq_clock = SEQ_STOPPED;
    atomic_store_explicit(&s->ui.step, -1, memory_order_relaxed);
 }
