@@ -15,6 +15,7 @@
 #include "../source/mono_six_host.h"
 #define ENV_HASH 0xb47512e3u
 #define NOTE_HASH 0xc3482e9fu
+#define TRIG_HASH 0xe14619b4u
 
 /* Mono Super's own: MULTI ENV on a kernel, and where a note goes. Both ran against the firmware and the main OS from
  * random words and events with no difference; the hashes are the code's own at that time, kept so it stays as it was. */
@@ -28,6 +29,38 @@ static uint32_t env_hash(void) {
       w[W_MCMD] = six_rng(&seed) % (b < 20000 ? 25 : 700) == 0 ? (int32_t)(six_rng(&seed) % 8 == 0 ? 3 + six_rng(&seed) % 4 : 1 + six_rng(&seed) % 2) : 0;
       mk_env(&k, w);
       x = st_fnv(st_fnv(x, k.env), k.stage);
+   }
+   return x;
+}
+/* KIT > TRIG: a track's held notes with the legato trigs and PORTAMENTO's flag (they ran against the main OS's own note-on,
+ * release and setters), then the flag through the frames of a track with locks on PORT and an LFO aimed at it (against the
+ * frame routine's own lines and its slew). */
+static uint32_t trig_hash(void) {
+   static MonoSixHost c;
+   static MtHost h;
+   uint32_t seed = 9, x = 2166136261u;
+   m6_host_reset(&c);
+   for (int e = 0; e < 60000; ++e) {
+      const uint32_t r = six_rng(&seed) % 100;
+      const int t = (int)(six_rng(&seed) % 6), key = six_rng(&seed) % 9 ? 124 + (int)(six_rng(&seed) % 4) : (int)(six_rng(&seed) % 3);
+      int back = 99, got = 0;
+      if (r < 4) m6_portamento(&c, t, (int)(six_rng(&seed) % 2));
+      else if (r < 10) m6_legato(&c, t, (int)(six_rng(&seed) % 3), (int)(six_rng(&seed) % 2));
+      else if (r < 58) got = m6_voice_on(&c, t, key);
+      else got = m6_voice_off(&c, t, key, &back);
+      x = st_fnv(st_fnv(st_fnv(st_fnv(x, got), back), c.count[t]), c.top[t]);
+      for (int i = 0; i < M6_TRACKS; ++i) x = st_fnv(st_fnv(st_fnv(x, c.low[i]), c.no_port[i]), c.some_off[i]);
+   }
+   mt_host_reset(&h);
+   h.word[W_TICK] = 2880;
+   for (int f = 0; f < 60000; ++f) {
+      if (six_rng(&seed) % 40 == 0) h.no_port = (int)(six_rng(&seed) % 2);
+      mt_host_begin(&h);
+      if (six_rng(&seed) % 25 == 0) mt_host_lock(&h, 15, (int32_t)(six_rng(&seed) % 128) << 16);
+      if (six_rng(&seed) % 300 == 0) { const int l = (int)(six_rng(&seed) % 3); h.raw[l][0] = six_rng(&seed) % 2 ? 32 : 0; h.raw[l][1] = 120; h.raw[l][7] = (int32_t)(six_rng(&seed) % 128); }
+      if (six_rng(&seed) % 300 == 0) h.assign[six_rng(&seed) % 4] = (MtAssign){six_rng(&seed) % 2 ? 2 : 8, 7, mt_assign_value((int)(six_rng(&seed) % 128), 2, 7, (int)(six_rng(&seed) % 128) - 64)};
+      mt_host_frame(&h, NULL);
+      x = st_fnv(st_fnv(st_fnv(x, h.block[W_PORT]), h.word[W_PORT]), h.no_port);
    }
    return x;
 }
@@ -1267,8 +1300,8 @@ int main(void) {
       if (x != 0x4131e66du) { printf("FAIL VO-6's tables: 0x%08x\n", x); bad = 1; }
    }
    {
-      const uint32_t he = env_hash(), hn = note_hash();
-      if (he != ENV_HASH || hn != NOTE_HASH) { printf("FAIL: MULTI ENV %08x, the note handler %08x\n", he, hn); bad = 1; }
+      const uint32_t he = env_hash(), hn = note_hash(), ht = trig_hash();
+      if (he != ENV_HASH || hn != NOTE_HASH || ht != TRIG_HASH) { printf("FAIL: MULTI ENV %08x, the note handler %08x, KIT > TRIG %08x\n", he, hn, ht); bad = 1; }
    }
    bad |= units();
    amp_filt();

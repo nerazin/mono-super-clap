@@ -10,9 +10,11 @@
  *     the setter 0x243232), for notes from outside and from the sequencer;
  *   - the count of each held note (0x29c0bc): a note sounds until its last
  *     note-off, and a note-on for one still held lets it go first.
- * What a track does with a note (its list of held notes, legato, the trigs)
- * is the track's own and not here: m6_note gives the note-ons and releases as
- * the handler hands them to 0x246060 and 0x24b6f6.
+ * m6_note gives the note-ons and releases as the handler hands them to a
+ * track's note-on 0x246060 and release 0x24b6f6. Those two are here as
+ * m6_voice_on and m6_voice_off: the track's list of held notes, and KIT >
+ * TRIG's PORTAMENTO and LEGATO TRIG MODES (setters 0x24300a, 0x24309a,
+ * 0x243122, 0x2431aa).
  * In POLY the poly track's notes pass through to its voice allocator.
  * Not here yet: the arpeggiators, recording, the MIDI tracks, transpose
  * and scale, the mutes' own keys, MULTI MAP and the SEQ modes of MULTI TRIG.
@@ -53,6 +55,21 @@ typedef struct {
    int env;                           /* MULTI ENV's command for the next frame (0x10009ac, 0x1000a0c): 1 attack, 2 release */
    uint8_t *seq_held[M6_TRACKS];      /* the notes each track's sequencer holds (0x2ab51c) and how many (0x26d008): the tracks' own */
    int *seq_n[M6_TRACKS];
+   /* a track's held notes, a list from the oldest to the newest */
+   int count[M6_TRACKS];              /* 0x2c010e */
+   int8_t top[M6_TRACKS];             /* 0x2bf890: the newest, the one sounding; -1 none */
+   uint8_t in[M6_TRACKS][128];        /* 0x2bf916 */
+   /* 0x2c0e52: the oldest of each track, then (0x2c0e58) each note's note under it. With no note held the OS reads and
+      writes at index -1: track 1's is track 6's oldest, another track's the note 127 of the track before. */
+   int8_t low[M6_TRACKS + M6_TRACKS * 128];
+   /* 0x2c165d: each note's note above it, the newest's the oldest. One byte early here, for index -1 of track 1 (in the
+      OS the last byte of the AUTO TRACK notes' sources, 0x2c15dd, which only the MIDI tracks read). */
+   int8_t high[1 + M6_TRACKS * 128];
+   /* KIT > TRIG */
+   int port_always[M6_TRACKS];        /* 0x2bff22: PORTAMENTO ALWAYS, else ONLY LEGATO */
+   int legato[3][M6_TRACKS];          /* 0x2bff52, 0x2bff6a, 0x2bff82: LEGATO TRIG MODES AMP, FILT, LFO */
+   int some_off[M6_TRACKS];           /* 0x2bff3a: one of the three was turned off */
+   int no_port[M6_TRACKS];            /* 0x1001868: the frame routine sends PORT as 0, and ends the flag at its next slew */
 } MonoSixHost;
 
 static void m6_host_reset(MonoSixHost *c) {
@@ -63,6 +80,65 @@ static void m6_host_reset(MonoSixHost *c) {
    memset(c->pos, -1, sizeof c->pos);
    memset(c->to, -1, sizeof c->to);
    memset(c->auto_key, -1, sizeof c->auto_key);
+   memset(c->top, -1, sizeof c->top);   /* as the OS starts (0x24ef86) */
+   memset(c->low, -1, sizeof c->low);
+   memset(c->high, -1, sizeof c->high);
+   for (int t = 0; t < M6_TRACKS; ++t) c->port_always[t] = c->legato[0][t] = c->legato[1][t] = c->legato[2][t] = 1;   /* a new kit's (0x24333a) */
+}
+
+/* ---- a track's held notes, and KIT > TRIG -----------------------------------------
+ * PORTAMENTO (0x24300a). ONLY LEGATO works through a flag that makes the frame routine send PORT as 0 until its next
+ * slew, from where PORT comes back (mt_host_begin in mono_track_host.h). The flag is set here when no note is held,
+ * and by a note-on with none held: that note does not glide, the notes played over it do, once PORT is back. */
+static void m6_portamento(MonoSixHost *c, int t, int always) {
+   c->port_always[t] = always;
+   c->no_port[t] = always ? 0 : c->count[t] == 0;
+}
+/* LEGATO TRIG MODES (0x24309a AMP, 0x243122 FILT, 0x2431aa LFO; which: 0-2). */
+static void m6_legato(MonoSixHost *c, int t, int which, int on) {
+   if (!on) c->some_off[t] = 1;
+   else if (c->legato[(which + 1) % 3][t] && c->legato[(which + 2) % 3][t]) c->some_off[t] = 0;
+   c->legato[which][t] = on;
+}
+
+enum { M6_AMP = 1, M6_FILT = 2, M6_LFO = 4, M6_NOTE = 8, M6_RELEASE = 16 };
+/* A track's note-on (0x246060). 0: the note is in the list already, nothing happens. Else M6_NOTE, the pitch, KIT
+ * ASSIGN's KEY and VEL being this note's, with the trigs it gives: all three, or with a note held already and one of
+ * the LEGATO TRIG MODES off those that are on. The OS writes all three trig cells: a trig it does not give takes back
+ * one still waiting for the frame. */
+static int m6_voice_on(MonoSixHost *c, int t, int note) {
+   if (c->in[t][note]) return 0;
+   const int n = c->count[t]++, top = c->top[t];
+   int8_t *bottom = &c->low[t], *prev = c->low + M6_TRACKS + 128 * t, *next = c->high + 1 + 128 * t;
+   if (n == 0) {
+      if (!c->port_always[t]) c->no_port[t] = 1;
+      *bottom = (int8_t)note;
+      next[top] = (int8_t)note;
+      next[note] = (int8_t)note;
+   } else {
+      next[top] = (int8_t)note;
+      next[note] = *bottom;
+   }
+   prev[note] = (int8_t)top;
+   c->in[t][note] = 1;
+   c->top[t] = (int8_t)note;
+   if (n < 1 || !c->some_off[t]) return M6_NOTE | M6_AMP | M6_FILT | M6_LFO;
+   return M6_NOTE | (c->legato[0][t] ? M6_AMP : 0) | (c->legato[1][t] ? M6_FILT : 0) | (c->legato[2][t] ? M6_LFO : 0);
+}
+/* A track's release (0x24b6f6). 0: nothing to hear (the note was not in the list, or not the one sounding).
+ * M6_RELEASE: the last note went, the AMP envelope's release. M6_NOTE: the note sounding went and the one under it
+ * sounds on, *back: the pitch and KIT ASSIGN's KEY are its, with no trig. */
+static int m6_voice_off(MonoSixHost *c, int t, int note, int *back) {
+   if (!c->in[t][note]) return 0;
+   c->in[t][note] = 0;
+   const int n = c->count[t];
+   int8_t *bottom = &c->low[t], *prev = c->low + M6_TRACKS + 128 * t, *next = c->high + 1 + 128 * t;
+   if (n == 1) { *bottom = c->top[t] = -1; c->count[t] = 0; return M6_RELEASE; }
+   c->count[t] = n - 1;
+   if (c->top[t] == note) { *back = c->top[t] = prev[note]; return M6_NOTE; }
+   if (*bottom != note) { const int under = prev[note]; next[under] = next[note]; prev[next[note]] = (int8_t)under; }
+   else *bottom = next[note];
+   return 0;
 }
 
 /* TRIG POS's setter (0x243232). A track that points at itself points nowhere.

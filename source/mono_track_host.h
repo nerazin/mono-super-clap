@@ -37,6 +37,7 @@ typedef struct {
    MtLfo lfo[3];
    uint32_t frame;
    int lfo_trig;            /* an LFO trig is pending until the next step */
+   int no_port;             /* PORTAMENTO ONLY LEGATO's flag (0x1001868): PORT goes out as 0 until the next slew */
 } MtHost;
 
 static const int32_t mt_lfo_range[8] = {2, 4, 14, 24, 48, 96, 192, 384};   /* PTCH page by DEST (0x2590d4) */
@@ -214,13 +215,33 @@ static void mt_host_reset(MtHost *h) {
    h->lfo_trig = 0;
 }
 
+/* PORTAMENTO ONLY LEGATO. A note played alone sets a flag (0x1001868). While it is set the frame routine clears the
+ * PORT word, here at a track's start before the frame's locks (0x2480a6) and again after the LFOs (0x2481f0). The next
+ * slew, one frame in eight, clears it once more and ends the flag (0x10008b0). So that note does not glide, and PORT
+ * then comes back from 0, a quarter of the way to the knob at each slew: about 50 ms to nine tenths of it. */
+static void mt_host_begin(MtHost *h) {
+   if (h->no_port) h->word[W_PORT] = 0;
+}
+/* An LFO or a KIT ASSIGN row aimed at PORT keeps what the word was when it was added to (0x10003ba, 0x23fe46) and the
+ * next undo puts that back (0x1000416, 0x100043a): a lock written this frame, or the slew's step, which a clearing
+ * after the adding else takes. */
+static int mt_port_kept(const MtHost *h) {
+   for (int l = 0; l < 3; ++l) if (h->lfo[l].gate && h->lfo[l].page == 2 && h->lfo[l].dest == W_PORT) return 1;   /* INTL's gate shut: not added to */
+   for (int i = 0; i < 4; ++i) if (h->assign[i].page == 2 && h->assign[i].dest == W_PORT) return 1;
+   return 0;
+}
+
 /* One frame: the block for the next three DSP blocks. The caller has set the
  * one-shot and info words in h->word (W_NOTE, W_FTRIG, W_PITCH, W_TICK, W_RECIP,
- * W_ROUTE, W_MTUNE). */
+ * W_ROUTE, W_MTUNE) and called mt_host_begin before the frame's locks. */
 static void mt_host_frame(MtHost *h, const int32_t *mod) {
    const uint32_t f = h->frame++;
    const int32_t tick = h->word[W_TICK];
    mt_host_rebuild(h, mod);
+   if (h->no_port) {
+      h->block[W_PORT] = 0;
+      if (!mt_port_kept(h)) h->word[W_PORT] = 0;
+   }
    if (!(f & 1)) {   /* interlace timers, then every LFO moves a quarter of the way */
       for (int l = 0; l < 3; ++l) {
          MtLfo *s = &h->lfo[l];
@@ -240,6 +261,11 @@ static void mt_host_frame(MtHost *h, const int32_t *mod) {
       }
       h->word[W_PMOD] = mt_i32((int64_t)h->word[W_PMOD] * 3 + (64 << 16)) >> 2;
       mt_host_rebuild(h, mod);
+      if (h->no_port > 0) {
+         h->no_port = 0;
+         h->block[W_PORT] = 0;
+         if (!mt_port_kept(h)) h->word[W_PORT] = 0;
+      }
       h->word[W_LEVEL] = mt_i32((int64_t)h->word[W_LEVEL] * 3 + h->level) >> 2;
       h->block[W_LEVEL] = h->word[W_LEVEL];
    }

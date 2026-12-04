@@ -34,6 +34,7 @@
 #include <strings.h>
 #include "mono_track.h"
 #include "mono_six.h"
+#include "mono_six_host.h"
 #include "mono_track_units.h"
 #include "mono_track_ui.h"
 
@@ -93,7 +94,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.3.0"
+#define MT_VERSION "0.4.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -421,6 +422,7 @@ static void control_frame(Plugin *s, Voice *v) {
       md_settle(&v->track.delay, h->knob[24 + 3], (uint32_t)tick);
       h->word[W_NOTE] |= 0x80;
    }
+   mt_host_begin(h);
    unsigned lfos = 0;
    if (s->queued)
       for (int id = 0; id < MT_LOCKS; ++id) {
@@ -595,8 +597,23 @@ static void voice_release(Voice *v) {
    if (v->gate) v->pending = (v->pending & ~(unsigned)PEND_ON) | PEND_OFF;
    v->gate = false;
 }
+static int su_voice_on(void *super, const Plugin *s, const Voice *v, int key);   /* in Mono Super: the unit's own list of a track's held notes */
+static int su_voice_off(void *super, const Plugin *s, const Voice *v, int key, int *back);
 /* A note-on also sets KIT ASSIGN's KEY and VEL (0x246060). trigs: MIDI TRIGS' for a host's note, all three for the sequencer's. */
-static void voice_on(Voice *v, int key, int vel, unsigned trigs) {
+static void voice_on(Plugin *s, Voice *v, int key, int vel, unsigned trigs) {
+   if (s->super) {   /* the unit's list, and KIT > TRIG's LEGATO TRIG MODES: each trig the note may give is written, given or not */
+      const int r = su_voice_on(s->super, s, v, key);
+      if (!r) return;
+      v->note = v->key = key;
+      v->vel = vel;
+      unsigned p = v->pending;
+      if (trigs & PEND_ON) p = (p & ~(unsigned)(PEND_ON | PEND_OFF)) | (r & M6_AMP ? PEND_ON : 0u);
+      if (trigs & PEND_FILT) p = (p & ~(unsigned)PEND_FILT) | (r & M6_FILT ? PEND_FILT : 0u);
+      if (trigs & PEND_LFO) p = (p & ~(unsigned)PEND_LFO) | (r & M6_LFO ? PEND_LFO : 0u);
+      v->pending = p;
+      if ((trigs & PEND_ON) && (r & M6_AMP)) v->gate = true;
+      return;
+   }
    for (int i = 0; i < v->nheld; ++i)
       if (v->held[i] == key) { memmove(v->held + i, v->held + i + 1, (size_t)(--v->nheld - i) * sizeof *v->held); break; }
    v->held[v->nheld++] = key;
@@ -606,6 +623,13 @@ static void voice_on(Voice *v, int key, int vel, unsigned trigs) {
    voice_trig(v, trigs);
 }
 static void voice_off(Plugin *s, Voice *v, int key) {
+   if (s->super) {   /* the last note's release, or the note under the one that sounded sounds on: its pitch and KEY, no trig (0x24b6f6) */
+      int back = -1;
+      const int r = su_voice_off(s->super, s, v, key, &back);
+      if (r & M6_RELEASE) voice_release(v);
+      else if ((r & M6_NOTE) && back >= 0) v->note = v->key = back;
+      return;
+   }
    for (int i = 0; i < v->nheld; ++i)
       if (v->held[i] == key) {
          memmove(v->held + i, v->held + i + 1, (size_t)(--v->nheld - i) * sizeof *v->held);
@@ -620,13 +644,13 @@ static void su_seq_note(void *super, Plugin *s, int key, int vel);   /* in Mono 
 static void event(Plugin *s, const clap_event_header_t *h);
 /* The note handler (0x24c3fa), MIDI in's and the sequencer's: a voice, or in POLY the allocator's choice. */
 static void note_play(Plugin *s, int key, int vel, unsigned trigs) {
-   if (!s->poly) { voice_on(&s->voice[0], key, vel, trigs); return; }
+   if (!s->poly) { voice_on(s, &s->voice[0], key, vel, trigs); return; }
    if (s->poly_held[key]) return;   /* a repeat with no note-off */
    s->poly_held[key] = true;
    int stolen;
    Voice *v = &s->voice[mt_alloc_on(&s->alloc, key, &stolen)];
    if (stolen >= 0) voice_off(s, v, stolen);
-   voice_on(v, key, vel, trigs);
+   voice_on(s, v, key, vel, trigs);
 }
 /* A host's note; the editor learns it, with how many keys were down already, for a held step's pitch or chord. */
 static void note_on(Plugin *s, int key, int vel) {
@@ -2122,7 +2146,6 @@ static const clap_plugin_gui_t gui_ext = {
 };
 #endif
 
-#include "mono_six_host.h"
 #include "mono_track_super.h"
 
 /* ---- factory and entry ----------------------------------------------------- */
