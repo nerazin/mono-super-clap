@@ -33,6 +33,7 @@ typedef struct {
    int32_t aux[3][MK_BUS];
    int32_t y62[32];               /* Y:$62.., the kernel's scratch the last delay pass left: the next track's AMP reads it */
    int32_t yad[3];                /* Y:$ad..$af, which only RINGMOD and FLANGER write: a stereo track's AMP reads them */
+   int32_t env, stage;            /* MULTI ENV: its level Y:$4ff and stage X:$500 */
 } MonoKernel;
 
 static void mk_reset(MonoKernel *k, int rings, MonoTrack *const track[MK_TRACKS]) {
@@ -41,12 +42,33 @@ static void mk_reset(MonoKernel *k, int rings, MonoTrack *const track[MK_TRACKS]
    memcpy(k->track, track, sizeof k->track);
 }
 
+/* MULTI ENV (P:$4a8), one more envelope over a kernel's three tracks: LEVEL
+ * multiplies by its square. Only the first track runs it, from its own words:
+ * 33 is a command (1 attack, 2 release) that becomes the stage, 24-27 are ATK,
+ * DEC, SUS and REL, read through the AMP envelope's tables. Any other stage,
+ * the one at power-on too, holds it at full. */
+static void mk_env(MonoKernel *k, const int32_t *w) {
+   if (w[W_MCMD]) k->stage = w[W_MCMD];
+   if (k->stage == 1) {
+      const mc_acc a = mc_w(k->env) + mc_w(mf_attack[(w[W_MATK] >> 16) & 127]);
+      k->env = mc_sat(a);
+      if (a >> 47 != 0 && a >> 47 != -1) k->stage = 4;   /* past full: decay */
+   } else if (k->stage == 4) {
+      const mc_acc a = -mc_mpy(k->env, mf_decay[(w[W_MDEC] >> 16) & 127]);
+      if (a > mc_mpy(w[W_MSUS], w[W_MSUS])) k->env = mc_sat(a);
+      else k->stage = 5;                                  /* sustain, from the next block */
+   } else if (k->stage == 5) k->env = mc_sat(mc_mpy(w[W_MSUS], w[W_MSUS]));
+   else if (k->stage == 2) k->env = mc_sat(-mc_mpy(k->env, mf_decay[(w[W_MREL] >> 16) & 127]));
+   else k->env = MC_ONE;
+}
+
 /* One block of three tracks. w: their block words. adc: 16 ADC frames, L/R.
  * bus: AB, CD, EF as they stand (B: zeros; A: what B sent), then with these
  * tracks. mono: 16 words a track, its (L + R) / 2. */
 static void mk_block(MonoKernel *k, const int32_t w[MK_TRACKS][MT_WORDS], const int32_t *adc,
                      int32_t bus[3][MK_BUS], int32_t mono[MK_TRACKS * MT_FRAMES]) {
    int32_t *aux = k->aux[k->at];
+   mk_env(k, w[0]);
    for (int n = 0; n < MK_TRACKS; ++n) {
       MonoTrack *t = k->track[n];
       const uint32_t r = (uint32_t)w[n][W_ROUTE];
@@ -59,6 +81,7 @@ static void mk_block(MonoKernel *k, const int32_t w[MK_TRACKS][MT_WORDS], const 
       int32_t out[2][MT_FRAMES];
       memcpy(t->delay.y62, k->y62, sizeof k->y62);
       memcpy(t->yad, k->yad, sizeof k->yad);
+      t->fade = k->env;
       mt_block(t, w[n], out);
       memcpy(k->y62, t->delay.y62, sizeof k->y62);
       if (t->machine == MT_RINGMOD) memcpy(k->yad, t->ringmod.yad, sizeof k->yad);

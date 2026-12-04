@@ -7,14 +7,24 @@
  * lies between tracks: NEIBOR, the mix buses, AB=MIX and 6xMONO.
  *
  * Parameter ids: track t's parameter i is t x 256 + i; SUPER's own start at
- * 6 x 256. Notes go by MIDI channel, 1-6, and on the auto track channel to the
- * track shown. The editor is the one of the track EDIT TRACK names.
+ * 6 x 256. Notes go where the unit's note handler sends them (mono_six_host.h):
+ * by MIDI channel 1-6, on the auto track channel to the track shown, on the
+ * MULTI TRIG channel to all six or to a side of the keyboard, and on by TRIG
+ * POS. POLY gives the six tracks to the voices of the track shown. The editor
+ * is the one of the track EDIT TRACK names.
  * SPDX-License-Identifier: GPL-3.0-only */
 
 enum { SU_TRACKS = 2 * MK_TRACKS, SU_STRIDE = 256, SU_OWN = SU_TRACKS * SU_STRIDE };
 enum { SU_MACHINE, SU_OUT_AB, SU_OUT_CD, SU_OUT_EF, SU_INPUT, SU_PER,   /* a track's */
-       SU_ROUTING = SU_TRACKS * SU_PER, SU_EDIT, SU_AUTO, SU_PARAMS };
-enum { SU_PARAMS_V1 = SU_AUTO };   /* 0.24.0 had no AUTO TRACK CH */
+       SU_ROUTING = SU_TRACKS * SU_PER, SU_EDIT, SU_AUTO,
+       SU_MULTI_CH, SU_MULTI_MODE, SU_SPLIT_KEY, SU_SPLIT_TRACK, SU_MENV, SU_POLY = SU_MENV + 4, SU_TRIG_POS, SU_PARAMS = SU_TRIG_POS + SU_TRACKS };
+enum { SU_PARAMS_V1 = SU_AUTO, SU_PARAMS_V2 = SU_MULTI_CH };   /* Mono Track 0.24.0 had no AUTO TRACK CH; Mono Super 0.1.0 nothing after it */
+static const char *const su_own[SU_PARAMS - SU_ROUTING] = {"ROUTING", "EDIT TRACK", "AUTO TRACK CH", "MULTI TRIG CH", "MULTI MODE", "SPLIT KEY",
+   "SPLIT TRACK", "MULTI ENV ATK", "MULTI ENV DEC", "MULTI ENV SUS", "MULTI ENV REL", "POLY",
+   "1 TRIG POS", "2 TRIG POS", "3 TRIG POS", "4 TRIG POS", "5 TRIG POS", "6 TRIG POS"};
+static const unsigned char su_own_hi[SU_PARAMS - SU_ROUTING] = {2, SU_TRACKS - 1, 16, 16, 1, 127, SU_TRACKS - 1, 127, 127, 127, 127, 1, 6, 6, 6, 6, 6, 6};
+static const unsigned char su_own_def[SU_PARAMS - SU_ROUTING] = {0, 0, 1, 7, 0, 60, 3, 0, 0, 127, 127, 0, 0, 0, 0, 0, 0, 0};   /* the unit's kit and channels, but AUTO TRACK CH */
+static bool su_number(int k) { return k == SU_SPLIT_KEY || (k >= SU_MENV && k < SU_MENV + 4); }
 static const char *const su_input[7] = {"NEIBOR", "INP A", "INP B", "INP A+B", "BUS AB", "BUS CD", "BUS EF"};
 static const char *const su_routing[3] = {"NORMAL", "AB=MIX", "6xMONO"};
 static const char *const su_per[SU_PER] = {"MACHINE", "OUT AB", "OUT CD", "OUT EF", "INPUT"};
@@ -36,7 +46,10 @@ typedef struct {
    uint32_t latency, blocks;
    int pos;
    MonoSix six;
-   uint8_t auto_at[128];              /* the track + 1 that took each key's note-on from the auto track channel, for its note-off */
+   MonoSixHost cpu;                   /* where a note goes */
+   int8_t pos_set[SU_TRACKS];         /* TRIG POS as the handler has it, to see a parameter move */
+   bool poly;                         /* the six tracks are the voices of track poly_track */
+   int poly_track;
    int32_t adc[MK_BUS], ext[2][MT_FRAMES], ext_last[2];   /* the input block being collected; RINGMOD's EXT, one sample behind */
    double out[3][2][MT_FRAMES];
    Resampler up, down[3];
@@ -47,27 +60,26 @@ void (*mt_super_hook)(const int32_t words[SU_TRACKS][MT_WORDS], const int32_t *a
 #endif
 
 static double su_value(const Super *u, int k) { return bits_to(atomic_load_explicit(&u->value[k], memory_order_relaxed)); }
-static double su_hi(int k) { return k == SU_AUTO ? 16 : k == SU_ROUTING ? 2 : k == SU_EDIT ? SU_TRACKS - 1 : k % SU_PER == SU_MACHINE ? MT_MACHINES - 1 : k % SU_PER == SU_INPUT ? 6 : 1; }
+static double su_hi(int k) { return k >= SU_ROUTING ? su_own_hi[k - SU_ROUTING] : k % SU_PER == SU_MACHINE ? MT_MACHINES - 1 : k % SU_PER == SU_INPUT ? 6 : 1; }
 static double su_def(int k) {
-   if (k >= SU_ROUTING) return k == SU_AUTO;   /* channel 1: what a host sends unless told otherwise */
+   if (k >= SU_ROUTING) return su_own_def[k - SU_ROUTING];   /* AUTO TRACK CH 1: what a host sends unless told otherwise */
    return k % SU_PER == SU_MACHINE ? su_first[k / SU_PER] : k % SU_PER == SU_OUT_AB ? 1 : k % SU_PER == SU_INPUT ? 3 : 0;
 }
 
-/* A track takes a machine: its SYN page at the machine's defaults and its init at the next frame. The envelope's DEC and REL
- * follow only between an instrument and an effect, which is held open.
- * shortcut: what the unit's own assign routine resets is not traced, see ROADMAP 7.1; port it before calling this the unit's. */
+/* A track takes a machine, as the unit's assign routine does it from the machine list (0x24144e, mode 1): the kit's SYN page
+ * at the machine's defaults, AMP, FILT, EFX and the three LFOs at theirs, the other pages and the level left. The machine
+ * itself starts at the track's next frame (control_frame), the track going on. An effect's DEC and REL are the plug-in's
+ * 127, where the unit puts 64: here it is held open with no trig. */
 static void set_machine(Plugin *s, int m) {
    if (m == s->machine) return;
-   const bool turned = MT_FX(m) != MT_FX(s->machine);
    s->machine = m;
    s->plugin.desc = &descriptors[m];
-   for (int k = 0; k < 8; ++k) {
-      set_value(s, P_SYN + k, def_of(m, k));
-      atomic_store_explicit(&s->ui.active[P_SYN + k], -1, memory_order_relaxed);
+   for (int id = 0; id < P_LEVEL; ++id) {
+      set_value(s, id, def_of(m, id));
+      atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);
    }
-   if (turned) { set_value(s, P_AMP + W_DEC, def_of(m, P_AMP + W_DEC)); set_value(s, P_AMP + W_REL, def_of(m, P_AMP + W_REL)); }
    atomic_store_explicit(&s->start_note, start_of(m, 7), memory_order_relaxed);
-   for (int i = 0; i < MT_VOICES; ++i) s->voice[i].settled = false;
+   for (int i = 0; i < MT_VOICES; ++i) s->voice[i].assign = true;
 }
 
 static void su_set(Super *u, int k, double x) {
@@ -91,26 +103,83 @@ static uint32_t su_route(const Super *u, int t) {
    return r;
 }
 
-/* One block of all six, as native_frame's of one. */
-static void su_block(Super *u) {
-   const bool frame_start = u->blocks++ % 3 == 0;
-   int32_t w[SU_TRACKS][MT_WORDS], bus[3][MK_BUS];
+/* What the note handler is set to: the channels (base 1, as the unit's first), MULTI TRIG's mode and split, the track shown. */
+static void su_cpu_sync(Super *u) {
+   MonoSixHost *c = &u->cpu;
+   c->base = 0;
+   c->auto_first = 1;
+   c->multi_ch = (int)lrint(su_value(u, SU_MULTI_CH)) - 1;
+   c->auto_ch = (int)lrint(su_value(u, SU_AUTO)) - 1;
+   c->mode = (int)lrint(su_value(u, SU_MULTI_MODE));
+   c->split_key = (int)lrint(su_value(u, SU_SPLIT_KEY));
+   c->split_track = (int)lrint(su_value(u, SU_SPLIT_TRACK));
+   c->shown = (int)lrint(su_value(u, SU_EDIT));
+   for (int t = 0; t < SU_TRACKS; ++t) {   /* TRIG POS through the unit's setter, in track order as a kit load does it */
+      const int pos = (int)lrint(su_value(u, SU_TRIG_POS + t)) - 1;
+      if (pos == u->pos_set[t]) continue;
+      u->pos_set[t] = (int8_t)pos;
+      m6_trig_pos(c, t, pos);
+   }
+}
+
+/* POLY on, off, or on another track (0x24a342, 0x2479fa): the track shown gives its sound to six voices, which take the
+ * six tracks' places on the two DSPs; the other tracks stand still, their sequencers too. Every held note is let go. */
+static void su_poly_sync(Super *u) {
+   const bool on = su_value(u, SU_POLY) >= 0.5;
+   const int track = (int)lrint(su_value(u, SU_EDIT));
+   if (on == u->poly && (!on || track == u->poly_track)) return;
    for (int t = 0; t < SU_TRACKS; ++t) {
       Plugin *s = u->track[t];
-      Voice *v = &s->voice[0];
+      set_value(s, P_POLY, on && t == track);
+      if (!s->poly) {   /* poly_sync lets a POLY track's notes go */
+         s->voice[0].nheld = 0;
+         voice_release(&s->voice[0]);
+         s->voice[0].pending |= PEND_OFF;
+      }
+      while (s->seq_nheld) --s->seq_nheld;
+      memset(s->host_down, 0, sizeof s->host_down);
+      s->host_ndown = 0;
+      poly_sync(s);
+   }
+   memset(u->cpu.held, 0, sizeof u->cpu.held);
+   memset(u->cpu.keys, 0, sizeof u->cpu.keys);
+   memset(u->cpu.sent, 0, sizeof u->cpu.sent);
+   memset(u->cpu.auto_key, -1, sizeof u->cpu.auto_key);
+   u->cpu.multi_held = 0;
+   u->poly = on;
+   u->poly_track = track;
+   u->cpu.poly = on;
+   u->cpu.poly_track = track;
+}
+
+/* One block of all six, as native_frame's of one. In POLY the six are the poly track's voices. */
+static void su_block(Super *u) {
+   const bool frame_start = u->blocks++ % 3 == 0;
+   if (frame_start) { su_cpu_sync(u); su_poly_sync(u); }
+   int32_t w[SU_TRACKS][MT_WORDS], bus[3][MK_BUS];
+   Voice *voice[SU_TRACKS];
+   const int env = frame_start ? u->cpu.env : 0;   /* MULTI ENV's command: one frame carries it (0x247dbe) */
+   if (frame_start) u->cpu.env = 0;
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      const int track = u->poly ? u->poly_track : t;
+      Plugin *s = u->track[track];
+      Voice *v = voice[t] = &s->voice[u->poly ? t : 0];
       if (frame_start) control_frame(s, v);
       memcpy(w[t], v->cpu.block, sizeof w[t]);
-      w[t][W_ROUTE] = (int32_t)(((uint32_t)w[t][W_ROUTE] & (MT_LP_KEY | MT_HP_KEY)) | su_route(u, t));
+      w[t][W_ROUTE] = (int32_t)(((uint32_t)w[t][W_ROUTE] & (MT_LP_KEY | MT_HP_KEY)) | su_route(u, track));
+      for (int k = 0; k < 4; ++k) w[t][W_MATK + k] = (int32_t)lrint(su_value(u, SU_MENV + k)) << 16;
+      w[t][W_MCMD] = env;
       memcpy(v->track.ext, u->ext, sizeof u->ext);
+      (t < MK_TRACKS ? u->six.b.track : u->six.a.track)[t % MK_TRACKS] = &v->track;
    }
    m6_block(&u->six, (const int32_t (*)[MT_WORDS])w, u->adc, bus);
 #ifdef MT_CHECK
    if (mt_super_hook) mt_super_hook((const int32_t (*)[MT_WORDS])w, u->adc, (const int32_t (*)[MK_BUS])bus);
 #endif
    for (int t = 0; t < SU_TRACKS; ++t) {
+      voice[t]->cpu.block[W_NOTE] = voice[t]->cpu.block[W_FTRIG] = 0;   /* one-shots: only the frame's first block carries them */
       Plugin *s = u->track[t];
-      s->voice[0].cpu.block[W_NOTE] = s->voice[0].cpu.block[W_FTRIG] = 0;   /* one-shots: only the frame's first block carries them */
-      if (!frame_start) continue;
+      if (!frame_start || (u->poly && t != u->poly_track)) continue;
       publish_lfos(s);
       if (s->queued) { memset(s->queue, QUEUE_NONE, sizeof s->queue); s->queued = false; }
    }
@@ -170,7 +239,14 @@ static void su_reset(Super *u) {
    m6_reset(&u->six, at);
    u->blocks = 0;
    u->pos = 0;
-   memset(u->auto_at, 0, sizeof u->auto_at);
+   m6_host_reset(&u->cpu);
+   memset(u->pos_set, -1, sizeof u->pos_set);
+   for (int t = 0; t < SU_TRACKS; ++t) { u->cpu.seq_held[t] = u->track[t]->seq_held; u->cpu.seq_n[t] = &u->track[t]->seq_nheld; }
+   u->poly = false;
+   u->poly_track = 0;
+   for (int t = 0; t < SU_TRACKS; ++t) set_value(u->track[t], P_POLY, 0);
+   su_cpu_sync(u);
+   su_poly_sync(u);
    memset(u->adc, 0, sizeof u->adc);
    memset(u->ext, 0, sizeof u->ext);
    memset(u->ext_last, 0, sizeof u->ext_last);
@@ -224,7 +300,25 @@ static void su_deactivate(const clap_plugin_t *p) {
 }
 static void su_plug_reset(const clap_plugin_t *p) { su_reset(p->plugin_data); }
 
-/* A parameter event goes to its track with the track's own id; a note to the track of its channel. */
+/* A note through the unit's handler, then what it makes of it to the tracks: a note from outside as a host's note to a
+ * track alone (the editor learns it), one passed on by TRIG POS with the track's MIDI TRIGS, the sequencer's with all three. */
+static void su_note(Super *u, int channel, int key, int vel, int src) {
+   M6Msg m[M6_OUT];
+   int n = m6_note(&u->cpu, channel, key, vel, src, m, 0);
+   if (n > M6_OUT) n = M6_OUT;
+   for (int i = 0; i < n; ++i) {
+      Plugin *s = u->track[m[i].track];
+      const bool outside = (m[i].src & 7) == 0;
+      if (m[i].on) {
+         if (outside) note_on(s, m[i].key, m[i].vel);
+         else note_play(s, m[i].key, m[i].vel, m[i].src == M6_SRC_SEQ ? PEND_ON | PEND_FILT | PEND_LFO : midi_trigs(s));
+      } else if (outside) host_off(s, m[i].key);
+      else note_off(s, m[i].key);
+   }
+}
+static void su_seq_note(void *super, Plugin *s, int key, int vel) { su_note(super, s->base / SU_STRIDE, key, vel, M6_SRC_SEQ); }
+
+/* A parameter event goes to its track with the track's own id; a note where the unit's handler sends it. */
 static void su_event(Super *u, const clap_event_header_t *h) {
    if (!h || h->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
    const bool is_value = h->type == CLAP_EVENT_PARAM_VALUE && h->size >= sizeof(clap_event_param_value_t);
@@ -254,16 +348,13 @@ static void su_event(Super *u, const clap_event_header_t *h) {
       if ((e->data[0] & 0xe0) == 0x80) { key = e->data[1] & 0x7f; on = (e->data[0] & 0xf0) == 0x90 && e->data[2] > 0; }
    } else return;
    if (channel < 0) channel = 0;
-   /* The unit's AUTO TRACK CH: its notes play the track selected, here the one shown. It comes before a track's own channel,
-    * and a note-off goes where its note-on went, whatever is shown by then. */
-   if (channel == (int)lrint(su_value(u, SU_AUTO)) - 1) {
-      int t = (int)lrint(su_value(u, SU_EDIT));
-      if (key >= 0 && key < 128) {
-         if (on) u->auto_at[key] = (uint8_t)(t + 1);
-         else if (u->auto_at[key]) { t = u->auto_at[key] - 1; u->auto_at[key] = 0; }
-      }
-      event(u->track[t], h);
-   } else if (channel < SU_TRACKS) event(u->track[channel], h);
+   if (key < 0) { if (channel < SU_TRACKS) event(u->track[channel], h); return; }   /* a bend, by the track's channel */
+   int vel = 0;
+   if (on) vel = h->type == CLAP_EVENT_MIDI ? ((const clap_event_midi_t *)(const void *)h)->data[2] & 0x7f
+      : (int)lrint(clamp(isfinite(((const clap_event_note_t *)(const void *)h)->velocity) ? ((const clap_event_note_t *)(const void *)h)->velocity : 0, 0, 1) * 127);
+   if (on && !vel) vel = 1;   /* a note-on stays one */
+   su_cpu_sync(u);
+   su_note(u, channel, key, vel, M6_SRC_MIDI);
 }
 
 static clap_process_status su_process(const clap_plugin_t *p, const clap_process_t *pr) {
@@ -283,7 +374,8 @@ static clap_process_status su_process(const clap_plugin_t *p, const clap_process
       /* shortcut: no seq_ahead here, so a PATTERN change on the very sample its step starts is late by the unit's rule;
        * give each track its own view of the events if that matters. */
       if (playing)
-         for (int t = 0; t < SU_TRACKS; ++t) seq_advance(u->track[t], (beat + n * per_frame) * 24.0, per_frame * 24.0);
+         for (int t = 0; t < SU_TRACKS; ++t)
+            if (!u->poly || t == u->poly_track) seq_advance(u->track[t], (beat + n * per_frame) * 24.0, per_frame * 24.0);   /* POLY: the poly track's alone (0x2313c4) */
       for (; next < count; ++next) {
          const clap_event_header_t *h = ev->get(ev, next);
          if (h && h->time > n) break;
@@ -350,10 +442,10 @@ static bool su_params_info(const clap_plugin_t *p, uint32_t i, clap_param_info_t
    pi->max_value = su_hi(k);
    pi->default_value = su_def(k);
    /* all automatable, MACHINE and EDIT TRACK too: Bitwig lists no parameter that is not, and they have no other control yet */
-   pi->flags = CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS | (su_hi(k) > 1 ? CLAP_PARAM_IS_ENUM : 0);
+   pi->flags = CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_REQUIRES_PROCESS | (su_hi(k) > 1 && !su_number(k) ? CLAP_PARAM_IS_ENUM : 0);
    if (k >= SU_ROUTING) {
-      snprintf(pi->name, sizeof pi->name, "%s", k == SU_ROUTING ? "ROUTING" : k == SU_EDIT ? "EDIT TRACK" : "AUTO TRACK CH");
-      snprintf(pi->module, sizeof pi->module, "SUPER");
+      snprintf(pi->name, sizeof pi->name, "%s", su_own[k - SU_ROUTING]);
+      snprintf(pi->module, sizeof pi->module, k >= SU_TRIG_POS ? "TRACK %d/ROUTING" : k >= SU_MULTI_CH && k < SU_POLY ? "SUPER/MULTI TRIG" : "SUPER", k - SU_TRIG_POS + 1);
    } else {
       snprintf(pi->name, sizeof pi->name, "%d %s", k / SU_PER + 1, su_per[f]);
       snprintf(pi->module, sizeof pi->module, "TRACK %d/ROUTING", k / SU_PER + 1);
@@ -373,8 +465,10 @@ static bool su_params_get(const clap_plugin_t *p, clap_id id, double *v) {
 static const char *su_name(int k, int v) {
    if (k == SU_ROUTING) return su_routing[v];
    static const char *const number[17] = {"OFF", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16"};
-   if (k == SU_AUTO) return number[v];
-   if (k == SU_EDIT) return number[v + 1];
+   if (k == SU_AUTO || k == SU_MULTI_CH || k >= SU_TRIG_POS) return number[v];
+   if (k == SU_EDIT || k == SU_SPLIT_TRACK) return number[v + 1];
+   if (k == SU_MULTI_MODE) return v ? "SPLIT KEY" : "ALL TRK";
+   if (k == SU_POLY) return v ? "ON" : "OFF";
    return k % SU_PER == SU_MACHINE ? machines[v].name + strlen("Mono Track ") : k % SU_PER == SU_INPUT ? su_input[v] : v ? "ON" : "OFF";
 }
 static bool su_params_to_text(const clap_plugin_t *p, clap_id id, double v, char *out, uint32_t cap) {
@@ -383,7 +477,8 @@ static bool su_params_to_text(const clap_plugin_t *p, clap_id id, double v, char
    if (id < SU_OWN) return params_to_text(&u->track[id / SU_STRIDE]->plugin, id % SU_STRIDE, v, out, cap);
    const int k = (int)(id - SU_OWN);
    if (k >= SU_PARAMS || !isfinite(v)) return false;
-   snprintf(out, cap, "%s", su_name(k, (int)lrint(clamp(v, 0, su_hi(k)))));
+   if (su_number(k)) snprintf(out, cap, "%d", (int)lrint(clamp(v, 0, su_hi(k))));
+   else snprintf(out, cap, "%s", su_name(k, (int)lrint(clamp(v, 0, su_hi(k)))));
    return true;
 }
 static bool su_params_from_text(const clap_plugin_t *p, clap_id id, const char *text, double *v) {
@@ -393,6 +488,13 @@ static bool su_params_from_text(const clap_plugin_t *p, clap_id id, const char *
    const int k = (int)(id - SU_OWN);
    if (k >= SU_PARAMS) return false;
    while (*text == ' ') ++text;
+   if (su_number(k)) {
+      char *end;
+      const double x = strtod(text, &end);
+      if (end == text || !isfinite(x) || x < 0 || x > su_hi(k)) return false;
+      *v = lrint(x);
+      return true;
+   }
    for (int i = 0; i <= (int)su_hi(k); ++i)
       if (!strcasecmp(text, su_name(k, i))) { *v = i; return true; }
    return false;
@@ -412,8 +514,9 @@ static void su_params_flush(const clap_plugin_t *p, const clap_input_events_t *i
 }
 static const clap_plugin_params_t su_params = {su_params_count, su_params_info, su_params_get, su_params_to_text, su_params_from_text, su_params_flush};
 
-/* ---- state: "MTSU", a version, SUPER's own parameters, then each track's state behind its length. Version 1 (0.24.0) has
- * no AUTO TRACK CH and loads with it off, as it played; version 2 has it. ------------- */
+/* ---- state: "MTSU", a version, SUPER's own parameters, then each track's state behind its length. Version 1 (Mono Track
+ * 0.24.0) has no AUTO TRACK CH and loads with it off, as it played; version 2 (Mono Super 0.1.0) has it and nothing after it,
+ * and loads with MULTI TRIG CH off, as it played, and the rest as a new kit; version 3 has all. ------------- */
 
 typedef struct { uint8_t *at; uint64_t left; } SuBytes;
 static int64_t su_write(const clap_ostream_t *st, const void *b, uint64_t size) {
@@ -427,7 +530,7 @@ static int64_t su_write(const clap_ostream_t *st, const void *b, uint64_t size) 
 #define SU_HEAD (8 + 8 * SU_PARAMS)
 static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32_t context) {
    const Super *u = p->plugin_data;
-   uint8_t head[SU_HEAD] = {'M', 'T', 'S', 'U', 0, 0, 0, 2}, *buf = malloc(4 + STATE_MAX);
+   uint8_t head[SU_HEAD] = {'M', 'T', 'S', 'U', 0, 0, 0, 3}, *buf = malloc(4 + STATE_MAX);
    for (int k = 0; k < SU_PARAMS; ++k)
       for (int b = 0; b < 8; ++b) head[8 + 8 * k + b] = (uint8_t)(to_bits(su_value(u, k)) >> (8 * b));
    bool ok = buf && put(st, head, sizeof head);
@@ -454,11 +557,12 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
       if (n == 0) break;
       got += (uint64_t)n;
    }
-   const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : SU_PARAMS;
+   const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : buf && got >= 8 && buf[7] == 2 ? SU_PARAMS_V2 : SU_PARAMS;
    const uint64_t head = 8 + 8 * (uint64_t)count;
-   bool ok = buf && got >= head && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && (buf[7] == 1 || buf[7] == 2);
+   bool ok = buf && got >= head && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 3;
    uint64_t at = head, size[SU_TRACKS];
-   double own[SU_PARAMS] = {0};   /* what an older state lacks is off */
+   double own[SU_PARAMS];
+   for (int k = 0; k < SU_PARAMS; ++k) own[k] = k == SU_AUTO || k == SU_MULTI_CH ? 0 : su_def(k);   /* what an older state lacks: its channels off */
    for (int k = 0; k < count && ok; ++k) {
       uint64_t bits = 0;
       for (int b = 0; b < 8; ++b) bits |= (uint64_t)buf[8 + 8 * k + b] << (8 * b);

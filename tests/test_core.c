@@ -11,6 +11,60 @@
 #include <stdlib.h>
 #include "../source/mono_track_units.h"
 #include "stimulus.h"
+#include "../source/mono_six.h"
+#include "../source/mono_six_host.h"
+#define ENV_HASH 0xb47512e3u
+#define NOTE_HASH 0xc3482e9fu
+
+/* Mono Super's own: MULTI ENV on a kernel, and where a note goes. Both ran against the firmware and the main OS from
+ * random words and events with no difference; the hashes are the code's own at that time, kept so it stays as it was. */
+static uint32_t six_rng(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
+static uint32_t env_hash(void) {
+   static MonoKernel k;
+   uint32_t seed = 11, x = 2166136261u;
+   int32_t w[MT_WORDS] = {0};
+   for (int b = 0; b < 40000; ++b) {
+      if (six_rng(&seed) % (b < 20000 ? 30 : 600) == 0) w[W_MATK + six_rng(&seed) % 4] = six_rng(&seed) % 4 == 0 ? (int32_t)(six_rng(&seed) % 2) * 0x7f0000 : (int32_t)(six_rng(&seed) & 0x7fffff);
+      w[W_MCMD] = six_rng(&seed) % (b < 20000 ? 25 : 700) == 0 ? (int32_t)(six_rng(&seed) % 8 == 0 ? 3 + six_rng(&seed) % 4 : 1 + six_rng(&seed) % 2) : 0;
+      mk_env(&k, w);
+      x = st_fnv(st_fnv(x, k.env), k.stage);
+   }
+   return x;
+}
+static uint32_t note_hash(void) {
+   static MonoSixHost c;
+   static uint8_t held[M6_TRACKS][64];
+   static int nheld[M6_TRACKS];
+   uint32_t seed = 5, x = 2166136261u;
+   m6_host_reset(&c);
+   for (int t = 0; t < M6_TRACKS; ++t) { c.seq_held[t] = held[t]; c.seq_n[t] = &nheld[t]; }
+   c.multi_ch = 6;
+   c.auto_ch = 8;
+   for (int e = 0; e < 60000; ++e) {
+      const uint32_t r = six_rng(&seed) % 100;
+      M6Msg m[M6_OUT];
+      int n = 0;
+      if (r < 6) m6_trig_pos(&c, (int)(six_rng(&seed) % 6), (int)(six_rng(&seed) % 7) - 1);
+      else if (r < 8) c.mode = (int)(six_rng(&seed) % 2);
+      else if (r < 10) c.split_key = 55 + (int)(six_rng(&seed) % 10);
+      else if (r < 12) c.split_track = (int)(six_rng(&seed) % 7);
+      else if (r < 15) c.shown = (int)(six_rng(&seed) % 6);
+      else if (r < 18) c.mute[six_rng(&seed) % 6] = (int)(six_rng(&seed) % 2);
+      else if (r < 30) {   /* the sequencer: a note-on it then holds, or its notes' ends */
+         const int t = (int)(six_rng(&seed) % 6);
+         if (nheld[t] && six_rng(&seed) % 2) while (nheld[t]) n = m6_note(&c, t, held[t][--nheld[t]], 0, M6_SRC_SEQ, m, n);
+         else if (nheld[t] < 4) { const int key = 56 + (int)(six_rng(&seed) % 8); n = m6_note(&c, t, key, 100, M6_SRC_SEQ, m, 0); held[t][nheld[t]++] = (uint8_t)key; }
+      } else {
+         const int ch = (int)(six_rng(&seed) % 10), key = 56 + (int)(six_rng(&seed) % 8);
+         n = m6_note(&c, ch, key, six_rng(&seed) % 2 ? 1 + (int)(six_rng(&seed) % 127) : 0, M6_SRC_MIDI, m, 0);
+      }
+      if (c.env && six_rng(&seed) % 3 == 0) { x = st_fnv(x, c.env); c.env = 0; }
+      x = st_fnv(x, n);
+      for (int i = 0; i < n && i < M6_OUT; ++i) x = st_fnv(st_fnv(st_fnv(st_fnv(x, m[i].on), m[i].track), m[i].key), m[i].vel);
+      x = st_fnv(st_fnv(x, c.multi_held), c.keys[e % 6]);
+   }
+   return x;
+}
 
 static const uint32_t expect_track[MT_MACHINES] = {0xa26f567au, 0x8180bae7u, 0xb5c3f419u, 0xcafa0803u, 0x4ce5591du, 0xb9032731u, 0x6fc356dau, 0x99005988u,
    0x7ffe5b3bu, 0xb27d9859u, 0xd5df00b7u, 0x269ef810u, 0x3013359au, 0xe2667fceu, 0x88c4c553u};
@@ -1205,6 +1259,10 @@ int main(void) {
             bad = 1;
          }
       }
+   {
+      const uint32_t he = env_hash(), hn = note_hash();
+      if (he != ENV_HASH || hn != NOTE_HASH) { printf("FAIL: MULTI ENV %08x, the note handler %08x\n", he, hn); bad = 1; }
+   }
    bad |= units();
    amp_filt();
    efx_syn();

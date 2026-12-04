@@ -26,10 +26,12 @@ here.
 
 - **Tracks 1-3 and 4-6 are two groups**, as the unit has two DSPs of three tracks.
 - **MACHINE** (per track): GND SIN, GND NOIS, SWAVE SAW, SWAVE PULS, SWAVE ENS, FM+ STAT, FM+ PAR, FM+ DYN, and
-  the FX machines THRU, REVERB, CHORUS, DYNAMIX, RINGMOD, PHASER and FLANGER. The track's SYN knobs take that
-  machine's defaults; between an instrument and an effect, AMP's DEC and REL go to 64 or to 127 (an effect is held
-  open). In the editor the machine's name at the top left is a button: a click lists the machines, a click on one
-  takes it, Up, Down and Return work as in the LFOs' lists, and a click elsewhere or Esc closes it.
+  the FX machines THRU, REVERB, CHORUS, DYNAMIX, RINGMOD, PHASER and FLANGER. A new machine is assigned as the unit
+  assigns one from its list: the SYN knobs take the machine's defaults, and AMP, FILT, EFX and the three LFOs go
+  back to theirs; LEVEL, KIT ASSIGN and the patterns stay. The track keeps running: its filter, envelope, SRR and
+  delay go on, and only the machine starts anew. In the editor the machine's name at the top left is a button: a
+  click lists the machines, a click on one takes it, Up, Down and Return work as in the LFOs' lists, and a click
+  elsewhere or Esc closes it.
 - **OUT AB, OUT CD, OUT EF** (per track): the buses the track is added to. They are the plug-in's three stereo
   outputs, A/B the main one. Every sum goes through the unit's 24-bit limiter.
 - **INPUT** (per track, read by an FX machine):
@@ -40,11 +42,25 @@ here.
     of the group; on 4-6 it is all of tracks 1-3 and the earlier ones of 4-6. A track that also goes out to the
     bus it reads replaces it: an insert.
 - **ROUTING**: NORMAL; AB=MIX, all three buses summed on A/B; 6xMONO, track n alone on output n, A to F.
-- **Notes** reach the track of their MIDI channel, 1 to 6.
+- **Notes** reach the track of their MIDI channel, 1 to 6. A note-on from outside ends the notes the track's own
+  sequencer still holds, as on the unit.
+- **TRIG POS** (per track: OFF, 1 to 6): the track's notes, from outside and from its sequencer, also play the
+  track named, and on along the chain if that track has a TRIG POS too. A track that names itself names none.
+- **MULTI TRIG CH** (OFF, 1 to 16; 7 unless set, as the unit): notes on it play several tracks at once, by
+  **MULTI MODE**:
+  - **ALL TRK**: all six. These notes also run **MULTI ENV**, one more envelope over the level of all six tracks:
+    **MULTI ENV ATK, DEC, SUS, REL**. A note on the channel starts its attack, the last one let go its release;
+    REL 127 holds. It is fully open until the first such note, and notes on other channels leave it alone.
+  - **SPLIT KEY**: keys below **SPLIT KEY** play the tracks before **SPLIT TRACK**, the others that track and
+    those after it. MULTI ENV does not move.
+- **POLY**: the track shown plays with six voices, which take the six tracks' places on the two DSPs (the first
+  note the sixth). The other tracks and their sequencers stand still, and notes on their channels play nothing.
+  The poly track is the one shown: showing another moves it. Turning it on or off ends every held note.
 - **AUTO TRACK CH** (OFF, 1 to 16): the unit's auto track channel. Notes on it play the track shown (the lit TRACK
   button); a note's release goes to the track that got the note. It is 1 unless set, where the unit has 9, because
   a host sends channel 1 unless told otherwise. With it at 1, track 1 is played by channel only while it is the one
-  shown; set it to 9 or OFF to play track 1 on channel 1 at all times, as on the unit.
+  shown; set it to 9 or OFF to play track 1 on channel 1 at all times, as on the unit. (The unit asks for a track's
+  own channel first, so there the two never meet.)
 - **TRACK 1 to 6**, in the editor: the track the window shows, the lit one. It is the EDIT TRACK parameter in the
   host.
 
@@ -62,9 +78,15 @@ A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`
 
 ## Differences from the hardware
 
-- No POLY: on the unit POLY spreads a track over the six, which is not built yet.
-- A machine change starts the track anew; what the unit resets then is not traced yet.
-- The fade at a kit change is not built; there are no kits yet.
+- **A new machine starts at once.** The unit starts it, and takes the new knob values, at the track's next
+  note-on: its DSP looks at the machine only when a note trigs. Here the trig goes out by itself at the next
+  frame (48 samples), so an effect needs no note.
+- **An effect is held open.** At an assign the unit puts AMP's DEC and REL at 64 for every machine, and an effect
+  sounds only while its envelope is trigged. Here an effect gets DEC and REL 127 and an open envelope.
+- **After a machine change the first moments can differ from the unit** (see Accuracy).
+- **The new parameters have no controls in the editor yet**: MULTI TRIG, MULTI ENV, TRIG POS and POLY are host
+  parameters.
+- MULTI TRIG's other two modes, SEQ START and SEQ TRNSP, are not built yet, nor MULTI MAP.
 - Not built yet: SID 6581, VO-6, the arpeggiators, swing, slide, mutes, songs, kits, the MIDI sequencer and sysex.
   The four DigiPRO machines (WAVE, BBOX, DDRW, DENS) are not planned.
 - The step timing is the host's transport, not the unit's clock.
@@ -75,12 +97,35 @@ A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`
 | What | Checked against | Amount | Result |
 |---|---|---|---|
 | Three tracks on one DSP, any machines, with NEIBOR, the inputs, bus sums, inserts, AB=MIX and 6xMONO, from random block words | each of the firmware's two kernels in a DSP56300 emulator, with its own track loop and mix | 1.2 M blocks, 211 M words | 0 differ¹ |
-| The plug-in's own code: six tracks with random knobs, LFOs, notes, bends, tempo, routing and input | both kernels, joined as below | 20,000 blocks, 1.9 M words with this repository's build; 320,000 blocks with the same code in Mono Track | 0 differ¹ |
+| MULTI ENV: its level and stage, and the three tracks under it, with its four knobs and commands at random | the same | 800,000 blocks, 142 M words | 0 differ¹ |
+| The plug-in's own code: six tracks with random knobs, LFOs, notes on the tracks' and MULTI TRIG's channels, MULTI ENV, TRIG POS, bends, tempo, routing and input | both kernels, joined as below | 12 runs, 240,000 blocks, 23 M words | 0 differ¹ in 11 runs; 1 differs² |
+| The same in POLY: one instrument's six voices on the six tracks | the same | 6 runs, 120,000 blocks, 11.5 M words | 0 differ¹ |
+| Where a note goes: every note-on and release the handler hands to the tracks, in order, and its counts and marks, with notes from MIDI and from the sequencer, MULTI MODE, the split, TRIG POS and the track shown changing at random | the main OS's note handler, TRIG POS setter and MULTI TRIG routines in a 68020 emulator | 180,000 events, 277,000 note-ons and releases | 0 differ |
+| A machine change on a running track | each kernel, with random changes | see below | partly |
 | Each track alone, and the main CPU's parts (LFOs, slew, POLY's allocator, locks, the clock routine, pattern changes, page copy, recording, a step's notes, KIT ASSIGN's VEL and KEY) | the firmware and the main OS in emulators, as listed in Mono Track's README | as there | 0 differ |
 | Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine | pass |
 
 ¹ With the scratch words SRR reads after a knob drop set to 0 in the firmware too. In a group of three tracks those
 words are partly another track's, so after an SRR knob drop the unit's one block of SRR output can differ.
+
+² **A rare difference in the track delay.** One of the twelve runs differs from its block 1069 on. It was traced to
+the delay of one track (the code Mono Delay and Mono Track share): the tempo fell while DTIM was long, the delay
+line slowed down, and the first differing block is the first in which the line runs at less than half speed while
+its speed is still gliding. The delay's time and speed themselves match. The cause is not found yet. The same
+happens with Mono Track 0.25.0's code on a run it had not had before (1 of 20 new runs), so about one run in
+thirty of 20,000 blocks (7 minutes of sound with knobs, tempo and notes moving at random) meets it.
+
+**A machine change** was run against the firmware with random changes on running tracks. The track around the
+machine goes on bit for bit. The machine itself matches when its own start writes everything it then reads (as
+between FM+ STAT and GND SIN, or between two effects into THRU). Two things do not match, and are not built:
+
+- The unit's machines share one memory. What a new machine reads before writing it is what the old one left there;
+  here it is zero, as after power-on. An oscillator can so start at another phase. About nine of ten random changes
+  differ this way.
+- While a mono machine plays, the unit's right channel stands still in part: its EQ, resonators and resamplers
+  take the left channel's state (ported), but the two poles behind the clipper and the DC blocker keep running on
+  memory that the three tracks of a DSP share. After a change from a mono machine to a stereo one the right
+  channel can therefore differ from the unit until its DC blocker has settled: up to −17 dBFS was measured.
 
 **Not verified:**
 
@@ -89,6 +134,11 @@ words are partly another track's, so after an SRR knob drop the unit's one block
 - **The link between the two DSPs.** It is read from the firmware, not run: the emulator has one DSP. As read,
   tracks 1-3 reach the outputs two blocks (32 samples) after tracks 4-6, and one block after in 6xMONO. How the
   unit times the two DSPs' parameters against each other is not known, so the real offset may be a block off.
+- **MULTI ENV's timing against the notes.** Its command reaches the DSPs in the frame after the note, as the
+  notes' own trigs do; which of the two the unit sends first within a frame was not traced.
+- **POLY across the two DSPs** was run with the six voices on the tracks from the start. Turning POLY on or off
+  while it sounds is a machine change on five tracks (above).
+- **The mutes.** The note handler's rules for a muted track are ported and checked, but nothing can mute one yet.
 - **RINGMOD's EXT** takes the plug-in's input one sample late; the firmware's offset comes from buffer positions the
   emulator does not fill as the unit does.
 - What Mono Track's README lists as not verified for a single track holds here too.
@@ -110,9 +160,12 @@ runs all of them on the bundle in `build/` at once, each native, on Intel (Roset
 UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` needs the window server.
 
 - `tests/test_core.c` needs no firmware: tables and every machine's track against hashes taken from the firmware,
-  and the values' formulas measured on the machines.
+  the values' formulas measured on the machines, and MULTI ENV and the note handler against hashes of their own,
+  taken when they matched the firmware and the main OS.
 - `tests/super_test.c` loads Mono Super from the bundle: its parameters, which track a note's channel and a
-  parameter reach, the outputs, NEIBOR, the input, MACHINE, its state and another sample rate.
+  parameter reach, the outputs, NEIBOR, the input, MACHINE and what an assign resets, MULTI TRIG's two modes,
+  MULTI ENV, TRIG POS and its chain, POLY, a machine change while it sounds, its state (0.1.0's too, which loads
+  with MULTI TRIG off, as it played) and another sample rate.
 - `tests/clap_test.c` and `tests/gui_test.m` are Mono Track's: they check a single track and its editor. The
   bundle lists Mono Super alone; the tests reach the single tracks through a factory of their own
   (`works.reconstruction.monosuper.tracks`), which no host asks for.

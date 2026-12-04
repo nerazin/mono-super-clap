@@ -92,7 +92,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.1.0"
+#define MT_VERSION "0.2.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -206,6 +206,7 @@ typedef struct {
    MtHost cpu;
    MonoTrack track;
    bool settled, quick, reload;       /* quick: assigned by POLY, so the machine starts from its init */
+   bool assign;                       /* another machine was assigned: it starts at the next frame, the track going on */
    bool gate;                         /* a MIDI note started the AMP, so its release ends it */
    /* the keys held, in the order pressed; the note sounding; the frame's news */
    int held[128], nheld, note;        /* note -1: none yet, so start_note */
@@ -402,6 +403,17 @@ static void control_frame(Plugin *s, Voice *v) {
       for (int k = 0; k < MT_KNOBS; ++k) h->word[k < 8 ? W_SYN + k : k - 8] = h->knob[k];
       h->word[W_LEVEL] = h->level;
    }
+   if (v->assign && !start) {
+      /* Another machine on the running track (the kernel's P:$e5, the OS's reload 0x242590): the machine's init and trig
+         routines, the words straight at the kit's values. The unit does this at the track's next note-on; here the
+         trig word's bit 7 goes out at once, so an effect needs no note, and it is opened as at the start. */
+      mt_assign(&v->track, s->machine, h->word[W_PITCH]);
+      for (int k = 0; k < MT_KNOBS; ++k) h->word[k < 8 ? W_SYN + k : k - 8] = h->knob[k];
+      h->word[W_LEVEL] = h->level;
+      if (MT_FX(s->machine)) v->track.amp.stage = 0;
+      h->word[W_NOTE] |= 0x80;
+   }
+   v->assign = false;
    if (start) {   /* the machine's assignment: its init and trig routines, the glide at the note, the AMP idle */
       mt_reset(&v->track, s->machine, h->word[W_PITCH]);
       if (MT_FX(s->machine) && !v->quick) v->track.amp.stage = 0;   /* an effect open from the start: the attack the AMP's RAM at 0 begins at power-on */
@@ -541,7 +553,7 @@ static void seq_clear(Plugin *s) {
 static void reset(Plugin *s) {
    for (int i = 0; i < MT_VOICES; ++i) {
       Voice *v = &s->voice[i];
-      v->settled = v->quick = v->reload = v->gate = false;
+      v->settled = v->quick = v->reload = v->gate = v->assign = false;
       v->nheld = 0;
       v->note = -1;
       v->vel = v->key = 0;
@@ -603,6 +615,7 @@ static void voice_off(Plugin *s, Voice *v, int key) {
       }
 }
 static void seq_note(Plugin *s);
+static void su_seq_note(void *super, Plugin *s, int key, int vel);   /* in Mono Super a track's notes go through what lies between tracks */
 static void event(Plugin *s, const clap_event_header_t *h);
 /* The note handler (0x24c3fa), MIDI in's and the sequencer's: a voice, or in POLY the allocator's choice. */
 static void note_play(Plugin *s, int key, int vel, unsigned trigs) {
@@ -729,8 +742,8 @@ static void seq_apply(Plugin *s, int step, bool trig, bool only_returns) {
 static void seq_msg(Plugin *s, MtMsg m) {
    Voice *v = &s->voice[0];
    switch (m.kind) {
-   case MT_MSG_ON: note_play(s, m.a, 100, PEND_ON | PEND_FILT | PEND_LFO); break;
-   case MT_MSG_OFF: note_off(s, m.a); break;
+   case MT_MSG_ON: if (s->super) su_seq_note(s->super, s, m.a, 100); else note_play(s, m.a, 100, PEND_ON | PEND_FILT | PEND_LFO); break;
+   case MT_MSG_OFF: if (s->super) su_seq_note(s->super, s, m.a, 0); else note_off(s, m.a); break;
    case MT_MSG_PITCH: v->note = m.a; break;
    case MT_MSG_TRIGS: voice_trig(v, (m.a & MT_TRIG_AMP ? PEND_ON : 0u) | (m.a & MT_TRIG_FILT ? PEND_FILT : 0u) | (m.a & MT_TRIG_LFO ? PEND_LFO : 0u)); break;
    default: v->pending = (v->pending & ~(unsigned)PEND_ON) | PEND_OFF; v->gate = false; break;
@@ -829,7 +842,10 @@ static void seq_note(Plugin *s) {
 }
 /* Stop (0x2358e6): every locked parameter returns to the kit. */
 static void seq_stop(Plugin *s) {
-   while (s->seq_nheld) note_off(s, s->seq_held[--s->seq_nheld]);   /* the sequencer's notes end */
+   while (s->seq_nheld) {   /* the sequencer's notes end */
+      const int key = s->seq_held[--s->seq_nheld];
+      if (s->super) su_seq_note(s->super, s, key, 0); else note_off(s, key);
+   }
    for (int id = 0; id < MT_LOCKS; ++id)
       if (s->lock_on[id >> 3] >> (id & 7) & 1) {
          s->queue[id] = QUEUE_KIT;
@@ -2097,6 +2113,7 @@ static const clap_plugin_gui_t gui_ext = {
 };
 #endif
 
+#include "mono_six_host.h"
 #include "mono_track_super.h"
 
 /* ---- factory and entry ----------------------------------------------------- */

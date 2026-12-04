@@ -23,7 +23,8 @@
 #include <string.h>
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
-enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO, OWNED,
+enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO,
+       MULTI_CH, MULTI_MODE, SPLIT_KEY, SPLIT_TRACK, MENV_ATK, MENV_DEC, MENV_SUS, MENV_REL, POLY, TRIG_POS, OWNED = TRIG_POS + TRACKS,
        AMP_DEC = 10, AMP_REL = 11, LEVEL = 56, FRAMES = 22050 };
 enum { SAW = 2, PULS = 3, THRU = 8 };
 #define T(t, id) ((t) * STRIDE + (id))
@@ -106,7 +107,9 @@ static void render(const clap_plugin_t *p, int channel, int key, int noise) {
    for (int c = 0; c < 6; ++c)
       for (int i = 0; i < FRAMES; ++i) CHECK(isfinite(out[c][i]) && fabsf(out[c][i]) <= 1.0f, "output %c at %d", 'A' + c, i);
 }
-static void note_off(const clap_plugin_t *p, int channel, int key) {
+static void note_now(const clap_plugin_t *p, int channel, int key, int on);
+static void note_off(const clap_plugin_t *p, int channel, int key) { note_now(p, channel, key, 0); }
+static void note_now(const clap_plugin_t *p, int channel, int key, int on) {
    static float l[64], r[64];
    float *o[2] = {l, r};
    clap_audio_buffer_t ob[3];
@@ -114,7 +117,7 @@ static void note_off(const clap_plugin_t *p, int channel, int key) {
    for (int b = 0; b < 3; ++b) { ob[b].data32 = o; ob[b].channel_count = 2; }
    Events ev = {{NULL, ev_size, ev_get}, {{{0}}}, 0};
    ev.api.ctx = &ev;
-   ev.v[ev.n++].n = (clap_event_note_t){{sizeof ev.v[0].n, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_OFF, 0}, -1, 0, (int16_t)channel, (int16_t)key, 0};
+   ev.v[ev.n++].n = (clap_event_note_t){{sizeof ev.v[0].n, 0, CLAP_CORE_EVENT_SPACE_ID, on ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF, 0}, -1, 0, (int16_t)channel, (int16_t)key, on ? 1.0 : 0};
    clap_process_t pr;
    memset(&pr, 0, sizeof pr);
    pr.frames_count = 64;
@@ -188,7 +191,7 @@ int main(int argc, char **argv) {
       for (int ch = 0; ch < 8; ++ch) {
          const clap_plugin_t *p = create(44100);
          render(p, ch, 60, 0);
-         CHECK(loud() == (ch < TRACKS ? 3 : 0), "channel %d: outputs %x", ch + 1, loud());
+         CHECK(loud() == (ch <= TRACKS ? 3 : 0), "channel %d: outputs %x", ch + 1, loud());   /* 7 is MULTI TRIG's */
          done(p);
       }
       const clap_plugin_t *p = create(44100);
@@ -280,8 +283,12 @@ int main(int argc, char **argv) {
       info(p, T(0, 4), &pi);
       CHECK(!strcmp(pi.name, "1 PW") && get(p, T(0, 4)) == 64 && pi.default_value == 64, "PULS on track 1: %s at %g", pi.name, get(p, T(0, 4)));
       CHECK(info_rescans == 1, "%d info rescans", info_rescans);
-      CHECK(get(p, T(0, AMP_DEC)) == 20, "an instrument for an instrument keeps DEC: %g", get(p, T(0, AMP_DEC)));
+      CHECK(get(p, T(0, AMP_DEC)) == 64 && get(p, T(0, 16 + 1)) == 127 && get(p, T(0, 24 + 5)) == 28 && get(p, T(0, 32 + 5)) == 64,
+            "the unit's assign puts AMP, FILT, EFX and the LFOs at their defaults: DEC %g", get(p, T(0, AMP_DEC)));
+      set(p, T(0, LEVEL), 99);
       set(p, O(0, MACHINE), THRU);
+      CHECK(get(p, T(0, LEVEL)) == 99, "and leaves the level: %g", get(p, T(0, LEVEL)));
+      set(p, T(0, LEVEL), 127);
       CHECK(get(p, T(0, AMP_DEC)) == 127 && get(p, T(0, AMP_REL)) == 127, "an effect is held open");
       info(p, T(1, 4), &pi);
       CHECK(!strcmp(pi.name, "2 PW"), "track 2 is as it was: %s", pi.name);
@@ -300,6 +307,13 @@ int main(int argc, char **argv) {
       set(p, T(5, 0), 90);
       set(p, T(0, LEVEL), 80);
       set(p, OWN + ROUTING, 1);
+      set(p, OWN + MULTI_CH, 12);
+      set(p, OWN + MULTI_MODE, 1);
+      set(p, OWN + SPLIT_KEY, 48);
+      set(p, OWN + SPLIT_TRACK, 2);
+      set(p, OWN + MENV_ATK, 33);
+      set(p, OWN + MENV_REL, 44);
+      set(p, OWN + TRIG_POS + 3, 6);
       Buffer a = {0}, b = {0};
       clap_ostream_t os = {&a, buf_write};
       clap_istream_t is = {&a, buf_read};
@@ -310,6 +324,8 @@ int main(int argc, char **argv) {
       clap_param_info_t pi;
       info(q, T(5, 0), &pi);
       CHECK(!strcmp(pi.name, "6 UNIL") && get(q, T(5, 0)) == 90 && get(q, O(1, INPUT)) == 0, "track 6 after the load: %s", pi.name);
+      CHECK(get(q, OWN + MULTI_CH) == 12 && get(q, OWN + MULTI_MODE) == 1 && get(q, OWN + SPLIT_KEY) == 48 && get(q, OWN + SPLIT_TRACK) == 2
+            && get(q, OWN + MENV_ATK) == 33 && get(q, OWN + MENV_REL) == 44 && get(q, OWN + TRIG_POS + 3) == 6, "MULTI TRIG and TRIG POS after the load");
       static float first[6][FRAMES];
       render(p, 0, 60, 0);
       memcpy(first, out, sizeof first);
@@ -328,18 +344,23 @@ int main(int argc, char **argv) {
          CHECK(!state->load(q, &is), "bad state %d taken", k);
          free(bad.data);
       }
-      {  /* 0.24.0's state: version 1, without the last of SUPER's own parameters, which is off then */
-         const uint64_t cut = 8 + 8 * (uint64_t)AUTO;
-         Buffer old = {malloc(a.size), a.size - 8, 0, a.size};
-         memcpy(old.data, a.data, cut);
-         memcpy(old.data + cut, a.data + cut + 8, a.size - cut - 8);
-         old.data[7] = 1;
-         is.ctx = &old;
-         CHECK(state->load(q, &is) && get(q, OWN + AUTO) == 0 && get(q, OWN + ROUTING) == 1, "0.24.0's state: auto track channel %g", get(q, OWN + AUTO));
-         free(old.data);
+      {  /* older states: Mono Track 0.24.0's (version 1) ends before AUTO TRACK CH, Mono Super 0.1.0's (version 2) with it.
+            What they lack: the channels off, as they played, the rest as a new kit. */
+         for (int version = 1; version <= 2; ++version) {
+            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : MULTI_CH), from = 8 + 8 * (uint64_t)OWNED;
+            Buffer old = {malloc(a.size), cut + a.size - from, 0, a.size};
+            memcpy(old.data, a.data, cut);
+            memcpy(old.data + cut, a.data + from, a.size - from);
+            old.data[7] = (uint8_t)version;
+            is.ctx = &old;
+            CHECK(state->load(q, &is) && get(q, OWN + AUTO) == (version == 1 ? 0 : 1) && get(q, OWN + ROUTING) == 1, "version %d: auto track channel %g", version, get(q, OWN + AUTO));
+            CHECK(get(q, OWN + MULTI_CH) == 0 && get(q, OWN + MULTI_MODE) == 0 && get(q, OWN + SPLIT_KEY) == 60 && get(q, OWN + MENV_SUS) == 127
+                  && get(q, OWN + TRIG_POS + 3) == 0 && get(q, OWN + POLY) == 0, "version %d: MULTI TRIG CH %g", version, get(q, OWN + MULTI_CH));
+            free(old.data);
+         }
          a.pos = 0;
          is.ctx = &a;
-         CHECK(state->load(q, &is) && get(q, OWN + AUTO) == 1, "and this version's again");
+         CHECK(state->load(q, &is) && get(q, OWN + AUTO) == 1 && get(q, OWN + MULTI_CH) == 12, "and this version's again");
       }
       Buffer still = {0};
       os.ctx = &still;
@@ -359,6 +380,143 @@ int main(int argc, char **argv) {
       done(p);
       done(q);
    }
+   {  /* MULTI TRIG; 6xMONO, so output n is track n */
+      const clap_plugin_t *p = create(44100);
+      set(p, OWN + ROUTING, 2);
+      CHECK(get(p, OWN + MULTI_CH) == 7, "MULTI TRIG's channel is %g", get(p, OWN + MULTI_CH));
+      render(p, 6, 60, 0);
+      CHECK(loud() == 0x3f, "ALL TRK: outputs %x", loud());
+      set(p, OWN + MULTI_MODE, 1);
+      p->reset(p);
+      render(p, 6, 59, 0);
+      CHECK(loud() == 0x07, "SPLIT KEY, below the key: outputs %x", loud());
+      p->reset(p);
+      render(p, 6, 60, 0);
+      CHECK(loud() == 0x38, "SPLIT KEY, from the key up: outputs %x", loud());
+      set(p, OWN + SPLIT_TRACK, 0);
+      set(p, OWN + SPLIT_KEY, 72);
+      p->reset(p);
+      render(p, 6, 71, 0);
+      CHECK(loud() == 0, "all tracks above a higher key: outputs %x", loud());
+      set(p, OWN + MULTI_CH, 0);
+      set(p, OWN + MULTI_MODE, 0);
+      p->reset(p);
+      render(p, 6, 60, 0);
+      CHECK(loud() == 0, "MULTI TRIG off: outputs %x", loud());
+      done(p);
+   }
+   {  /* MULTI ENV: over every track, and only notes on MULTI TRIG's channel move it */
+      const clap_plugin_t *p = create(44100);
+      set(p, OWN + ROUTING, 2);
+      for (int t = 0; t < TRACKS; ++t) { set(p, T(t, AMP_DEC), 127); set(p, T(t, AMP_REL), 127); }
+      render(p, 6, 60, 0);
+      const double full = tail(0), full4 = tail(3);
+      CHECK(full > 1e-3 && full4 > 1e-3, "held notes on tracks 1 and 4: %g %g", full, full4);
+      note_off(p, 6, 60);
+      render(p, 0, -1, 0);
+      CHECK(tail(0) > 0.5 * full, "REL 127 on both envelopes holds: %g of %g", tail(0), full);
+      set(p, OWN + MENV_REL, 30);
+      p->reset(p);
+      render(p, 6, 60, 0);
+      note_off(p, 6, 60);
+      render(p, 0, -1, 0);
+      CHECK(tail(0) < 0.01 * full && tail(3) < 0.01 * full4, "MULTI ENV's release ends tracks 1 and 4: %g %g", tail(0), tail(3));
+      render(p, 6, 60, 0);
+      CHECK(tail(0) > 0.5 * full, "and a new note opens it again: %g", tail(0));
+      set(p, OWN + MENV_ATK, 110);
+      set(p, OWN + MENV_REL, 127);
+      p->reset(p);
+      render(p, 6, 60, 0);
+      note_off(p, 6, 60);
+      note_now(p, 6, 62, 1);
+      CHECK(rms(0) > 1e-4, "a first note finds it open: %g", rms(0));
+      set(p, OWN + MENV_REL, 0);
+      p->reset(p);
+      render(p, 6, 60, 0);
+      note_off(p, 6, 60);
+      render(p, 0, -1, 0);
+      render(p, 6, 62, 0);
+      CHECK(rms(0) < 0.2 * full, "after a release a slow attack rises from where it fell: %g of %g", rms(0), full);
+      set(p, OWN + MENV_REL, 30);
+      set(p, OWN + MENV_ATK, 0);
+      set(p, OWN + AUTO, 0);
+      p->reset(p);
+      render(p, 0, 60, 0);
+      note_off(p, 0, 60);
+      render(p, 0, -1, 0);
+      CHECK(tail(0) > 0.5 * full, "a note on the track's own channel leaves MULTI ENV alone: %g", tail(0));
+      done(p);
+   }
+   {  /* TRIG POS: a track's notes go on to another, and on along the chain */
+      const clap_plugin_t *p = create(44100);
+      set(p, OWN + ROUTING, 2);
+      set(p, OWN + AUTO, 0);
+      for (int t = 0; t < TRACKS; ++t) { set(p, T(t, AMP_DEC), 127); set(p, T(t, AMP_REL), 0); }
+      set(p, OWN + TRIG_POS + 0, 3);
+      render(p, 0, 60, 0);
+      CHECK(loud() == 0x05, "track 1 on to track 3: outputs %x", loud());
+      set(p, OWN + TRIG_POS + 2, 5);
+      p->reset(p);
+      render(p, 0, 60, 0);
+      CHECK(loud() == 0x15 && tail(4) > 1e-3, "and on to track 5: outputs %x", loud());
+      note_off(p, 0, 60);
+      render(p, 0, -1, 0);
+      CHECK(tail(0) < 1e-5 && tail(2) < 1e-5 && tail(4) < 1e-5, "the note-off goes on too: %g %g %g", tail(0), tail(2), tail(4));
+      p->reset(p);
+      render(p, 2, 60, 0);
+      CHECK(loud() == 0x14, "track 3's own notes go on to track 5 alone: outputs %x", loud());
+      set(p, OWN + TRIG_POS + 0, 1);
+      p->reset(p);
+      render(p, 0, 60, 0);
+      CHECK(loud() == 0x01, "a track that points at itself points nowhere: outputs %x", loud());
+      done(p);
+   }
+   {  /* POLY: the track shown plays on all six, a voice a track */
+      const clap_plugin_t *p = create(44100);
+      set(p, OWN + ROUTING, 2);
+      set(p, OWN + AUTO, 0);
+      set(p, OWN + EDIT, 1);
+      set(p, T(1, AMP_DEC), 127);
+      set(p, OWN + POLY, 1);
+      render(p, 1, 60, 0);
+      note_now(p, 1, 64, 1);
+      note_now(p, 1, 67, 1);
+      render(p, 1, -1, 0);
+      CHECK(loud() == 0x38, "three notes on track 2's channel are voices 6, 5 and 4: outputs %x", loud());
+      p->reset(p);
+      render(p, 0, 60, 0);
+      CHECK(loud() == 0, "another track's channel plays nothing: outputs %x", loud());
+      set(p, OWN + EDIT, 0);
+      p->reset(p);
+      render(p, 0, 60, 0);
+      CHECK(loud() == 0x20, "the poly track follows the track shown: outputs %x", loud());
+      set(p, OWN + POLY, 0);
+      render(p, 0, -1, 0);
+      render(p, 0, 60, 0);
+      CHECK(loud() == 0x01, "POLY off: track 1 alone again: outputs %x", loud());
+      render(p, 3, 60, 0);
+      CHECK(loud() & 0x08, "and track 4: outputs %x", loud());
+      done(p);
+   }
+   {  /* a machine change leaves the track running: an effect assigned passes the input at once, with no note */
+      const clap_plugin_t *p = create(44100);
+      set(p, OWN + ROUTING, 2);
+      render(p, 0, 60, 0);
+      set(p, O(0, MACHINE), THRU);
+      render(p, 0, -1, 0);
+      CHECK(tail(0) < 1e-5, "THRU on track 1, no input: the instrument is gone: %g", tail(0));
+      render(p, 0, -1, 1);
+      CHECK((loud() & 1) && tail(0) > 1e-3, "and it passes the input: outputs %x, %g", loud(), tail(0));
+      set(p, O(0, MACHINE), SAW);
+      render(p, 0, -1, 1);
+      const double early = tail(0);
+      render(p, 0, -1, 1);
+      render(p, 0, -1, 1);
+      CHECK(tail(0) < 0.2 * early, "an instrument again: the input is gone, and the envelope that was open falls: %g then %g", early, tail(0));
+      render(p, 0, 60, 0);
+      CHECK(loud() & 1, "and it plays: outputs %x", loud());
+      done(p);
+   }
    {  /* another rate */
       const clap_plugin_t *p = create(48000);
       const clap_plugin_latency_t *latency = p->get_extension(p, CLAP_EXT_LATENCY);
@@ -367,6 +525,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: SUPER's parameters, channels, outputs, NEIBOR, input, machines, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, POLY, state and rates");
    return 0;
 }

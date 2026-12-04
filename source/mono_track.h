@@ -49,7 +49,8 @@ enum {
    W_ATK = 0, W_HOLD, W_DEC, W_REL, W_DIST, W_VOL, W_PAN, W_PORT,
    W_BASE = 8, W_WDTH, W_HPQ, W_LPQ, W_FATK, W_FDEC, W_BOFS, W_WOFS,
    W_EQF = 16, W_EQG, W_SRR, W_DTIM, W_DSND, W_DFB, W_DBAS, W_DWID,
-   W_PMOD = 30, W_LEVEL = 31, W_FTRIG = 32, W_RECIP = 35, W_ROUTE = 37, W_MTUNE = 38,
+   W_MATK = 24, W_MDEC, W_MSUS, W_MREL,   /* MULTI ENV, read on a kernel's first track (mono_six.h) */
+   W_PMOD = 30, W_LEVEL = 31, W_FTRIG = 32, W_MCMD = 33, W_RECIP = 35, W_ROUTE = 37, W_MTUNE = 38,
    W_NOTE = 40, W_PITCH = 41, W_TICK = 42, W_SYN = 44, MT_WORDS = 52
 };
 #define MT_LP_KEY (1 << 9)    /* word 37: the low-pass follows the pitch */
@@ -86,6 +87,7 @@ typedef struct {
    int32_t level;               /* LEVEL's gain at the end of the last block (Y:$5ff) */
    int32_t mono[MT_FRAMES];     /* the last block's (L + R) / 2, the kernel's 6xMONO buffer */
    int32_t yad[3];              /* Y:$ad..$af as another track's RINGMOD or FLANGER left them (zeros on a track alone) */
+   int32_t fade;                /* Y:$4ff, the kernel's MULTI ENV: full on a track alone */
 } MonoTrack;
 
 static int32_t mt_fdecay[129];  /* the filter envelope's fall per block (Y:$141a00) */
@@ -114,6 +116,19 @@ static void mt_reset(MonoTrack *t, int machine, int32_t word) {
    else if (machine >= MT_SAW) ms_init(&t->sw, machine - MT_SAW);
    else mg_init(&t->gnd, machine);
    t->amp.stage = 3;   /* idle, as after a note's release */
+   t->fade = MC_ONE;
+}
+
+/* Another machine on a running track (P:$e5-$f6, on a block whose trig word has
+ * bit 7 and whose word 36 names another machine): the machine's own init, and
+ * the glide put at the note. The filter, AMP, SRR, the delay and LEVEL go on. */
+static void mt_assign(MonoTrack *t, int machine, int32_t word) {
+   t->machine = machine;
+   t->glide.now = mc_w(word) + (t->glide.now & 0xffffff);   /* X:(r6-$20) alone: the low word stays */
+   t->init = MT_FX(machine);
+   if (machine >= MT_STAT && !MT_FX(machine)) mf_init(&t->fm, machine - MT_STAT);
+   else if (machine >= MT_SAW && !MT_FX(machine)) ms_init(&t->sw, machine - MT_SAW);
+   else if (!MT_FX(machine)) mg_init(&t->gnd, machine);
 }
 
 /* An FX machine's init routine, with the SYN words of its first block. */
@@ -259,6 +274,15 @@ static void mt_filter(MonoTrack *t, const int32_t *w, int32_t hp_target, int32_t
    } else {
       memcpy(io[1], io[0], sizeof io[0]);
       memcpy(low[1], low[0], sizeof low[0]);
+      /* The kernel skips the right channel's stages (P:$5aa, $5e9, $6c3, $78f, $834) but still saves "its" state, from
+       * the registers the left pass left: the right channel's EQ, interpolator, resonators and decimator take the
+       * left one's state. It matters when a stereo machine follows on the track. The two poles after the clipper and
+       * the DC blocker run on the right side's stale scratch there, which is not modelled: they stay as they were. */
+      McChannel *l = &m->ch[0], *r = &m->ch[1];
+      memcpy(r->eq_in, l->eq_in, sizeof l->eq_in); memcpy(r->eq_ap, l->eq_ap, sizeof l->eq_ap);
+      memcpy(r->up, l->up, sizeof l->up); memcpy(r->hp_in, l->hp_in, sizeof l->hp_in);
+      memcpy(r->down, l->down, sizeof l->down);
+      r->lp_a = l->lp_a; r->lp_b = l->lp_b; r->hp_a = l->hp_a; r->hp_b = l->hp_b;
    }
 }
 
@@ -309,9 +333,9 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
    int32_t wet[2][MT_FRAMES];
    md_block(&t->delay, dl, (uint32_t)w[W_TICK], (const int32_t (*)[MT_FRAMES])y, wet);
 
-   /* LEVEL (P:$b1e): LEVEL^2 x the global fade^2, ramped over the block; it
-    * scales the echoes too. The fade is at full here (no kit change). */
-   const int32_t lv = mc_sat(mc_mpy(w[W_LEVEL], w[W_LEVEL])), fade = mc_sat(mc_mpy(MC_ONE, MC_ONE));
+   /* LEVEL (P:$b1e): LEVEL^2 x MULTI ENV^2, ramped over the block; it scales
+    * the echoes too. */
+   const int32_t lv = mc_sat(mc_mpy(w[W_LEVEL], w[W_LEVEL])), fade = mc_sat(mc_mpy(t->fade, t->fade));
    const mc_acc to = mc_mpy(fade, lv);
    const int32_t old = t->level, delta = mc_sat(to - mc_w(old));
    t->level = mc_sat(to);
