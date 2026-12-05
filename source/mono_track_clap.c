@@ -95,7 +95,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.13.0"
+#define MT_VERSION "0.14.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -2108,15 +2108,18 @@ void mt_ui_paste_page(const clap_plugin_t *p, int page, bool locks_only) {
 /* PATTERN's CPY and PST: a whole pattern, its trigs, pitches, chords, locks, length and speed. The plug-in's own: the unit's
  * pattern copy has its kit too, which here is no pattern's. */
 bool mt_ui_pattern_has(const clap_plugin_t *p, int k) { return pat_has(&((const Plugin *)p->plugin_data)->ui.pat[k]); }
+static bool su_copy_pattern(void *super, int k);    /* in Mono Super at PATTERNS = ALL TRACKS a pattern is all six tracks' and its settings */
+static bool su_paste_pattern(void *super, int k);
 void mt_ui_copy_pattern(const clap_plugin_t *p, int k) {
    Plugin *s = p->plugin_data;
+   if (s->super && su_copy_pattern(s->super, k)) return;
    pat_save(s, k, s->ui.pat_clip, true);   /* what a pin only hovers over is not copied */
    s->ui.pat_full = 1;
 }
 void mt_ui_paste_pattern(const clap_plugin_t *p, int k) {
    Plugin *s = p->plugin_data;
    if (!s->ui.pat_full) return;
-   pat_load(&s->ui.pat[k], s->ui.pat_clip, MT_STEPS, 10, true, true);
+   if (!s->super || !su_paste_pattern(s->super, k)) pat_load(&s->ui.pat[k], s->ui.pat_clip, MT_STEPS, 10, true, true);
    mt_ui_pattern_changed(p, "Paste Pattern");
 }
 int mt_ui_bipolar(const clap_plugin_t *p, int id) { return bipolar(((const Plugin *)p->plugin_data)->machine, id); }

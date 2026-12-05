@@ -118,6 +118,11 @@ void mt_ui_show_track(const clap_plugin_t *p, int track);  /* asks for that trac
 void mt_ui_set_machine(const clap_plugin_t *p, int machine);   /* the track takes it; its editor is made anew */
 #define MT_UI_SYSEX 16384   /* room for a kit's or a pattern's dump */
 int mt_ui_sysex_import(const clap_plugin_t *p, const uint8_t *bytes, size_t n);   /* a .syx file's kits and patterns into the unit's memory; how many were taken. One kit alone is loaded too; the editor is made anew soon after */
+uint64_t mt_ui_track_mask(const clap_plugin_t *p, int which);   /* the shown pattern's slide (0) or swing (1) track of this track, a bit a step; 0 for a plug-in of one track */
+void mt_ui_track_toggle(const clap_plugin_t *p, int which, int step);   /* a step of it switched: an undo step */
+int mt_ui_kit(const clap_plugin_t *p);                 /* the number of the kit being played, 0-127; -1 for a plug-in of one track */
+bool mt_ui_kit_load(const clap_plugin_t *p, int n);    /* kit n of the memory is played; false if nothing was put there. The editor is made anew soon after */
+bool mt_ui_kit_save(const clap_plugin_t *p, int n);    /* the kit being played is saved as kit n */
 int mt_ui_sysex_pattern(const clap_plugin_t *p, uint8_t *out);   /* the pattern playing as its dump (MT_UI_SYSEX bytes at most); 0 for a plug-in of one track */
 int mt_ui_sysex_kit(const clap_plugin_t *p, uint8_t *out);   /* the kit being played, saved in the memory, as its dump (MT_UI_SYSEX bytes at most); 0 for a plug-in of one track */
 

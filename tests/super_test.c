@@ -624,7 +624,7 @@ int main(int argc, char **argv) {
             CHECK(state->load(q, &is), "version 12");
             kit_of(q, 9, back);
             pat_of(q, 7, pat_back);
-            CHECK(!memcmp(kept, back, MX_KIT_SIZE) && pat_back[XP_KIT] == 0 && pat_back[0xc0] == 0 && pat_back[XP_AMP + 8] == 0x11,
+            CHECK(!memcmp(kept, back, MX_KIT_SIZE) && pat_back[XP_KIT] == 127 && pat_back[0xc0] == 0 && pat_back[XP_AMP + 8] == 0x11,   /* its dump names the kit being played */
                   "version 12 keeps the kits and the tracks' patterns; no pattern has a kit or an image: %d %d", pat_back[XP_KIT], pat_back[0xc0]);
             free(old.data);
          }
@@ -1364,6 +1364,13 @@ int main(int argc, char **argv) {
       command(p, MX_LOAD_PATTERN, 0);
       command(p, MX_LOAD_PATTERN, 0);
       CHECK(get(p, T(0, LEVEL)) == 99, "a pattern with no kit leaves the kit as it is played");
+      kit[0x0b] = 61;
+      kit_send(p, 12, kit);
+      b[XP_KIT] = 12;
+      pat_send(p, 0, b);   /* a dump of the pattern playing brings its kit at once, as on the unit */
+      command(p, MX_KIT_ASK, 0);
+      CHECK(get(p, T(0, LEVEL)) == 61, "a dump of the pattern playing brings its kit: %g", get(p, T(0, LEVEL)));
+      b[XP_KIT] = 9;
       /* refused: a dump of another version, a wrong checksum */
       b[XP_LENGTH] = 32;
       sysex(p, msg, pat_make(5, 5, b, msg));

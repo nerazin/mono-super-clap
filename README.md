@@ -133,6 +133,12 @@ here.
   own channel first, so there the two never meet.)
 - **TRACK 1 to 6**, in the editor: the track the window shows, the lit one. It is the EDIT TRACK parameter in the
   host.
+- **TRIGS / SLD SWG**, in the editor, left of the page's CPY: what the lanes over the pads are. At TRIGS they are the
+  AMP, FILT and LFO trigs, as in Mono Track. At SLD SWG the first is the track's **slide track** and the second its
+  **swing track**: a click on a cell puts the step in or takes it out (an undo step).
+- **The pattern grid's CPY and PST** take the whole pattern at PATTERNS = ALL TRACKS: all six tracks' steps and
+  locks, their swing and slide tracks and arpeggiators, TRANSPOSE's settings, the swing amount and the pattern's
+  kit, as the unit's PATTERN COPY does. At PER TRACK they take the track shown's alone, as in Mono Track.
 
 A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`.
 
@@ -147,7 +153,9 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
     dump into the six tracks' pattern of its number. A file with one kit loads that kit too: it becomes the kit
     being played. With several, the kit being played is loaded again if its place was among them.
   - **Export Kit as SysEx…** saves the kit being played at its place in the memory and writes its dump to a file.
-  - **Export Pattern as SysEx…** writes the dump of the pattern playing.
+  - **Export Pattern as SysEx…** writes the dump of the pattern the editor shows.
+  - **Load Kit…** and **Save Kit As…** ask for a number, 1 to 128: a kit of the memory becomes the one being
+    played (nothing happens if nothing was put there), or the kit being played is saved there.
 - **From MIDI** (where the host passes SysEx to a plug-in; the answers go out on the plug-in's MIDI Out), the
   unit's own messages: a kit's dump (ID `52`) goes into the memory at its number and is not played until loaded,
   as on the unit; **load kit** (`58`) puts a kit of the memory into the parameters; **save kit** (`59`) puts the
@@ -162,7 +170,9 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
 - **A pattern's kit.** On the unit every pattern names a kit, which is loaded when the pattern begins. Here a
   pattern names a kit only if its dump was received: when such a pattern begins, and its kit is in the memory and
   is not the one being played, that kit is loaded. As on the unit, what was changed in the kit being played and
-  not saved is gone then. Patterns made in the plug-in name no kit and leave the kit alone.
+  not saved is gone then. Patterns made in the plug-in name no kit and leave the kit alone. In a dump such a
+  pattern names the kit being played (the unit's pattern always names one), and names it from then on if that
+  dump is taken again.
 - **What a kit holds**: each track's machine, its seven data pages, level, key tracking, outputs and input, all of
   KIT ASSIGN (the joystick's rows with MIRR, VEL, KEY), PORTAMENTO and the LEGATO trigs, TRIG POS, MULTI MODE with
   the split, and MULTI ENV. What Mono Super has no parameter for (the kit's name, the MIDI tracks' page, TIMING)
@@ -229,15 +239,15 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   its page copy at a longer LEN); here all 64 steps have it. A received pattern has what its dump says.
 - **The new parameters have no controls in the editor yet**: MULTI TRIG, MULTI ENV, TRIG POS, POLY, PORTAMENTO,
   the LEGATO trigs, the mutes, PATTERNS, TRANSPOSE and the joystick's rows are host parameters. The editor's
-  pattern grid picks the pattern. A kit of the memory is loaded or saved by number only through the unit's SysEx
-  messages; the editor's menu imports a file and exports the kit being played and the pattern playing.
+  pattern grid picks the pattern.
 - **A row of JOY R or JOY U edited with its MIRR on and the stick off centre** leaves the direction across with the
   stick's value until the stick next crosses to that side, so the two rows cancel each other meanwhile. The unit
   does this (its setter hands the first direction's value to the second), and so does the plug-in.
 - **TRANSPOSE at PER TRACK** is that of track 1's pattern for all six; SWING is each track's own pattern's.
-- **The swing tracks, slide tracks and the arpeggiators' rhythm tracks cannot be edited in the editor yet**: unless
-  a pattern's dump brought them, every track swings every second step, none slides, and an arpeggiator plays every
-  step with no offset.
+- **The arpeggiators' rhythm tracks cannot be edited in the editor yet**: unless a pattern's dump brought one, an
+  arpeggiator plays every step with no offset. (The swing and slide tracks have their lanes since 0.14.0.)
+- **The unit's TRACK COPY, CLEAR TRACK, CLEAR PATTERN and SUPER COPY's choices** (melody, machine) are not built.
+  The editor copies and pastes a step, a page and a pattern; pasting a pattern that has nothing clears one.
 - **No arpeggiator in POLY**, and none for the MIDI tracks (there are none yet).
 - **An arpeggiator's first note on track 1 or 4 opens MULTI ENV**, as on the unit: the OS writes its "first note"
   mark where the DSP of tracks 1-3 or 4-6 reads MULTI ENV's command.
@@ -404,7 +414,9 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   state, 0.12.0's state with none) and another sample rate.
 - `tests/gui_test.m`'s part "super" also takes the kit being played from the editor as a dump, changes it and gives
   it back: it is played, as undo steps, and the editor is made anew only after the call. The same with the pattern
-  playing, which the editor then shows.
+  playing, which the editor then shows. The lanes as the slide and swing tracks (a cell, the third lane, a name,
+  what is drawn), the grid's CPY and PST with another track's trigs and the pattern's tracks, and a kit saved and
+  loaded by number.
 - `tests/clap_test.c` and `tests/gui_test.m` are Mono Track's: they check a single track and its editor. The
   bundle lists Mono Super alone; the tests reach the single tracks through a factory of their own
   (`works.reconstruction.monosuper.tracks`), which no host asks for.

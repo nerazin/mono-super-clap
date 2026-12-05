@@ -94,6 +94,7 @@ typedef struct {
    _Atomic uint8_t pat_told;          /* which of the three a track's own moved: the host is told SUPER's new value */
    _Atomic bool stale;                /* the tracks' own were moved here: the host reads the values again */
    _Atomic bool pat_fresh;            /* a state was loaded: SUPER's pattern and track 1's lengths are the ones to give */
+   _Atomic bool scale_fresh;          /* a pattern was received or pasted: its lengths as the tracks have them are the ones to keep */
    _Atomic bool scene_fresh;          /* and the playing pattern's settings the ones to show */
    bool linked;                       /* PATTERNS as it was at the last look */
    MtJoy joy[SU_TRACKS];              /* the joystick as each track has it (in POLY: each voice's place) */
@@ -120,6 +121,11 @@ typedef struct {
    _Atomic uint8_t pat_kit[UI_PATTERNS];   /* each pattern's kit, as the unit's pattern names one; SU_NO_KIT: none, the kit stays */
    _Atomic int kit_wanted;            /* the kit of the pattern that began, for the main thread to load; -1 none */
    int pat_played;                    /* audio thread: the pattern as last looked at for its kit */
+   /* the copied pattern's part that is not a track's (main thread; each track's own is in its MtUi.pat_clip) */
+   bool clip_full;
+   int8_t clip_scene[SU_SCENE], clip_rhythm[SU_TRACKS][16];
+   uint64_t clip_swing[SU_TRACKS], clip_slide[SU_TRACKS];
+   uint8_t clip_kit, *clip_raw;
    /* SysEx on its way to the main thread (the audio thread writes at sx_head) and messages on their way out */
    uint8_t sx_in[SU_SYSEX];
    _Atomic uint32_t sx_head, sx_tail;
@@ -387,7 +393,7 @@ static void su_pat_take(Super *u, int k, const uint8_t *b) {
    atomic_store_explicit(&u->scene[k][0], (int8_t)(tr < -64 ? -64 : tr > 63 ? 63 : tr), memory_order_relaxed);
    atomic_store_explicit(&u->scene[k][SU_SCENE_V10 - 1], (int8_t)(b[XP_AMOUNT] || b[XP_AMOUNT + 1] || b[XP_AMOUNT + 2] || amount > 30 ? 30 : amount), memory_order_relaxed);
    atomic_store_explicit(&u->pat_kit[k], b[XP_KIT] < SU_KITS ? b[XP_KIT] : SU_NO_KIT, memory_order_relaxed);
-   atomic_store(&u->pat_fresh, true);     /* the tracks' lengths are the ones to keep; the parameters show the pattern's settings */
+   atomic_store(&u->scale_fresh, true);   /* the tracks' lengths are the ones to keep; the parameters show the pattern's settings */
    atomic_store(&u->scene_fresh, true);
 }
 /* The reverse, into an image that holds what the pattern was received as, or a cleared pattern. A lock's byte stays as
@@ -459,7 +465,8 @@ static void su_pat_give(const Super *u, int k, uint8_t *b) {
    b[XP_TR] = (uint8_t)atomic_load_explicit(&u->scene[k][0], memory_order_relaxed);
    memset(b + XP_AMOUNT, 0, 3);
    b[XP_AMOUNT + 3] = (uint8_t)atomic_load_explicit(&u->scene[k][SU_SCENE_V10 - 1], memory_order_relaxed);
-   if (atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed) != SU_NO_KIT) b[XP_KIT] = atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed);
+   /* the unit's pattern always names a kit: one that names none here goes out with the kit being played, which leaves the kit alone when it comes back */
+   b[XP_KIT] = atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed) != SU_NO_KIT ? atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed) : u->kit_at;
 }
 /* Pattern k as its image: what it was received as, or a cleared pattern, with the pattern as it is now. */
 static void su_pat_image(const Super *u, int k, uint8_t *b) {
@@ -596,6 +603,7 @@ static void su_pattern_sync(Super *u) {
       for (int i = 0; i < 3; ++i) u->pat_seen[i] = -1;
       memset(u->scale, 0xff, sizeof u->scale);
    }
+   if (atomic_exchange(&u->scale_fresh, false)) memset(u->scale, 0xff, sizeof u->scale);
    u->linked = on;
    if (!on) return;
    static const int id[3] = {P_BANK, P_NUMBER, P_PAT_NOW};
@@ -939,6 +947,7 @@ static void su_destroy(const clap_plugin_t *p) {
    for (int t = 0; t < SU_TRACKS; ++t) plug_destroy(&u->track[t]->plugin);
    su_free(u);
    for (int k = 0; k < UI_PATTERNS; ++k) free(u->pat_raw[k]);
+   free(u->clip_raw);
    free(u);
 }
 static bool su_activate(const clap_plugin_t *p, double rate, uint32_t min, uint32_t max) {
@@ -1668,6 +1677,80 @@ int mt_ui_sysex_kit(const clap_plugin_t *p, uint8_t *out) {
    su_state_changed(u, "Save Kit");
    return mx_dump(MX_KIT, MX_KIT_VERSION, u->kit_at, u->kit[u->kit_at], MX_KIT_SIZE, out, runs);
 }
+/* The editor's pattern CPY and PST at PATTERNS = ALL TRACKS, where a pattern is one for the six: all six tracks' steps
+ * and the pattern's own settings, swing and slide tracks, arpeggiators, kit and what it was received as, as the unit's
+ * PATTERN COPY has it. False at PER TRACK: there the track shown's alone is copied, as before. Main thread. */
+static bool su_copy_pattern(void *super, int k) {
+   Super *u = super;
+   if (su_value(u, SU_PAT_LINK) < 0.5) return false;
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      Plugin *s = u->track[t];
+      pat_save(s, k, s->ui.pat_clip, true);
+      s->ui.pat_full = 1;
+      u->clip_swing[t] = atomic_load_explicit(&u->swing[k][t], memory_order_relaxed);
+      u->clip_slide[t] = atomic_load_explicit(&u->slide[k][t], memory_order_relaxed);
+      for (int i = 0; i < 16; ++i) u->clip_rhythm[t][i] = atomic_load_explicit(&u->rhythm[k][t][i], memory_order_relaxed);
+   }
+   for (int i = 0; i < SU_SCENE; ++i) u->clip_scene[i] = atomic_load_explicit(&u->scene[k][i], memory_order_relaxed);
+   u->clip_kit = atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed);
+   free(u->clip_raw);
+   u->clip_raw = NULL;
+   if (u->pat_raw[k] && (u->clip_raw = malloc(MX_PATTERN_SIZE))) memcpy(u->clip_raw, u->pat_raw[k], MX_PATTERN_SIZE);
+   return u->clip_full = true;
+}
+static bool su_paste_pattern(void *super, int k) {
+   Super *u = super;
+   if (su_value(u, SU_PAT_LINK) < 0.5 || !u->clip_full) return false;   /* copied at PER TRACK: that one track's is pasted */
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      Plugin *s = u->track[t];
+      pat_load(&s->ui.pat[k], s->ui.pat_clip, MT_STEPS, 10, true, true);
+      atomic_store_explicit(&u->swing[k][t], u->clip_swing[t], memory_order_relaxed);
+      atomic_store_explicit(&u->slide[k][t], u->clip_slide[t], memory_order_relaxed);
+      for (int i = 0; i < 16; ++i) atomic_store_explicit(&u->rhythm[k][t][i], u->clip_rhythm[t][i], memory_order_relaxed);
+   }
+   for (int i = 0; i < SU_SCENE; ++i) atomic_store_explicit(&u->scene[k][i], u->clip_scene[i], memory_order_relaxed);
+   atomic_store_explicit(&u->pat_kit[k], u->clip_kit, memory_order_relaxed);
+   if (u->clip_raw && !u->pat_raw[k]) u->pat_raw[k] = malloc(MX_PATTERN_SIZE);
+   if (u->clip_raw && u->pat_raw[k]) memcpy(u->pat_raw[k], u->clip_raw, MX_PATTERN_SIZE);
+   else { free(u->pat_raw[k]); u->pat_raw[k] = NULL; }
+   atomic_store(&u->scale_fresh, true);
+   atomic_store(&u->scene_fresh, true);
+   return true;
+}
+/* A track's slide (0) or swing (1) track of the pattern its editor shows, a bit a step; and a step of it switched, an
+ * undo step. */
+uint64_t mt_ui_track_mask(const clap_plugin_t *p, int which) {
+   const Plugin *s = p->plugin_data;
+   const Super *u = s->super;
+   const int k = atomic_load_explicit(&s->ui.cur, memory_order_relaxed), t = s->base / SU_STRIDE;
+   return !u ? 0 : atomic_load_explicit(which ? &u->swing[k][t] : &u->slide[k][t], memory_order_relaxed);
+}
+void mt_ui_track_toggle(const clap_plugin_t *p, int which, int step) {
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   const int k = atomic_load_explicit(&s->ui.cur, memory_order_relaxed), t = s->base / SU_STRIDE;
+   if (!u || step < 0 || step >= UI_STEPS) return;
+   atomic_fetch_xor_explicit(which ? &u->swing[k][t] : &u->slide[k][t], 1ull << step, memory_order_relaxed);
+   mt_ui_pattern_changed(p, which ? "Swing Track" : "Slide Track");
+}
+/* The kit memory by number, 0-127: which kit is being played; that kit loaded (false if nothing was put there; the
+ * editor is made anew soon after); the kit being played saved there. */
+int mt_ui_kit(const clap_plugin_t *p) { const Plugin *s = p->plugin_data; return s->super ? ((const Super *)s->super)->kit_at : -1; }
+bool mt_ui_kit_load(const clap_plugin_t *p, int n) {
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   if (!u || n < 0 || n >= SU_KITS || !su_kit_load(u, n)) return false;
+   su_state_changed(u, "Load Kit");
+   return true;
+}
+bool mt_ui_kit_save(const clap_plugin_t *p, int n) {
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   if (!u || n < 0 || n >= SU_KITS) return false;
+   su_kit_save(u, n);
+   su_state_changed(u, "Save Kit");
+   return true;
+}
 /* The pattern playing as a dump (MT_UI_SYSEX bytes at most): what it was received as, or a cleared pattern, with the six
  * tracks' pattern as it is now. Its length. */
 int mt_ui_sysex_pattern(const clap_plugin_t *p, uint8_t *out) {
@@ -1675,7 +1758,7 @@ int mt_ui_sysex_pattern(const clap_plugin_t *p, uint8_t *out) {
    const Plugin *s = p->plugin_data;
    const Super *u = s->super;
    if (!u) return 0;
-   const int k = atomic_load_explicit(&u->track[0]->ui.cur, memory_order_relaxed);
+   const int k = atomic_load_explicit(&s->ui.cur, memory_order_relaxed);   /* the one the editor shows */
    su_pat_image(u, k, mem);
    return mx_dump(MX_PATTERN, MX_PATTERN_VERSION, k, mem, MX_PATTERN_SIZE, out, runs);
 }
@@ -1755,6 +1838,7 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    atomic_init(&u->changed, false);
    atomic_init(&u->stale, false);
    atomic_init(&u->pat_fresh, false);
+   atomic_init(&u->scale_fresh, false);
    atomic_init(&u->scene_fresh, false);
    for (int k = 0; k < UI_PATTERNS; ++k) for (int i = 0; i < SU_SCENE; ++i) atomic_init(&u->scene[k][i], i < SU_SCENE_V10 ? 0 : (int8_t)su_def(su_scene_param(i)));
    for (int k = 0; k < UI_PATTERNS; ++k) for (int t = 0; t < SU_TRACKS; ++t) for (int i = 0; i < 16; ++i) atomic_init(&u->rhythm[k][t][i], 64);
@@ -1764,7 +1848,8 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    atomic_init(&u->joy_fresh, false);
    atomic_init(&u->pat_told, 0);
    memset(u->scale, 0xff, sizeof u->scale);
-   for (int i = 0; i < 3; ++i) u->pat_seen[i] = -1;
+   for (int i = 0; i < 3; ++i) u->pat_seen[i] = su_def(SU_PAT_BANK + i);   /* as the tracks have them: a track's own moved first is taken as the move, with no block run yet */
+   u->linked = true;
    atomic_init(&u->told, 0);
    atomic_init(&u->sx_head, 0);
    atomic_init(&u->sx_tail, 0);

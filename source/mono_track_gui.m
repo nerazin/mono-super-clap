@@ -35,9 +35,9 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_13_0
+#define MTEditorView MonoSuperEditorView_0_14_0
 
-enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_MAX = 160 };
+enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
 enum { S_VEL = 5, S_KEY = 6, S_PAT = 7 };
 static const CGFloat kCellW = 28, kCellH = 22;   /* the grid's cells */
@@ -300,6 +300,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSTimeInterval _downAt[16], _noteAt[UI_STEPS];
    uint32_t _noteSeen[UI_STEPS];
    int _page;           /* the page the pads show */
+   int _laneSet;        /* what the lanes over the pads are: 0 the AMP, FILT and LFO trigs, 1 the track's slide and swing tracks (Mono Super) */
    BOOL _pageSel;       /* it is selected, by a right-click: its CPY and PST are shown */
    int _setup;          /* the setup window open: 0 VEL, 1 KEY, 2 the patterns' grid, -1 none */
    int _grid, _cursor, _gridHover;   /* the grid: its control, the pattern CPY and PST act on, the one under the pointer or -1 */
@@ -404,6 +405,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    }
    static const char *const lanes[3] = {"AMP", "FILT", "LFO"};   /* each a row of 16 cells, one over each pad */
    for (int k = 0; k < 3; ++k) [self add:C_LANE id:k section:0 rect:NSMakeRect(19, kLaneY + kLaneH * k, 888, kLaneH - 1) label:lanes[k]];
+   if (_track >= 0) [self add:C_LANES id:0 section:0 rect:NSMakeRect(936, 325, 54, 18) label:NULL];   /* SUPER: the lanes as the trigs, or as the slide and swing tracks */
    [self add:C_SWITCH id:P_TRIG_SYN section:1 rect:NSMakeRect(936, 294, 60, 26) label:"AMP"];   /* SYN before 0.23.0: the machine with the AMP envelope, the unit's AMP trig */
    [self add:C_SWITCH id:P_TRIG_FILT section:1 rect:NSMakeRect(1000, 294, 60, 26) label:"FILT"];
    [self add:C_SWITCH id:P_TRIG_LFO section:1 rect:NSMakeRect(1064, 294, 60, 26) label:"LFO"];
@@ -587,6 +589,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       case C_LANE: [self drawLane:c]; break;
       case C_LEN: case C_SPEED: case C_PAGE: [self drawScale:c]; break;
       case C_REC: case C_ERASE: [self drawRec:c]; break;
+      case C_LANES:
+         if (_laneSet) fillRound(c->r, 3, C(TEXT, 0.9)); else strokeRound(c->r, 3, 1, C(TEXT, 0.9));
+         drawText(_laneSet ? "SLD SWG" : "TRIGS", NSMakeRect(c->r.origin.x, c->r.origin.y + c->r.size.height / 2 - 6, c->r.size.width, 13), 9, NSFontWeightSemibold,
+                  _laneSet ? C(DARK, 1) : C(TEXT, 1), NSTextAlignmentCenter);
+         break;
       case C_SETUP: [self drawSetupButton:c]; break;
       case C_SIZE: [self drawSize:c]; break;
       case C_CLOSE:
@@ -652,8 +659,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 }
 /* A lane: the step's AMP, FILT or LFO trig alone, red as the unit's LED in that TRIG SELECT; its name between the two halves. */
 - (void)drawLane:(const Ctl *)c {
-   drawText(c->label, NSMakeRect(445, c->r.origin.y + 1, 36, 11), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentCenter);
-   const uint64_t m = atomic_load_explicit(&[self pat]->mask[c->id], memory_order_relaxed);
+   if (_laneSet && c->id == 2) return;   /* two tracks: slide, swing */
+   drawText(_laneSet ? c->id ? "SWG" : "SLD" : c->label, NSMakeRect(445, c->r.origin.y + 1, 36, 11), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentCenter);
+   const uint64_t m = _laneSet ? mt_ui_track_mask(_p, c->id) : atomic_load_explicit(&[self pat]->mask[c->id], memory_order_relaxed);
    for (int i = 0; i < UI_PAGE; ++i) {
       const int t = [self stepOf:i];
       const CGFloat cx = i < 8 ? 43 + 54 * i : 505 + 54 * (i - 8), a = t >= [self length] ? 0.3 : 1;
@@ -1318,6 +1326,11 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
       [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
       [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
       [menu addItemWithTitle:@"Export Pattern as SysEx…" action:@selector(exportPattern:) keyEquivalent:@""].target = self;
+      [menu addItem:NSMenuItem.separatorItem];
+      [menu addItemWithTitle:[NSString stringWithFormat:@"Load Kit… (playing kit %d)", mt_ui_kit(_p) + 1] action:@selector(askKit:) keyEquivalent:@""].target = self;
+      NSMenuItem *save = [menu addItemWithTitle:@"Save Kit As…" action:@selector(askKit:) keyEquivalent:@""];
+      save.target = self;
+      save.tag = 1;
    }
    _menu = menu;
    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(c->r), NSMaxY(c->r) + 2) inView:self];
@@ -1355,6 +1368,25 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    panel.nameFieldStringValue = @"kit.syx";
    if ([panel runModal] != NSModalResponseOK || !me.superview) return;
    if (![[me kitSysex] writeToURL:panel.URL atomically:YES]) NSBeep();
+}
+/* The kit memory by number, 1 to 128 as the unit counts them. */
+- (BOOL)loadKitNumber:(int)n { return mt_ui_kit_load(_p, n - 1); }
+- (BOOL)saveKitNumber:(int)n { return mt_ui_kit_save(_p, n - 1); }
+- (void)askKit:(NSMenuItem *)m {
+   const BOOL save = m.tag == 1;
+   MTEditorView *me = self;
+   NSAlert *ask = [NSAlert new];
+   ask.messageText = save ? @"Save the kit being played as kit number" : @"Load kit number";
+   ask.informativeText = save ? @"1 to 128. What that kit held is replaced." : @"1 to 128. What was changed in the kit being played and not saved is lost.";
+   NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 80, 22)];
+   field.integerValue = mt_ui_kit(_p) + 1;
+   ask.accessoryView = field;
+   [ask addButtonWithTitle:save ? @"Save" : @"Load"];
+   [ask addButtonWithTitle:@"Cancel"];
+   ask.window.initialFirstResponder = field;
+   if ([ask runModal] != NSAlertFirstButtonReturn || !me.superview) return;
+   const int n = (int)field.integerValue;
+   if (!(save ? [me saveKitNumber:n] : [me loadKitNumber:n])) NSBeep();   /* no such number, or nothing was put there */
 }
 - (void)exportPattern:(NSMenuItem *)m {
    (void)m;
@@ -1637,7 +1669,8 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_SETUP: return mix(h, _setup == c->id);
    case C_PATTERN: return mix(mix(mix(h, _setup == 2), [self patNow]), [self patNext]);
    case C_PCHANGE: return mix(h, [self base:P_PAT_NOW] >= 0.5);
-   case C_LANE: return mix(mix(mix(h, (double)(atomic_load_explicit(&[self pat]->mask[c->id], memory_order_relaxed) >> (16 * _page) & 0xffff)), _page), [self length]);
+   case C_LANE: return mix(mix(mix(mix(h, (double)((_laneSet ? mt_ui_track_mask(_p, c->id) : atomic_load_explicit(&[self pat]->mask[c->id], memory_order_relaxed)) >> (16 * _page) & 0xffff)), _page), [self length]), _laneSet);
+   case C_LANES: return mix(h, _laneSet);
    case C_GRID: {
       const int next = [self patNext];
       h = mix(mix(mix(mix(mix(h, [self patNow]), next), _cursor), _gridHover), next != [self patNow] ? [self pulseLevel] : 0);
@@ -2233,6 +2266,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _dragCtl = i;
       break;
    case C_SETUP: [self showSetup:_setup == c->id ? -1 : c->id]; break;
+   case C_LANES: _laneSet ^= 1; break;
    case C_TRACK: if (c->id != _track) mt_ui_show_track(_p, c->id); break;   /* the host brings that track's editor in place of this one */
    case C_MACHINE: [self openMachines:i]; break;
    case C_PATTERN: [self showSetup:_setup == 2 ? -1 : 2]; break;
@@ -2242,6 +2276,10 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       const int pad = [self laneAt:pt];
       if (pad < 0) break;
       const int t = [self stepOf:pad];
+      if (_laneSet) {   /* the step in the track's slide or swing track */
+         if (c->id < 2) mt_ui_track_toggle(_p, c->id, t);
+         break;
+      }
       MtPattern *q = [self pat];
       atomic_fetch_and_explicit(&q->mask[UI_OFF], ~(1ull << t), memory_order_relaxed);
       atomic_fetch_xor_explicit(&q->mask[c->id], 1ull << t, memory_order_relaxed);

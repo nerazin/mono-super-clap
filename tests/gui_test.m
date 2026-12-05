@@ -2308,6 +2308,64 @@ int main(int argc, char **argv) {
       callbacks = 0;
       pickLine(13);
       CHECK(listOn() < 0 && !callbacks, "the machine it has: nothing is asked");
+      {  /* the lanes over the pads as the track's slide and swing tracks; the pattern grid's CPY and PST take all six tracks */
+         static uint8_t pat[MX_PATTERN_SIZE];
+         __block int version = 0, number = 0;
+         BOOL (^image)(void) = ^BOOL { NSData *d = [V valueForKey:@"patternSysex"]; return d && mx_open(d.bytes, (int)d.length, &version, &number, pat, MX_PATTERN_SIZE) == MX_PATTERN_SIZE; };
+         V = W.contentView.subviews.firstObject;   /* track 3's */
+         const MtUi *ui = ui_of();
+         const uint64_t amp = atomic_load(&ui->pat[0].mask[UI_AMP]), lanes = rectHash(NSMakeRect(19, 281, 888, 42));
+         superState = true;
+         click(936 + 27, 325 + 9);       /* TRIGS: now SLD SWG */
+         pump();
+         CHECK(rectHash(NSMakeRect(19, 281, 888, 42)) != lanes, "the lanes are not drawn as the slide and swing tracks");
+         CHECK(rectHash(NSMakeRect(19, 281 + 28, 420, 13)) == rectHash(NSMakeRect(19, 267, 420, 13)), "a third lane is drawn where there are two tracks");
+         const uint64_t slideRow = rectHash(NSMakeRect(19, 281, 420, 13));
+         undoSteps = 0;
+         click(padx(2), 281 + 6);        /* the slide track, step 3 */
+         pump();
+         CHECK(rectHash(NSMakeRect(19, 281, 420, 13)) != slideRow, "the slide track's step is not drawn");
+         click(padx(5), 281 + 14 + 6);   /* the swing track, step 6: off, it is one of every second */
+         click(padx(2), 281 + 28 + 6);   /* no third track */
+         click(463, 281 + 6);            /* a lane's name */
+         CHECK(undoSteps == 2 && !strcmp(undoName, "Swing Track") && atomic_load(&ui->pat[0].mask[UI_AMP]) == amp, "two undo steps, no trig moved: %d, %s", undoSteps, undoName);
+         CHECK(image() && pat[XP_SLIDE + 8 * 2 + 7] == 0x04 && pat[XP_SWING + 8 * 2 + 7] == (0xaa & ~0x20) && pat[XP_SWING + 8 * 3 + 7] == 0xaa && !pat[XP_SLIDE + 8 * 3 + 7],
+               "track 3's slide and swing tracks in the pattern: %02x %02x", pat[XP_SLIDE + 8 * 2 + 7], pat[XP_SWING + 8 * 2 + 7]);
+         click(936 + 27, 325 + 9);       /* the trigs again */
+         click(padx(2), 281 + 6);
+         CHECK(atomic_load(&ui->pat[0].mask[UI_AMP]) == (amp ^ 4) && !strcmp(undoName, "AMP Trig"), "AMP's lane again: %s", undoName);
+         /* the grid: A01 copied, pasted into C05: every track's steps and the pattern's own, not the shown track's alone */
+         CGFloat (^cx)(int) = ^CGFloat(int k) { return 1214 - 484 + 8 + 22 + k % 16 * 28 + 14; };
+         CGFloat (^cy)(int) = ^CGFloat(int k) { return 12 + 38 + k / 16 * 22 + 11; };
+         const CGFloat cpyX = 1214 - 484 + 32 + 15, pstX = cpyX + 34, bY = 12 + 254 - 30 + 9;
+         {  /* a trig on track 1, which this editor does not show, put there by a dump */
+            static uint8_t msg[MX_MESSAGE(MX_PATTERN_SIZE)], runs[2 * MX_PATTERN_SIZE];
+            BOOL (*import)(id, SEL, NSData *) = (BOOL (*)(id, SEL, NSData *))objc_msgSend;
+            CHECK(image(), "the pattern");
+            pat[XP_AMP + 7] = 0x21;
+            CHECK(import(V, sel_registerName("importSysexData:"), [NSData dataWithBytes:msg length:(NSUInteger)mx_dump(MX_PATTERN, MX_PATTERN_VERSION, 0, pat, MX_PATTERN_SIZE, msg, runs)]), "taken");
+         }
+         click(1288, PATTERN_Y);
+         right(cx(0), cy(0));
+         click(cpyX, bY);
+         right(cx(36), cy(36));
+         undoSteps = 0;
+         click(pstX, bY);
+         pump();
+         CHECK(undoSteps == 1 && !strcmp(undoName, "Paste Pattern") && atomic_load(&ui->pat[36].mask[UI_AMP]) == (amp ^ 4), "pasted into C05: %d, %s", undoSteps, undoName);
+         click(cx(36), cy(36));          /* C05 is played and shown: its dump is the one asked for */
+         flush();
+         P->on_main_thread(P);
+         CHECK(image() && number == 36 && pat[XP_SLIDE + 8 * 2 + 7] == 0x04 && pat[XP_SWING + 8 * 2 + 7] == (0xaa & ~0x20) && pat[XP_AMP + 8 * 2 + 7] == (uint8_t)(amp ^ 4) && pat[XP_AMP + 7] == 0x21,
+               "with the pattern's slide and swing tracks and track 1's trigs: pattern %d, %02x %02x %02x", number, pat[XP_SLIDE + 8 * 2 + 7], pat[XP_SWING + 8 * 2 + 7], pat[XP_AMP + 7]);
+         click(cx(0), cy(0));
+         flush();
+         P->on_main_thread(P);
+         click(1288, PATTERN_Y);         /* the grid closed */
+         click(padx(2), 281 + 6);        /* and the AMP trig off again */
+         superState = false;
+         V = W.contentView.subviews.firstObject;
+      }
       /* from the host: EDIT TRACK and MACHINE, at the size the window has */
       CHECK(g->set_size(P, w0 / 2, h0 / 2), "half the size");
       setp(EDIT, 4);
@@ -2361,6 +2419,8 @@ int main(int argc, char **argv) {
             NSData *d = [V valueForKey:@"patternSysex"];
             CHECK(d && mx_open(d.bytes, (int)d.length, &version, &number, pat, MX_PATTERN_SIZE) == MX_PATTERN_SIZE && version == MX_PATTERN_VERSION && number == 0 && pat[XP_LENGTH] == 16,
                   "the pattern as a dump: %d bytes", (int)d.length);
+            CHECK(pat[XP_KIT] == 0, "the pattern names the kit it was given with: %d", pat[XP_KIT]);
+            pat[XP_KIT] = 5;                  /* the kit being played: else the pattern, which is the one playing, would bring kit 1 back */
             pat[XP_LENGTH] = 24;
             pat[XP_AMP + 8 * 4 + 7] = 0x09;   /* track 5, the one shown: AMP trigs on steps 1 and 4 */
             NSData *f = [NSData dataWithBytes:pmsg length:(NSUInteger)mx_dump(MX_PATTERN, MX_PATTERN_VERSION, 0, pat, MX_PATTERN_SIZE, pmsg, pruns)];
@@ -2368,7 +2428,22 @@ int main(int argc, char **argv) {
             d = [V valueForKey:@"patternSysex"];
             CHECK(d && mx_open(d.bytes, (int)d.length, &version, &number, pat, MX_PATTERN_SIZE) == MX_PATTERN_SIZE && pat[XP_LENGTH] == 24 && pat[XP_AMP + 8 * 4 + 7] == 0x09, "and it is the pattern now");
             const MtUi *ui = ui_of();
+            CHECK(PA->get_value(P, 4 * 256 + 56, &v) && v == 33, "its kit is the one played: nothing is loaded: %g", v);
             CHECK(atomic_load(&ui->pat[0].mask[UI_AMP]) == 9 && atomic_load(&ui->pat[0].length) == 24, "which the editor shows: the trigs %llx", (unsigned long long)atomic_load(&ui->pat[0].mask[UI_AMP]));
+         }
+         {  /* the kit memory by number, as the menu's Load Kit and Save Kit As ask for one */
+            BOOL (*kit)(id, SEL, int) = (BOOL (*)(id, SEL, int))objc_msgSend;
+            const int steps = undoSteps;
+            CHECK(kit(V, sel_registerName("saveKitNumber:"), 21) && undoSteps == steps + 1, "the kit saved as kit 21");
+            setp(4 * 256 + 56, 77);
+            CHECK(!kit(V, sel_registerName("loadKitNumber:"), 99) && !kit(V, sel_registerName("loadKitNumber:"), 129) && PA->get_value(P, 4 * 256 + 56, &v) && v == 77, "a kit never put there, or of no such number, loaded");
+            old = V;
+            callbacks = 0;
+            CHECK(kit(V, sel_registerName("loadKitNumber:"), 21) && callbacks && undoSteps == steps + 2, "kit 21 loaded");
+            P->on_main_thread(P);
+            later(0.1);
+            V = W.contentView.subviews.firstObject;
+            CHECK(V && V != old && PA->get_value(P, 4 * 256 + 56, &v) && v == 33, "and played: track 5's level %g", v);
          }
          superState = false;
       }
