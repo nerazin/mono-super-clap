@@ -13,10 +13,12 @@
 #include "stimulus.h"
 #include "../source/mono_six.h"
 #include "../source/mono_six_host.h"
+#include "../source/mono_six_sysex.h"
 #define ENV_HASH 0xb47512e3u
 #define NOTE_HASH 0xc3482e9fu
 static MfPitch trn0;   /* no transpose glide: it stays at 0 */
 #define TRIG_HASH 0x3bdfb740u
+#define KIT_HASH 0x3abad25du   /* the unit's own dump of the same kit memory, 198 bytes */
 
 /* Mono Super's own: MULTI ENV on a kernel, and where a note goes. Both ran against the firmware and the main OS from
  * random words and events with no difference; the hashes are the code's own at that time, kept so it stays as it was. */
@@ -1347,6 +1349,24 @@ int main(void) {
       for (int k = 0; k < 4; ++k) for (int i = 0; i < MV_GAINS; ++i) x = st_fnv(x, mv_gain[k][i]);
       for (int i = 0; i < 256; ++i) x = st_fnv(x, mv_log[i]);
       if (x != 0x4131e66du) { printf("FAIL VO-6's tables: 0x%08x\n", x); bad = 1; }
+   }
+   {  /* a kit's SysEx dump: the hash is the one of the message the unit's own sender makes of the same memory */
+      static uint8_t mem[MX_KIT_SIZE], msg[MX_MESSAGE(MX_KIT_SIZE)], runs[2 * MX_KIT_SIZE], back[MX_KIT_SIZE];
+      uint32_t r = 12345, x = 2166136261u;
+      for (int i = 0; i < MX_KIT_SIZE;) {   /* runs of every length, bytes of 0x80 and more */
+         r = r * 1664525u + 1013904223u;
+         const int run = (int)(r >> 24) % 24 == 0 ? 2 + (int)(r >> 8 & 0xff) : 1;
+         for (int j = 0; j < run && i < MX_KIT_SIZE; ++j) mem[i++] = (uint8_t)(r >> 16);
+      }
+      const int n = mx_dump(MX_KIT, MX_KIT_VERSION, 37, mem, MX_KIT_SIZE, msg, runs);
+      int version = 0, number = 0;
+      for (int i = 0; i < n; ++i) x = st_fnv(x, msg[i]);
+      if (x != KIT_HASH || mx_open(msg, n, &version, &number, back, MX_KIT_SIZE) != MX_KIT_SIZE || memcmp(mem, back, MX_KIT_SIZE) || version != MX_KIT_VERSION || number != 37) {
+         printf("FAIL: a kit's dump 0x%08x, %d bytes\n", x, n);
+         bad = 1;
+      }
+      msg[n - 4] ^= 1;
+      if (mx_open(msg, n, &version, &number, back, MX_KIT_SIZE) >= 0) { puts("FAIL: a dump with a wrong checksum opened"); bad = 1; }
    }
    {
       const uint32_t he = env_hash(), hn = note_hash(), ht = trig_hash();

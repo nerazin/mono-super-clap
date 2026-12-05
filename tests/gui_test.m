@@ -87,6 +87,8 @@
 #include <spawn.h>
 #include <sys/stat.h>
 #include <objc/runtime.h>
+#include <objc/message.h>
+#include "../source/mono_six_sysex.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,6 +109,7 @@ static const clap_host_params_t host_params = {h_rescan, h_clear, h_flush};
 /* the host's undo: each pattern edit is a step, a drag one step; a change left open fails the test */
 static int undoOpen, undoSteps, undoCancels;
 static void saveMade(void);   /* the state as the host finds it in an undo step */
+static bool superState;   /* SUPER is under test: its state is six tracks' and more, which super_test saves and loads */
 static char undoName[64];
 static void u_begin(const clap_host_t *h) { (void)h; CHECK(!undoOpen, "begin_change twice"); undoOpen = 1; }
 static void u_cancel(const clap_host_t *h) { (void)h; CHECK(undoOpen, "cancel_change with none open"); undoOpen = 0; ++undoCancels; }
@@ -114,7 +117,7 @@ static void u_made(const clap_host_t *h, const char *name, const void *d, size_t
    (void)h; (void)d; (void)n; (void)can;
    CHECK(name && *name, "change_made without a name");
    snprintf(undoName, sizeof undoName, "%s", name);
-   saveMade();
+   if (!superState) saveMade();
    undoOpen = 0;
    ++undoSteps;
 }
@@ -302,7 +305,7 @@ static Buf save(void) {
    Buf b;
    memset(&b, 0, sizeof b);
    clap_ostream_t os = {&b, w};
-   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && (b.n == STATE || (b.n == STATE + 1 && b.d[7] == 8) || b.d[7] == 10 || b.d[7] == 11), "save");   /* 8: KEYBOARD CAPTURE kept off; 10: patterns; 11: notes */
+   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &os) && (b.n == STATE || (b.n == STATE + 1 && b.d[7] == 8) || b.d[7] == 10 || b.d[7] == 11 || b.d[7] == 12), "save");   /* 8: KEYBOARD CAPTURE kept off; 10: patterns; 11: notes; 12: SUPER's, with its kit memory */
    return b;
 }
 static Buf made;
@@ -2321,6 +2324,40 @@ int main(int argc, char **argv) {
       setp(OWN + 5, 9);   /* another track's machine: the editor shown is replaced all the same, and nothing breaks */
       P->on_main_thread(P);
       CHECK(W.contentView.subviews.count == 1, "one editor still");
+      {  /* the unit's memory through the editor (the size sign's menu): the kit being played as a SysEx file, changed and
+            given back: it is played, and the editor is made anew a moment later, not under the call */
+         NSView *old = V = W.contentView.subviews.firstObject;
+         superState = true;
+         undoSteps = 0;
+         NSData *kit = [V valueForKey:@"kitSysex"];
+         CHECK(undoSteps == 1, "the kit saved in the memory is an undo step: %d", undoSteps);
+         static uint8_t image[MX_KIT_SIZE], msg[MX_MESSAGE(MX_KIT_SIZE)], runs[2 * MX_KIT_SIZE];
+         int version = 0, number = 0;
+         CHECK(kit && mx_open(kit.bytes, (int)kit.length, &version, &number, image, MX_KIT_SIZE) == MX_KIT_SIZE && version == MX_KIT_VERSION,
+               "the kit as a dump: %d bytes", (int)kit.length);
+         CHECK(image[0x1c1] == 4 && image[0x1c1 + 1] == 13 && image[0x1c1 + 2] == 18 && image[0x1c1 + 4] == 13, "its machines, by the unit's numbers: %d %d %d %d", image[0x1c1], image[0x1c1 + 1], image[0x1c1 + 2], image[0x1c1 + 4]);
+         image[0x0b + 4] = 33;
+         image[0x1c1 + 2] = 5;
+         NSData *file = [NSData dataWithBytes:msg length:(NSUInteger)mx_dump(MX_KIT, MX_KIT_VERSION, 5, image, MX_KIT_SIZE, msg, runs)];   /* at another place: one kit alone is played all the same */
+         BOOL (*import)(id, SEL, NSData *) = (BOOL (*)(id, SEL, NSData *))objc_msgSend;
+         callbacks = 0;
+         CHECK(import(V, sel_registerName("importSysexData:"), file) && callbacks && undoSteps == 2, "a kit's file taken, an undo step: %d", undoSteps);
+         CHECK(W.contentView.subviews.firstObject == old, "the editor is not replaced under the call");
+         P->on_main_thread(P);
+         later(0.1);
+         V = W.contentView.subviews.firstObject;
+         CHECK(V && V != old && W.contentView.subviews.count == 1, "the editor made anew for the kit");
+         CHECK(PA->get_value(P, 4 * 256 + 56, &v) && v == 33, "the kit is played: track 5's level %g", v);
+         CHECK(PA->get_value(P, OWN + 2 * 5, &v) && v == 3, "and track 3's machine %g", v);
+         kit = [V valueForKey:@"kitSysex"];
+         CHECK(kit && mx_open(kit.bytes, (int)kit.length, &version, &number, image, MX_KIT_SIZE) == MX_KIT_SIZE && number == 5 && image[0x0b + 4] == 33, "it is kit 6 that is played now: %d", number);
+
+         CHECK(!import(V, sel_registerName("importSysexData:"), [@"not a dump" dataUsingEncoding:NSUTF8StringEncoding]), "a file of something else taken");
+         msg[20] ^= 1;
+         CHECK(!import(V, sel_registerName("importSysexData:"), [NSData dataWithBytes:msg length:file.length]), "a dump with a wrong checksum taken");
+         CHECK(undoSteps == 3, "a file refused made an undo step");
+         superState = false;
+      }
       g->hide(P);
       setp(EDIT, 5);
       P->on_main_thread(P);

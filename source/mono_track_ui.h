@@ -116,6 +116,9 @@ const char *mt_ui_machine_name(int machine);   /* "SWAVE SAW"; NULL past the las
 int mt_ui_track(const clap_plugin_t *p);                   /* which, 0-5; -1 for a plug-in of one track */
 void mt_ui_show_track(const clap_plugin_t *p, int track);  /* asks for that track's editor in this one's place: this one is destroyed soon after */
 void mt_ui_set_machine(const clap_plugin_t *p, int machine);   /* the track takes it; its editor is made anew */
+#define MT_UI_SYSEX 2048   /* room for a kit's dump */
+int mt_ui_sysex_import(const clap_plugin_t *p, const uint8_t *bytes, size_t n);   /* a .syx file's messages into the unit's memory; how many were taken. One kit alone is loaded too; the editor is made anew soon after */
+int mt_ui_sysex_kit(const clap_plugin_t *p, uint8_t *out);   /* the kit being played, saved in the memory, as its dump (MT_UI_SYSEX bytes at most); 0 for a plug-in of one track */
 
 /* The editor (mono_track_gui.m). */
 enum { MT_GUI_W = 1368, MT_GUI_H = 432 };   /* 388 before 0.23.0, when the trig lanes came above the pads */

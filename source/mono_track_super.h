@@ -15,6 +15,7 @@
  * SPDX-License-Identifier: GPL-3.0-only */
 
 enum { SU_TRACKS = 2 * MK_TRACKS, SU_STRIDE = 256, SU_OWN = SU_TRACKS * SU_STRIDE };
+enum { SU_KITS = 128, SU_SYSEX = 1 << 18, SU_SYSEX_OUT = MX_MESSAGE(MX_PATTERN_SIZE) };
 enum { SU_MACHINE, SU_OUT_AB, SU_OUT_CD, SU_OUT_EF, SU_INPUT, SU_PER,   /* a track's */
        SU_ROUTING = SU_TRACKS * SU_PER, SU_EDIT, SU_AUTO,
        SU_MULTI_CH, SU_MULTI_MODE, SU_SPLIT_KEY, SU_SPLIT_TRACK, SU_MENV, SU_POLY = SU_MENV + 4, SU_TRIG_POS,
@@ -110,6 +111,16 @@ typedef struct {
    int32_t adc[MK_BUS], ext[2][MT_FRAMES], ext_last[2];   /* the input block being collected; RINGMOD's EXT, one sample behind */
    double out[3][2][MT_FRAMES];
    Resampler up, down[3];
+   /* main thread: the unit's kit memory */
+   uint8_t kit[SU_KITS][MX_KIT_SIZE]; /* the kits as the unit keeps them, byte for byte */
+   uint8_t kit_has[SU_KITS];          /* the ones that were saved or received */
+   uint8_t kit_now[MX_KIT_SIZE];      /* the image the parameters were last loaded from or saved to: what no parameter says stays in it */
+   uint8_t kit_at;                    /* and its number */
+   /* SysEx on its way to the main thread (the audio thread writes at sx_head) and messages on their way out */
+   uint8_t sx_in[SU_SYSEX];
+   _Atomic uint32_t sx_head, sx_tail;
+   uint8_t sx_out[SU_SYSEX_OUT];      /* main thread writes, audio thread sends: one message at a time */
+   _Atomic uint32_t sx_out_size;      /* 0: none waiting */
 } Super;
 
 #ifdef MT_CHECK   /* the lab's firmware comparison sees every block of the six */
@@ -172,6 +183,202 @@ static uint32_t su_route(const Super *u, int t) {
    for (int b = 0; b < 3; ++b)
       if (su_value(u, SU_PER * t + SU_OUT_AB + b) >= 0.5) r |= 1u << b;
    return r;
+}
+
+/* ---- the kit: the unit's 0x2ba bytes and the parameters -----------------------------------------------------------
+ * The parameters are the kit being played, as the unit's current kit is. Its 128 kits in memory are kept in the unit's
+ * own layout (mono_six_sysex.h), so a dump from the unit goes in and out byte for byte; LOAD puts one into the
+ * parameters and SAVE the parameters into one. What a kit holds that Mono Super has no parameter for (its name, the
+ * MIDI tracks' page, TIMING, MULTI MODE's two sequencer modes) stays in the image the parameters came from and goes
+ * back out with them: a byte is written only when its parameter no longer says what the byte says.
+ * A track whose machine is not built here (GND GND, SID 6581, the four DigiPRO ones) loads empty: GND SIN at level 0,
+ * with the kit's other pages. Saved untouched, it is the kit's machine again.
+ * Not as the unit: a loaded kit's values move at once, through the knobs' slew, where the unit holds each track's
+ * back until its next note; MULTI ENV is one for the six (track 1's is taken, all six written). */
+static const uint8_t su_unit_machine[MT_MACHINES] = {1, 2, 4, 5, 14, 8, 9, 10, 12, 13, 15, 16, 17, 18, 19, 11};   /* the unit's numbers */
+/* A new kit, as the unit makes it (0x24333a). */
+static void su_kit_new(uint8_t *b) {
+   static const uint8_t page[9][8] = {{0, 0, 0, 0, 0, 0, 0, 64}, {0, 0, 64, 64, 64, 64, 64, 0}, {0, 127, 0, 0, 0, 32, 64, 64}, {64, 64, 0, 64, 64, 28, 0, 127},
+      {0, 64, 0, 0, 1, 64, 0, 0}, {0, 64, 0, 0, 1, 64, 0, 0}, {0, 64, 0, 0, 1, 64, 0, 0}, {6, 100, 64, 0, 0, 0, 0, 0}, {0, 0, 127, 127, 0, 0, 0, 0}};
+   static const int8_t row[6][2][3] = {{{0, 1, 63}}, {{0, 1, -63}}, {{3, 1, -63}}, {{3, 0, 63}}, {{2, 5, 0}}, {{1, 0, 0}}};
+   memset(b, 0, MX_KIT_SIZE);
+   b[XK_NAME] = 0xff;
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      b[XK_LEVEL + t] = 90;
+      memcpy(b + XK_PAGES + XK_PER * t, page, sizeof page);
+      b[XK_MACHINE + t] = b[XK_ROUTE + t] = 1;
+      b[XK_TRIG_POS + t] = 0xff;
+      for (int i = 0; i < 12; ++i) {
+         b[XK_ROW_PAGE + 12 * t + i] = (uint8_t)row[i / 2][i % 2][0];
+         b[XK_ROW_DEST + 12 * t + i] = (uint8_t)row[i / 2][i % 2][1];
+         b[XK_ROW_ADD + 12 * t + i] = (uint8_t)row[i / 2][i % 2][2];
+      }
+   }
+   b[XK_BUS_SEL + 1] = 1;
+   b[XK_MIRR] = b[XK_LP_KEY] = b[XK_HP_KEY] = b[XK_PORTA] = b[XK_LEGATO] = b[XK_LEGATO + 1] = b[XK_LEGATO + 2] = 0x3f;
+   b[XK_SPLIT_KEY] = 60;
+   b[XK_SPLIT_TRACK] = 3;
+}
+typedef struct { Super *u; uint8_t *b; bool load; } SuKit;
+/* A parameter (a track's, or with t < 0 one of SUPER's own) against what the image says for it, v. Loading, the parameter
+ * takes v. Saving, true when the parameter says otherwise, and *now what it says: the caller writes that. */
+static bool kit_par(SuKit *k, int t, int id, int v, int *now) {
+   const double x = clamp(v, 0, t < 0 ? su_hi(id) : hi_of(id));
+   if (k->load) {
+      if (t < 0) atomic_store_explicit(&k->u->value[id], to_bits(x), memory_order_relaxed); else set_value(k->u->track[t], id, x);
+      return false;
+   }
+   *now = (int)lrint(t < 0 ? su_value(k->u, id) : value(k->u->track[t], id));
+   return *now != (int)x;
+}
+static void kit_bit(SuKit *k, int t, int id, int at, int bit) {
+   int x;
+   if (kit_par(k, t, id, k->b[at] >> bit & 1, &x)) k->b[at] = (uint8_t)((k->b[at] & ~(1 << bit)) | (x ? 1 << bit : 0));
+}
+static void kit_byte(SuKit *k, int t, int id, int at) {
+   int x;
+   if (kit_par(k, t, id, k->b[at], &x)) k->b[at] = (uint8_t)x;
+}
+static void kit_row(SuKit *k, int t, int id, int at) {   /* a KIT ASSIGN row: PAGE, DEST, ADD (the parameter is ADD + 64) */
+   int x;
+   kit_byte(k, t, id, XK_ROW_PAGE + at);
+   kit_byte(k, t, id + 1, XK_ROW_DEST + at);
+   if (kit_par(k, t, id + 2, (int8_t)k->b[XK_ROW_ADD + at] + 64, &x)) k->b[XK_ROW_ADD + at] = (uint8_t)(x - 64);
+}
+static void su_kit_walk(Super *u, uint8_t *b, bool load) {
+   static const uint8_t input[7] = {MK_AUX_IN, MK_AUX_IN | MK_ADC_L, MK_AUX_IN | MK_ADC_R, MK_AUX_IN | MK_ADC_L | MK_ADC_R, MK_BUS_IN, MK_BUS_IN, MK_BUS_IN};
+   SuKit k = {u, b, load};
+   int x;
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      Plugin *s = u->track[t];
+      int m = -1;
+      for (int i = 0; i < MT_MACHINES; ++i) if (su_unit_machine[i] == b[XK_MACHINE + t]) m = i;
+      const bool none = m < 0;   /* a machine not built here: the track empty */
+      if (load) {
+         atomic_store_explicit(&u->value[SU_PER * t + SU_MACHINE], to_bits(none ? MT_SIN : m), memory_order_relaxed);
+         set_machine(s, none ? MT_SIN : m);   /* the same machine goes on as it is (the kernel starts one only when word 36 names another) */
+         for (int id = 0; none && id < P_AMP; ++id) set_value(s, id, def_of(MT_SIN, id));
+      } else if (s->machine != (none ? MT_SIN : m)) b[XK_MACHINE + t] = su_unit_machine[m = s->machine];
+      const bool kept = none && m < 0 && (load || value(s, P_LEVEL) == 0);   /* empty and left so: its machine's page and level stay the kit's */
+      if (none && m < 0 && !kept) b[XK_MACHINE + t] = su_unit_machine[MT_SIN];   /* put to use: it is the GND SIN that plays */
+      for (int id = kept ? P_AMP : 0; id < P_LEVEL; ++id) {
+         const int at = XK_PAGES + XK_PER * t + id, n = id >= P_LFO ? lfo_size[(id - P_LFO) % 8] : 0;   /* an LFO's lists: the kit has the raw value */
+         if (kit_par(&k, t, id, n ? b[at] * n >> 7 : b[at], &x)) b[at] = (uint8_t)(n ? lfo_raw((id - P_LFO) % 8, x) : x);
+      }
+      if (kept && load) set_value(s, P_LEVEL, 0); else if (!kept) kit_byte(&k, t, P_LEVEL, XK_LEVEL + t);
+      kit_bit(&k, t, P_LPKEY, XK_LP_KEY, t);
+      kit_bit(&k, t, P_HPKEY, XK_HP_KEY, t);
+      for (int src = 0; src < MT_SOURCES; ++src)
+         for (int slot = 0; slot < 2; ++slot)
+            if (src < 4) kit_row(&k, -1, SU_JOY + SU_JOY_PER * t + 6 * src + 3 * slot, 12 * t + 2 * src + slot);
+            else kit_row(&k, t, P_ASSIGN + 6 * (src - 4) + 3 * slot, 12 * t + 2 * src + slot);
+      if (load) set_value(s, P_BEND, su_value(u, SU_JOY + SU_JOY_PER * t + 1));   /* the same by another name */
+      for (int i = 0; i < 2; ++i) kit_bit(&k, -1, SU_JOY + SU_JOY_PER * t + SU_JOY_MIRR + i, XK_MIRR + i, t);
+      for (int i = 0; i < 3; ++i) kit_bit(&k, -1, SU_PER * t + SU_OUT_AB + i, XK_ROUTE + t, i);
+      /* what an FX track reads: the routing byte's flags, and for a bus the two bits that name it */
+      const int r = b[XK_ROUTE + t], sel = (b[XK_BUS_SEL] << 8 | b[XK_BUS_SEL + 1]) >> 2 * t & 3;
+      const int in = r & MK_BUS_IN ? (sel ? 3 + sel : 0) : r & MK_AUX_IN ? (r >> 6 & 3) : 0;
+      if (kit_par(&k, -1, SU_PER * t + SU_INPUT, in, &x)) {
+         const int word = ((b[XK_BUS_SEL] << 8 | b[XK_BUS_SEL + 1]) & ~(3 << 2 * t)) | (x > 3 ? x - 3 : 0) << 2 * t;
+         b[XK_ROUTE + t] = (uint8_t)((r & 7) | input[x]);
+         b[XK_BUS_SEL] = (uint8_t)(word >> 8);
+         b[XK_BUS_SEL + 1] = (uint8_t)word;
+      }
+      kit_bit(&k, -1, SU_PORTA + t, XK_PORTA, t);
+      for (int i = 0; i < 3; ++i) kit_bit(&k, -1, SU_LEGATO + SU_TRACKS * i + t, XK_LEGATO + i, t);
+      if (kit_par(&k, -1, SU_TRIG_POS + t, b[XK_TRIG_POS + t] < SU_TRACKS ? b[XK_TRIG_POS + t] + 1 : 0, &x)) b[XK_TRIG_POS + t] = (uint8_t)(x - 1);   /* 0xff: none; a MIDI track: none here */
+   }
+   if (kit_par(&k, -1, SU_MULTI_MODE, b[XK_MODE] == 1, &x)) b[XK_MODE] = (uint8_t)x;   /* SEQ START and SEQ TRNSP are not built: ALL TRK */
+   kit_byte(&k, -1, SU_SPLIT_KEY, XK_SPLIT_KEY);
+   kit_byte(&k, -1, SU_SPLIT_TRACK, XK_SPLIT_TRACK);
+   for (int i = 0; i < 4; ++i) {   /* MULTI ENV: each track has one in the kit and the DSPs use tracks 1 and 4's */
+      const int at = XK_PAGES + 64 + i;
+      if (kit_par(&k, -1, SU_MENV + i, b[at], &x))
+         for (int t = 0; t < SU_TRACKS; ++t) b[at + XK_PER * t] = (uint8_t)x;
+   }
+}
+/* The parameters into the image they came from; and that image into kit n of the memory. Main thread. */
+static void su_kit_save(Super *u, int n) {
+   su_kit_walk(u, u->kit_now, false);
+   memcpy(u->kit[n], u->kit_now, MX_KIT_SIZE);
+   u->kit_has[n] = 1;
+   u->kit_at = (uint8_t)n;
+}
+/* Kit n of the memory into the parameters; false if nothing was ever put there. Main thread. */
+static bool su_kit_load(Super *u, int n) {
+   if (!u->kit_has[n]) return false;
+   memcpy(u->kit_now, u->kit[n], MX_KIT_SIZE);
+   u->kit_at = (uint8_t)n;
+   su_kit_walk(u, u->kit_now, true);
+   atomic_store(&u->joy_fresh, true);
+   atomic_store(&u->changed, true);   /* the host reads the parameters again, the editor is made anew: at the next on_main_thread */
+   if (u->host->request_callback) u->host->request_callback(u->host);
+   return true;
+}
+/* The kit memory or the kit being played changed with no parameter event: an undo step where the host has undo (Bitwig
+ * rebuilds a crashed plug-in from those), else the state is dirty. */
+static void su_state_changed(Super *u, const char *what) {
+#ifndef MT_CHECK   /* the lab's build has no host to tell */
+   const Plugin *s = u->track[0];
+   const clap_host_undo_t *h = host_undo(s);
+   if (h) h->change_made(u->host, what, NULL, 0, false); else mark_dirty(s);
+#else
+   (void)u; (void)what;
+#endif
+}
+/* A SysEx message of the unit's, n bytes from f0 to f7 (main thread): a kit's dump goes into the memory at its number,
+ * and into the parameters too when that is the kit being played (0x245ada, then the OS's own reload); LOAD KIT and
+ * SAVE KIT do as they say; a request for a kit is answered with the dump of the memory's (a new kit where none is).
+ * False for anything else, a dump of another version or one that does not hold. */
+static bool su_sysex(Super *u, const uint8_t *msg, int n) {
+   static uint8_t mem[MX_KIT_SIZE], runs[2 * MX_KIT_SIZE];   /* main thread only */
+   int version, number;
+   switch (mx_id(msg, n)) {
+   case MX_KIT: {
+      memset(mem, 0, sizeof mem);
+      const int size = mx_open(msg, n, &version, &number, mem, MX_KIT_SIZE);
+      if (size < 0 || version != MX_KIT_VERSION || number >= SU_KITS) return false;
+      memcpy(u->kit[number], mem, (size_t)size);   /* a shorter one leaves the rest, as the unit's copy does */
+      if (!u->kit_has[number] && size < MX_KIT_SIZE) { su_kit_new(mem); memcpy(u->kit[number] + size, mem + size, (size_t)(MX_KIT_SIZE - size)); }
+      u->kit_has[number] = 1;   /* the kit being played stays as it is until it is loaded, as on the unit */
+      return true;
+   }
+   case MX_LOAD_KIT: return n == 9 && msg[7] < SU_KITS && su_kit_load(u, msg[7]);
+   case MX_SAVE_KIT:
+      if (n != 9 || msg[7] >= SU_KITS) return false;
+      su_kit_save(u, msg[7]);
+      return true;
+   case MX_KIT_ASK:
+      if (n != 9 || msg[7] >= SU_KITS || atomic_load(&u->sx_out_size)) return false;   /* one answer at a time */
+      if (u->kit_has[msg[7]]) memcpy(mem, u->kit[msg[7]], MX_KIT_SIZE);   /* the memory's, as the unit: the one being played is saved first */
+      else su_kit_new(mem);
+      atomic_store(&u->sx_out_size, (uint32_t)mx_dump(MX_KIT, MX_KIT_VERSION, msg[7], mem, MX_KIT_SIZE, u->sx_out, runs));
+      return true;
+   default: return false;
+   }
+}
+
+/* A SysEx message from the host, on the audio thread: kept for the main thread, which has the kit memory. One that does
+ * not fit while others wait is dropped. */
+static void su_sysex_in(Super *u, const uint8_t *b, uint32_t n) {
+   const uint32_t head = atomic_load_explicit(&u->sx_head, memory_order_relaxed), tail = atomic_load_explicit(&u->sx_tail, memory_order_acquire);
+   if (!b || n < 8 || n > SU_SYSEX_OUT || n + 4 > SU_SYSEX - (head - tail)) return;
+   for (uint32_t i = 0; i < 4; ++i) u->sx_in[(head + i) % SU_SYSEX] = (uint8_t)(n >> (8 * i));
+   for (uint32_t i = 0; i < n; ++i) u->sx_in[(head + 4 + i) % SU_SYSEX] = b[i];
+   atomic_store_explicit(&u->sx_head, head + 4 + n, memory_order_release);
+   if (u->host->request_callback) u->host->request_callback(u->host);
+}
+static void su_sysex_drain(Super *u) {   /* main thread */
+   static uint8_t msg[SU_SYSEX_OUT];
+   for (;;) {
+      const uint32_t tail = atomic_load_explicit(&u->sx_tail, memory_order_relaxed);
+      if (tail == atomic_load_explicit(&u->sx_head, memory_order_acquire)) return;
+      uint32_t n = 0;
+      for (uint32_t i = 0; i < 4; ++i) n |= (uint32_t)u->sx_in[(tail + i) % SU_SYSEX] << (8 * i);
+      for (uint32_t i = 0; i < n; ++i) msg[i] = u->sx_in[(tail + 4 + i) % SU_SYSEX];
+      atomic_store_explicit(&u->sx_tail, tail + 4 + n, memory_order_release);
+      if (su_sysex(u, msg, (int)n) && mx_id(msg, (int)n) != MX_KIT_ASK) su_state_changed(u, "SysEx");
+   }
 }
 
 static void su_deliver(Super *u, const M6Msg *m, int n);
@@ -680,6 +887,11 @@ static void su_event(Super *u, const clap_event_header_t *h) {
       if (is_value && id % SU_STRIDE >= P_BANK) su_pattern_sync(u);
       return;
    }
+   if (h->type == CLAP_EVENT_MIDI_SYSEX && h->size >= sizeof(clap_event_midi_sysex_t)) {
+      const clap_event_midi_sysex_t *e = (const void *)h;
+      su_sysex_in(u, e->buffer, e->size);
+      return;
+   }
    int channel, key = -1;   /* key: a note's, on or off */
    bool on = false;
    if ((h->type == CLAP_EVENT_NOTE_ON || h->type == CLAP_EVENT_NOTE_OFF) && h->size >= sizeof(clap_event_note_t)) {
@@ -766,6 +978,12 @@ static clap_process_status su_process(const clap_plugin_t *p, const clap_process
    for (; next < count; ++next) su_event(u, ev->get(ev, next));
    for (int t = 0; t < SU_TRACKS; ++t) ui_flush(u->track[t], pr->out_events);
    su_ui_flush(u, pr->out_events);
+   const uint32_t answer = atomic_load_explicit(&u->sx_out_size, memory_order_acquire);
+   if (answer && pr->out_events && pr->out_events->try_push) {   /* a dump that was asked for: the host copies it */
+      const clap_event_midi_sysex_t e = {{sizeof e, pr->frames_count ? pr->frames_count - 1 : 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI_SYSEX, 0}, 0, u->sx_out, answer};
+      pr->out_events->try_push(pr->out_events, &e.header);
+      atomic_store_explicit(&u->sx_out_size, 0, memory_order_release);
+   }
    for (uint32_t b = 0; b < pr->audio_outputs_count; ++b) pr->audio_outputs[b].constant_mask = 0;
    return CLAP_PROCESS_CONTINUE;
 }
@@ -933,7 +1151,10 @@ static const clap_plugin_params_t su_params = {su_params_count, su_params_info, 
  * the six tracks' swing masks (a version 8 loads with no swing and the masks on every second step, as a cleared
  * pattern has them). Version 10 adds the six tracks' slide masks to the record (a version 9 loads with none). Version
  * 11 adds the arpeggiators: 54 parameters, and in the record their settings and rhythm tracks; the record's size is two
- * bytes from here on. A version 10 loads with every arpeggiator off. A state before version 4 was made
+ * bytes from here on. A version 10 loads with every arpeggiator off. Version 12 adds the kit memory behind the tracks:
+ * the number of the kit being played and how many kits follow, the image the parameters came from, then each kit that
+ * was saved or received behind its number; an image is packed as a SysEx dump packs it, behind its packed size (two
+ * bytes). A version 11 loads with no kit in the memory. A state before version 4 was made
  * when a key let go retrigged the key held under it; from 0.4.0 that key sounds on with no trig, as on the unit. ------ */
 
 typedef struct { uint8_t *at; uint64_t left; } SuBytes;
@@ -951,7 +1172,7 @@ static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32
    const Super *u = p->plugin_data;
    uint8_t *head = calloc(1, SU_HEAD + SU_SCENES), *buf = malloc(4 + STATE_MAX);
    if (!head || !buf) { free(head); free(buf); return false; }
-   memcpy(head, "MTSU\0\0\0\013", 8);   /* version 11 */
+   memcpy(head, "MTSU\0\0\0\014", 8);   /* version 12 */
    head[SU_HEAD] = (uint8_t)(SU_RECORD & 0xff);
    head[SU_HEAD + 1] = (uint8_t)(SU_RECORD >> 8);
    for (int k = 0; k < UI_PATTERNS; ++k) {
@@ -979,12 +1200,27 @@ static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32
       ok = ok && put(st, buf, 4 + size);
    }
    free(buf);
+   /* the kit memory, from the main thread's side: the image the parameters came from as it is, not as they are now */
+   static uint8_t packed[3 + MX_PACKED(MX_KIT_SIZE)], runs[2 * MX_KIT_SIZE];
+   int count = 0;
+   for (int k = 0; k < SU_KITS; ++k) count += u->kit_has[k];
+   packed[0] = u->kit_at;
+   packed[1] = (uint8_t)count;
+   ok = ok && put(st, packed, 2);
+   for (int k = -1; k < SU_KITS && ok; ++k) {
+      if (k >= 0 && !u->kit_has[k]) continue;
+      const int n = mx_pack(k < 0 ? u->kit_now : u->kit[k], MX_KIT_SIZE, packed + 3, runs);
+      packed[0] = (uint8_t)k;
+      packed[1] = (uint8_t)n;
+      packed[2] = (uint8_t)(n >> 8);
+      ok = put(st, packed + (k < 0), (uint64_t)n + 3 - (k < 0));
+   }
    return ok;
 }
 static void su_main(const clap_plugin_t *p);
 static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32_t context) {
    Super *u = p->plugin_data;
-   const uint64_t cap = SU_HEAD + 1 + UI_PATTERNS * 1023 + SU_TRACKS * (4 + (uint64_t)STATE_MAX);
+   const uint64_t cap = SU_HEAD + 1 + UI_PATTERNS * 1023 + SU_TRACKS * (4 + (uint64_t)STATE_MAX) + 2 + (SU_KITS + 1) * (3 + MX_PACKED(MX_KIT_SIZE));
    uint8_t *buf = malloc(cap + 1);   /* one more: a longer state is no state */
    uint64_t got = 0;
    while (buf && got < cap + 1) {
@@ -994,8 +1230,9 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
       got += (uint64_t)n;
    }
    const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : buf && got >= 8 && buf[7] == 2 ? SU_PARAMS_V2 : buf && got >= 8 && buf[7] == 3 ? SU_PARAMS_V3 : buf && got >= 8 && buf[7] == 4 ? SU_PARAMS_V4 : buf && got >= 8 && buf[7] == 5 ? SU_PARAMS_V5 : buf && got >= 8 && buf[7] == 6 ? SU_PARAMS_V6 : buf && got >= 8 && buf[7] == 7 ? SU_PARAMS_V7 : buf && got >= 8 && buf[7] == 8 ? SU_PARAMS_V8 : buf && got >= 8 && buf[7] <= 10 ? SU_PARAMS_V10 : SU_PARAMS;
+   _Static_assert(SU_PARAMS == SU_ARP + SU_ARP_PER * SU_TRACKS, "a parameter added: a count for the versions before it");
    const uint64_t params = 8 + 8 * (uint64_t)count;
-   bool ok = buf && got >= params && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 11;
+   bool ok = buf && got >= params && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 12;
    /* the patterns' own settings, from version 7: a record's size, which may grow, then 128 records */
    /* a record's size is one byte up to version 10, two from 11 (low byte first) */
    const uint64_t wide = ok && buf[7] >= 11, record = ok && buf[7] >= 7 && got > params + wide ? buf[params] | (wide ? (uint64_t)buf[params + 1] << 8 : 0) : 0,
@@ -1046,8 +1283,32 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
       ok = size[t] >= 8 && got - at >= size[t] && !memcmp(buf + at, machines[(int)lrint(own[SU_PER * t + SU_MACHINE])].magic, 4);
       at += size[t];
    }
+   /* the kit memory, from version 12; before it none */
+   static uint8_t kit[SU_KITS][MX_KIT_SIZE], has[SU_KITS], now[MX_KIT_SIZE];   /* main thread only */
+   memset(has, 0, sizeof has);
+   su_kit_new(now);
+   int kit_at = 0;
+   if (ok && buf[7] >= 12) {
+      ok = got - at >= 2 && buf[at] < SU_KITS && buf[at + 1] <= SU_KITS;
+      const int count = ok ? buf[at + 1] : 0;
+      kit_at = ok ? buf[at] : 0;
+      at += 2;
+      for (int j = -1, last = -1; j < count && ok; ++j) {   /* the image first, with no number */
+         const int k = j < 0 ? -1 : got - at >= 1 ? buf[at] : SU_KITS;
+         at += j >= 0;
+         ok = k < SU_KITS && (j < 0 || k > last) && got - at >= 2;
+         const uint64_t n = ok ? buf[at] | (uint64_t)buf[at + 1] << 8 : 0;
+         ok = ok && got - at - 2 >= n && mx_unpack(buf + at + 2, (int)n, k < 0 ? now : kit[k], MX_KIT_SIZE) == MX_KIT_SIZE;
+         if (ok && k >= 0) has[last = k] = 1;
+         at += 2 + n;
+      }
+   }
    ok = ok && at == got;
    if (ok) {   /* from here on something is taken: a track's state that does not hold leaves the others loaded */
+      memcpy(u->kit, kit, sizeof kit);
+      memcpy(u->kit_has, has, sizeof has);
+      memcpy(u->kit_now, now, sizeof now);
+      u->kit_at = (uint8_t)kit_at;
       at = head;
       for (int k = 0; k < SU_PARAMS; ++k) atomic_store_explicit(&u->value[k], to_bits(own[k]), memory_order_relaxed);
       for (int k = 0; k < UI_PATTERNS; ++k)
@@ -1146,6 +1407,43 @@ void mt_ui_set_machine(const clap_plugin_t *p, int m) {
    atomic_fetch_or_explicit(&u->told, (uint8_t)(1u << (s->base / SU_STRIDE)), memory_order_acq_rel);
    ui_request_flush(s);
 }
+/* A .syx file's bytes, from the editor: every message of the unit's in it is taken as from MIDI; how many were. A file
+ * of one kit is that kit to play: it is loaded too. With more, the kit being played is loaded again if it was among
+ * them. The editor is made anew a moment later, not within this call. */
+int mt_ui_sysex_import(const clap_plugin_t *p, const uint8_t *bytes, size_t n) {
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   int taken = 0, kits = 0, last = -1;
+   bool mine = false;
+   if (!u) return 0;
+   for (size_t i = 0; i < n; ++i) {
+      if (bytes[i] != 0xf0) continue;
+      size_t end = i + 1;
+      while (end < n && bytes[end] != 0xf7 && bytes[end] != 0xf0) ++end;
+      if (end >= n || bytes[end] != 0xf7 || end - i + 1 > SU_SYSEX_OUT) { i = end - 1; continue; }
+      const int size = (int)(end - i + 1);
+      if (su_sysex(u, bytes + i, size)) {
+         ++taken;
+         if (mx_id(bytes + i, size) == MX_KIT) { ++kits; last = bytes[i + 9]; mine |= last == u->kit_at; }
+      }
+      i = end;
+   }
+   if (kits == 1 || mine) su_kit_load(u, kits == 1 ? last : u->kit_at);
+   if (taken) su_state_changed(u, "Import SysEx");
+   return taken;
+}
+/* The kit being played as a dump (MX_MESSAGE(MX_KIT_SIZE) bytes at most): saved at its place in the memory first, as the
+ * unit's own dump is of the memory. Its length. */
+_Static_assert(MX_MESSAGE(MX_KIT_SIZE) <= MT_UI_SYSEX, "the editor's room for a kit's dump");
+int mt_ui_sysex_kit(const clap_plugin_t *p, uint8_t *out) {
+   static uint8_t runs[2 * MX_KIT_SIZE];   /* main thread only */
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   if (!u) return 0;
+   su_kit_save(u, u->kit_at);
+   su_state_changed(u, "Save Kit");
+   return mx_dump(MX_KIT, MX_KIT_VERSION, u->kit_at, u->kit[u->kit_at], MX_KIT_SIZE, out, runs);
+}
 /* Another track, or the same with another machine, in the window that is open: its editor in place of the old one. */
 static void su_show(Super *u, int t) {
    Plugin *old = u->track[u->shown], *s = u->track[t];
@@ -1164,6 +1462,7 @@ static void su_show(Super *u, int t) {
 
 static void su_main(const clap_plugin_t *p) {
    Super *u = p->plugin_data;
+   su_sysex_drain(u);
    for (int t = 0; t < SU_TRACKS; ++t) plug_on_main(&u->track[t]->plugin);
    const clap_host_params_t *hp = u->host->get_extension ? u->host->get_extension(u->host, CLAP_EXT_PARAMS) : NULL;
    if (atomic_exchange(&u->stale, false) && hp && hp->rescan) hp->rescan(u->host, CLAP_PARAM_RESCAN_VALUES);
@@ -1176,6 +1475,18 @@ static void su_main(const clap_plugin_t *p) {
 #endif
 }
 
+/* The unit's MIDI in and out: the out carries the dumps that were asked for. */
+static uint32_t su_notes_count(const clap_plugin_t *p, bool input) { (void)p; (void)input; return 1; }
+static bool su_notes_get(const clap_plugin_t *p, uint32_t i, bool input, clap_note_port_info_t *port) {
+   if (input) return notes_get(p, i, input, port);
+   if (i || !port) return false;
+   memset(port, 0, sizeof *port);
+   port->supported_dialects = port->preferred_dialect = CLAP_NOTE_DIALECT_MIDI;
+   snprintf(port->name, sizeof port->name, "MIDI Out");
+   return true;
+}
+static const clap_plugin_note_ports_t su_notes = {su_notes_count, su_notes_get};
+
 static const void *su_extension(const clap_plugin_t *p, const char *id) {
    (void)p;
    if (!id) return NULL;
@@ -1185,7 +1496,7 @@ static const void *su_extension(const clap_plugin_t *p, const char *id) {
    if (!strcmp(id, CLAP_EXT_STATE_CONTEXT)) return &su_state_context;
    if (!strcmp(id, CLAP_EXT_REMOTE_CONTROLS) || !strcmp(id, CLAP_EXT_REMOTE_CONTROLS_COMPAT)) return &su_remote;
    if (!strcmp(id, CLAP_EXT_LATENCY)) return &su_latency;
-   if (!strcmp(id, CLAP_EXT_NOTE_PORTS)) return &notes;
+   if (!strcmp(id, CLAP_EXT_NOTE_PORTS)) return &su_notes;
 #ifndef MT_CHECK
    if (!strcmp(id, CLAP_EXT_GUI)) return &su_gui_ext;
 #endif
@@ -1218,6 +1529,10 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    memset(u->scale, 0xff, sizeof u->scale);
    for (int i = 0; i < 3; ++i) u->pat_seen[i] = -1;
    atomic_init(&u->told, 0);
+   atomic_init(&u->sx_head, 0);
+   atomic_init(&u->sx_tail, 0);
+   atomic_init(&u->sx_out_size, 0);
+   su_kit_new(u->kit_now);
    for (int t = 0; t < SU_TRACKS; ++t) {
       Plugin *s = u->track[t] = plugin_new(host, su_first[t]);
       if (!s) {

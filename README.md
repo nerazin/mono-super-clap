@@ -136,6 +136,31 @@ here.
 
 A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`.
 
+### The kit memory and SysEx
+
+The parameters are the kit being played, as the unit's current kit is. Beside them the plug-in keeps the unit's
+memory of 128 kits, each in the unit's own 698 bytes, so a kit dumped from a Monomachine goes in and comes out
+byte for byte.
+
+- **In the editor**, the size sign's menu (bottom left):
+  - **Import SysEx…** reads a `.syx` file. Every kit dump in it goes to its place in the memory. A file of one kit
+    is also loaded: it becomes the kit being played. With several, the kit being played is loaded again if its
+    place was among them.
+  - **Export Kit as SysEx…** saves the kit being played at its place in the memory and writes its dump to a file.
+- **From MIDI** (where the host passes SysEx to a plug-in; the answers go out on the plug-in's MIDI Out), the
+  unit's own messages: a kit's dump (ID `52`) goes into the memory at its number and is not played until loaded,
+  as on the unit; **load kit** (`58`) puts a kit of the memory into the parameters; **save kit** (`59`) puts the
+  parameters into the memory; a **kit request** (`53`) is answered with the dump of the memory's kit (a new kit
+  where nothing was put).
+- **What a kit holds**: each track's machine, its seven data pages, level, key tracking, outputs and input, all of
+  KIT ASSIGN (the joystick's rows with MIRR, VEL, KEY), PORTAMENTO and the LEGATO trigs, TRIG POS, MULTI MODE with
+  the split, and MULTI ENV. What Mono Super has no parameter for (the kit's name, the MIDI tracks' page, TIMING)
+  stays as it came and goes back out with the kit: saving writes only what a parameter says otherwise.
+- **A track whose machine is not built here** (GND GND, SID 6581, the four DigiPRO ones) loads empty: GND SIN at
+  level 0, with the kit's other pages. Saved untouched, it goes out as the machine it was; with its level raised,
+  it is the GND SIN that plays.
+- The channels, ROUTING, POLY, the mutes and everything of the patterns are not the kit's, on the unit or here.
+
 ### VO-6
 
 The unit's voice machine: a pulse and noise through four formants, with a consonant in front of the vowel at each
@@ -160,8 +185,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 - What an FX machine makes of the plug-in's input comes out one block (16 samples at 44.1 kHz) late; at other rates
   the input is not aligned to the sample.
 - Knobs move as the main CPU sends them: every third block, with its slew.
-- The state holds every track's parameters and patterns. States saved by any pushed version load and sound as
-  saved.
+- The state holds every track's parameters and patterns, and the kit memory. States saved by any pushed version
+  load and sound as saved; one from before 0.12.0 loads with no kit in the memory.
 
 ## Differences from the hardware
 
@@ -171,9 +196,19 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 - **An effect is held open.** At an assign the unit puts AMP's DEC and REL at 64 for every machine, and an effect
   sounds only while its envelope is trigged. Here an effect gets DEC and REL 127 and an open envelope.
 - **After a machine change the first moments can differ from the unit** (see Accuracy).
+- **A loaded kit's values move at once**, through the knobs' slew (about 50 ms). The unit holds each track's back
+  until that track's next note, so there a sounding note ends with the old kit's values.
+- **MULTI ENV is one for the six tracks.** In the unit's kit every track has its own four values, and the DSPs use
+  track 1's (for tracks 1-3) and track 4's (for 4-6). A kit is loaded with track 1's, and a MULTI ENV moved here is
+  saved to all six. A kit whose track 4 has other values plays tracks 4-6 with track 1's here.
+- **A kit with MULTI MODE at SEQ START or SEQ TRNSP** plays as ALL TRK (those two are not built); it goes back out
+  as it came unless MULTI MODE is moved. **A TRIG POS aimed at a MIDI track** loads as OFF.
+- **SysEx so far is kits only**: patterns, songs and the global settings are not read or written yet. A dump goes
+  to its own number; the unit's choice of another place to receive at is not built.
 - **The new parameters have no controls in the editor yet**: MULTI TRIG, MULTI ENV, TRIG POS, POLY, PORTAMENTO,
   the LEGATO trigs, the mutes, PATTERNS, TRANSPOSE and the joystick's rows are host parameters. The editor's
-  pattern grid picks the pattern.
+  pattern grid picks the pattern. A kit of the memory is loaded or saved by number only through the unit's SysEx
+  messages; the editor's menu imports a file and exports the kit being played.
 - **A row of JOY R or JOY U edited with its MIRR on and the stick off centre** leaves the direction across with the
   stick's value until the stick next crosses to that side, so the two rows cancel each other meanwhile. The unit
   does this (its setter hands the first direction's value to the second), and so does the plug-in.
@@ -232,6 +267,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | KIT ASSIGN's twelve rows with the stick moving, rows of all six sources edited and MIRR switched: every word of the track's block | the main OS's stick routines, row and MIRR setters, and its frame code | 8 runs, 400,000 frames | 0 differ |
 | Swing: when each track's step runs, with the amount, six swing masks, tempo, speed and length at random | the main OS's clock routine on its own timer | 30 runs of 70 steps on six tracks | 0 differ (to a clock's rounding) |
 | Slide: what the lock routine sets up for each locked parameter of a step (the increment, the start, the clocks), with slide and swing tracks, amount, length and speed at random, and the clock routine's stepping of it | the main OS's lock routine, and the clock routine's slide loop run in place | 12 runs, 48,000 steps, 54,740 slides set up, 1.34 M clock steps | 0 differ |
+| A kit's SysEx dump: random kit memory (runs, bytes of 0x80 and more, plain kits) packed, framed and summed, then unpacked | the main OS's own sender, and its receiver taking the plug-in's message | 12 runs, 4,800 kits each way | 0 differ |
+| What a kit means: each track's machine, the 56 knobs, level, routing word (outputs, key tracking, input), KIT > TRIG, TRIG POS, MULTI MODE and the split, MULTI ENV, the KIT ASSIGN rows and MIRR, after a load; and again after parameters were moved at random, saved and dumped | the main OS loading the same kit (its kit load and each track's reload), then loading the plug-in's dump | 12 runs, 57,600 track loads each way | 0 differ |
 | A machine change on a running track | each kernel, with random changes | see below | partly |
 | Each track alone, and the main CPU's parts (LFOs, slew, POLY's allocator, locks, the clock routine, pattern changes, page copy, recording, a step's notes, KIT ASSIGN's VEL and KEY) | the firmware and the main OS in emulators, as listed in Mono Track's README | as there | 0 differ |
 | VO-6: the whole track from random block words, with trigs, every consonant, CLEN and V-SW moving, dense and sparse | the firmware in the emulator | 800,000 blocks, 25.6 M samples | 0 differ¹ |
@@ -266,6 +303,12 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
 **Not verified:**
 
 - **Not opened in a host.** Mono Track SUPER, the same code, was tried by hand in Bitwig; this bundle was not.
+- **A dump from a real unit.** The dumps the kit code was checked with were made by the unit's own sender running
+  in the emulator, from kit memory written at random; no file from a Monomachine was at hand.
+- **Whether the host passes SysEx to the plug-in.** Not tried in Bitwig; the editor's menu reads and writes files
+  for that reason. The two file panels themselves are not run by a test (what they call is).
+- **The unit's MULTI ENV window.** Whether it writes one track's four values or all six tracks' is not traced;
+  saving here writes all six.
 - It has not been compared with a real Monomachine.
 - **The link between the two DSPs.** It is read from the firmware, not run: the emulator has one DSP. As read,
   tracks 1-3 reach the outputs two blocks (32 samples) after tracks 4-6, and one block after in 6xMONO. How the
@@ -309,7 +352,8 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
 
 - `tests/test_core.c` needs no firmware: tables (VO-6's too) and every machine's track against hashes taken from the firmware,
   the values' formulas measured on the machines, and MULTI ENV, the note handler and KIT > TRIG against hashes of
-  their own, taken when they matched the firmware and the main OS.
+  their own, taken when they matched the firmware and the main OS; a kit's SysEx dump against the hash of the
+  message the unit's own sender makes of the same memory.
 - `tests/super_test.c` loads Mono Super from the bundle: its parameters, which track a note's channel and a
   parameter reach, the outputs, NEIBOR, the input, MACHINE and what an assign resets, MULTI TRIG's two modes,
   MULTI ENV, TRIG POS and its chain, a key let go under another, the LEGATO trigs, PORTAMENTO in both settings,
@@ -321,7 +365,12 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   pattern), POLY, a machine change while it sounds, its state (the older versions' too: 0.1.0's loads with MULTI
   TRIG off, as it played, 0.3.0's with PORTAMENTO ALWAYS and the LEGATO trigs on, 0.4.0's with no track muted,
   0.5.0's with each track's patterns its own, 0.6.0's with no transpose, 0.7.1's with the controllers moving
-  nothing, 0.8.0's with no swing, 0.9.0's, 0.10.0's with no arpeggiator) and another sample rate.
+  nothing, 0.8.0's with no swing, 0.9.0's, 0.10.0's with no arpeggiator, 0.11.1's with no kit in the memory), the
+  kit memory and SysEx (a kit in and out byte for byte, LOAD KIT into the parameters with the host told, a
+  DigiPRO track empty and back out as it came, SAVE KIT writing only what moved, wrong checksums, lengths and
+  versions refused, the memory in the state) and another sample rate.
+- `tests/gui_test.m`'s part "super" also takes the kit being played from the editor as a dump, changes it and gives
+  it back: it is played, as undo steps, and the editor is made anew only after the call.
 - `tests/clap_test.c` and `tests/gui_test.m` are Mono Track's: they check a single track and its editor. The
   bundle lists Mono Super alone; the tests reach the single tracks through a factory of their own
   (`works.reconstruction.monosuper.tracks`), which no host asks for.

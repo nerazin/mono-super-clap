@@ -13,6 +13,11 @@
  *  - a parameter event reaches its own track only, and reads back
  *  - state: round trip to the same bytes and the same sound; a cut, a wrong and a single track's state refused;
  *    0.24.0's, with no auto track channel, loads with it off
+ *  - the kit memory and SysEx: a kit's dump goes into the memory and comes back byte for byte; LOAD KIT puts it into the
+ *    parameters (machines, pages, levels, routing, KIT ASSIGN, KIT > TRIG, TRIG POS, MULTI TRIG, MULTI ENV) and the host
+ *    is told; a machine not built here loads as an empty track and goes back out as it came; SAVE KIT writes only what a
+ *    parameter says otherwise; a wrong checksum, length or version is refused; the state keeps the memory, and a state
+ *    of before loads with none
  *  - 48 kHz: it sounds, and reports the resampler's latency
  *  - its own parameters' texts round trip */
 #include <clap/clap.h>
@@ -21,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../source/mono_six_sysex.h"   /* to make a dump and to open one: the packing itself is checked against the unit's */
 
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); exit(1); } } while (0)
 enum { NPARAM = 81, TRACKS = 6, STRIDE = 256, OWN = TRACKS * STRIDE, MACHINE = 0, OUT_AB, OUT_CD, OUT_EF, INPUT, PER, ROUTING = TRACKS * PER, EDIT, AUTO,
@@ -35,7 +41,7 @@ enum { SAW = 2, PULS = 3, THRU = 8, VO6 = 15 };
 #define T(t, id) ((t) * STRIDE + (id))
 #define O(t, k) (OWN + (t) * PER + (k))
 
-typedef union { clap_event_header_t h; clap_event_param_value_t v; clap_event_note_t n; clap_event_midi_t m; } Event;
+typedef union { clap_event_header_t h; clap_event_param_value_t v; clap_event_note_t n; clap_event_midi_t m; clap_event_midi_sysex_t x; } Event;
 typedef struct { clap_input_events_t api; Event v[64]; uint32_t n; } Events;
 static uint32_t ev_size(const clap_input_events_t *e) { return ((const Events *)e->ctx)->n; }
 static const clap_event_header_t *ev_get(const clap_input_events_t *e, uint32_t i) { return &((const Events *)e->ctx)->v[i].h; }
@@ -182,6 +188,57 @@ static void midi_now(const clap_plugin_t *p, int status, int a, int b) {
    pr.audio_outputs_count = 3;
    pr.in_events = &ev.api;
    CHECK(p->process(p, &pr) == CLAP_PROCESS_CONTINUE, "process");
+}
+/* A SysEx message in, and what comes out for it: the message goes to the main thread, the answer out with the next block. */
+static uint8_t answer[MX_MESSAGE(MX_KIT_SIZE)];
+static int answered;
+static bool out_push(const clap_output_events_t *o, const clap_event_header_t *h) {
+   (void)o;
+   if (h->type != CLAP_EVENT_MIDI_SYSEX) return true;
+   const clap_event_midi_sysex_t *e = (const void *)h;
+   CHECK(e->size <= sizeof answer && !answered, "one answer, of a kit's size: %u", e->size);
+   memcpy(answer, e->buffer, e->size);
+   answered = (int)e->size;
+   return true;
+}
+static int sysex(const clap_plugin_t *p, const uint8_t *msg, int n) {
+   static float l[64], r[64];
+   float *o[2] = {l, r};
+   answered = 0;
+   for (int pass = 0; pass < 2; ++pass) {
+      clap_audio_buffer_t ob[3];
+      memset(ob, 0, sizeof ob);
+      for (int i = 0; i < 3; ++i) { ob[i].data32 = o; ob[i].channel_count = 2; }
+      Events ev = {{NULL, ev_size, ev_get}, {{{0}}}, 0};
+      ev.api.ctx = &ev;
+      if (!pass) ev.v[ev.n++].x = (clap_event_midi_sysex_t){{sizeof ev.v[0].x, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI_SYSEX, 0}, 0, msg, (uint32_t)n};
+      const clap_output_events_t oe = {NULL, out_push};
+      clap_process_t pr;
+      memset(&pr, 0, sizeof pr);
+      pr.frames_count = 64;
+      pr.steady_time = -1;
+      pr.audio_outputs = ob;
+      pr.audio_outputs_count = 3;
+      pr.in_events = &ev.api;
+      pr.out_events = &oe;
+      CHECK(p->process(p, &pr) == CLAP_PROCESS_CONTINUE, "process");
+      if (callbacks) { callbacks = 0; p->on_main_thread(p); }
+   }
+   return answered;
+}
+static int command(const clap_plugin_t *p, int id, int kit) {
+   const uint8_t msg[9] = {0xf0, 0x00, 0x20, 0x3c, 0x03, 0x00, (uint8_t)id, (uint8_t)kit, 0xf7};
+   return sysex(p, msg, 9);
+}
+/* Kit `kit` of the memory, asked for: its 0x2ba bytes. */
+static void kit_of(const clap_plugin_t *p, int kit, uint8_t *image) {
+   int version, number;
+   const int n = command(p, MX_KIT_ASK, kit);
+   CHECK(n > 15 && mx_open(answer, n, &version, &number, image, MX_KIT_SIZE) == MX_KIT_SIZE && version == MX_KIT_VERSION && number == kit, "kit %d asked for: %d bytes", kit, n);
+}
+static void kit_send(const clap_plugin_t *p, int kit, const uint8_t *image) {
+   static uint8_t msg[MX_MESSAGE(MX_KIT_SIZE)], runs[2 * MX_KIT_SIZE];
+   sysex(p, msg, mx_dump(MX_KIT, MX_KIT_VERSION, kit, image, MX_KIT_SIZE, msg, runs));
 }
 static double tail(int c) { double s = 0; for (int i = FRAMES - 2000; i < FRAMES; ++i) s += (double)out[c][i] * out[c][i]; return sqrt(s / 2000); }
 /* the note's start: the 4000 frames from its note-on; and how often the sound crosses zero there */
@@ -430,6 +487,12 @@ int main(int argc, char **argv) {
       set(p, OWN + ARP + ARP_PER * 2, 2);
       set(p, OWN + ARP + ARP_PER * 2 + 1, 11);
       set(p, OWN + ARP + ARP_PER * 2 + 6, 0);
+      uint8_t kept[MX_KIT_SIZE], back[MX_KIT_SIZE];
+      kit_of(p, 9, kept);
+      memcpy(kept, "MINE", 5);
+      kept[0x0b] = 33;
+      kit_send(p, 9, kept);   /* a kit in the memory: the state keeps it */
+      command(p, MX_SAVE_KIT, 127);
       Buffer a = {0}, b = {0};
       clap_ostream_t os = {&a, buf_write};
       clap_istream_t is = {&a, buf_read};
@@ -437,6 +500,10 @@ int main(int argc, char **argv) {
       CHECK(state->load(q, &is), "load");
       os.ctx = &b;
       CHECK(state->save(q, &os) && b.size == a.size && !memcmp(a.data, b.data, a.size), "the state loaded is the state saved");
+      kit_of(q, 9, back);
+      CHECK(!memcmp(kept, back, MX_KIT_SIZE), "the kit memory after the load");
+      kit_of(q, 127, back);
+      CHECK(back[0x1c1 + 1] == 12 && back[0x11 + 72 * 5] == 90, "and the kit saved from the parameters: track 2's machine %d, track 6's UNIL %d", back[0x1c1 + 1], back[0x11 + 72 * 5]);
       clap_param_info_t pi;
       info(q, T(5, 0), &pi);
       CHECK(!strcmp(pi.name, "6 UNIL") && get(q, T(5, 0)) == 90 && get(q, O(1, INPUT)) == 0, "track 6 after the load: %s", pi.name);
@@ -452,19 +519,31 @@ int main(int argc, char **argv) {
       CHECK(get(q, OWN + ARP + ARP_PER * 2) == 2 && get(q, OWN + ARP + ARP_PER * 2 + 1) == 11 && get(q, OWN + ARP + ARP_PER * 2 + 6) == 0 && get(q, OWN + ARP + ARP_PER * 3 + 1) == 5,
             "the pattern's arpeggiators after the load: %g %g", get(q, OWN + ARP + ARP_PER * 2), get(q, OWN + ARP + ARP_PER * 2 + 1));
       static float first[6][FRAMES];
+      p->reset(p);   /* the kits went in and out through blocks of sound, more on one than on the other */
+      q->reset(q);
       render(p, 0, 60, 0);
       memcpy(first, out, sizeof first);
       CHECK(loud() == 0xf, "track 1 on AB, through track 2's THRU on AB and CD: outputs %x", loud());
       render(q, 0, 60, 0);
       CHECK(!memcmp(first, out, sizeof first), "the loaded one sounds as the saved one");
-      /* refused: cut short, one byte more, another magic, a track's own state */
-      for (int k = 0; k < 4; ++k) {
+      /* refused: cut short, one byte more, another magic, a track's own state, a kit of fewer bytes than a kit has */
+      for (int k = 0; k < 5; ++k) {
          Buffer bad = {malloc(a.size + 1), a.size, 0, a.size + 1};
          memcpy(bad.data, a.data, a.size);
          if (k == 0) bad.size -= 5;
          if (k == 1) bad.data[bad.size++] = 0;
          if (k == 2) bad.data[3] = 'X';
          if (k == 3) bad.data[HEAD + 4] ^= 1;   /* track 1's state under another machine's name */
+         if (k == 4) {   /* the kit memory: the image the parameters came from, cut to 100 bytes and packed again */
+            uint64_t at = HEAD;
+            uint8_t runs[2 * MX_KIT_SIZE];
+            for (int t = 0; t < TRACKS; ++t) at += 4 + (a.data[at] | (uint64_t)a.data[at + 1] << 8 | (uint64_t)a.data[at + 2] << 16 | (uint64_t)a.data[at + 3] << 24);
+            const int n = mx_pack(kept, 100, bad.data + at + 4, runs);
+            bad.data[at + 1] = 0;   /* and no kit behind it */
+            bad.data[at + 2] = (uint8_t)n;
+            bad.data[at + 3] = (uint8_t)(n >> 8);
+            bad.size = at + 4 + (uint64_t)n;
+         }
          is.ctx = &bad;
          CHECK(!state->load(q, &is), "bad state %d taken", k);
          free(bad.data);
@@ -472,16 +551,19 @@ int main(int argc, char **argv) {
       {  /* older states: Mono Track 0.24.0's (version 1) ends before AUTO TRACK CH, Mono Super 0.1.0's (version 2) with it,
             0.2.0's and 0.3.0's (version 3) before KIT > TRIG, 0.4.0's (version 4) before the mutes. What they lack: the
             channels off, as they played, the rest as a new kit. */
-         for (int version = 1; version <= 10; ++version) {
-            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : version == 5 ? PAT_BANK : version == 6 ? TR : version == 7 ? JOY : version == 8 ? SWING : ARP);
+         uint64_t tracks = HEAD;   /* where the six tracks' states end: the kit memory comes behind them from version 12 */
+         for (int t = 0; t < TRACKS; ++t) tracks += 4 + (a.data[tracks] | (uint64_t)a.data[tracks + 1] << 8 | (uint64_t)a.data[tracks + 2] << 16 | (uint64_t)a.data[tracks + 3] << 24);
+         CHECK(tracks < a.size, "the kit memory behind the tracks");
+         for (int version = 1; version <= 11; ++version) {
+            const uint64_t cut = 8 + 8 * (uint64_t)(version == 1 ? AUTO : version == 2 ? MULTI_CH : version == 3 ? PORTA : version == 4 ? MUTE : version == 5 ? PAT_BANK : version == 6 ? TR : version == 7 ? JOY : version == 8 ? SWING : version <= 10 ? ARP : OWNED);
             /* from version 7 the patterns' settings come behind the parameters: a record's size in one byte, then 128 records of
                19 bytes (versions 7 and 8), 68 (9) or 116 (10), each the start of today's */
-            const uint64_t record = version < 7 ? 0 : version < 9 ? 19 : version == 9 ? 68 : 116, block = record ? 1 + 128 * record : 0;
-            Buffer old = {malloc(a.size), cut + block + a.size - HEAD, 0, a.size};
+            const uint64_t wide = version >= 11, record = version < 7 ? 0 : version < 9 ? 19 : version == 9 ? 68 : version == 10 ? 116 : SCENE, block = record ? 1 + wide + 128 * record : 0;
+            Buffer old = {malloc(a.size), cut + block + tracks - HEAD, 0, a.size};
             memcpy(old.data, a.data, cut);
-            if (record) old.data[cut] = (uint8_t)record;
-            for (int k = 0; k < 128 && record; ++k) memcpy(old.data + cut + 1 + record * k, a.data + 8 + 8 * OWNED + 2 + SCENE * k, record);
-            memcpy(old.data + cut + block, a.data + HEAD, a.size - HEAD);
+            if (record) { old.data[cut] = (uint8_t)record; if (wide) old.data[cut + 1] = (uint8_t)(record >> 8); }
+            for (int k = 0; k < 128 && record; ++k) memcpy(old.data + cut + 1 + wide + record * k, a.data + 8 + 8 * OWNED + 2 + SCENE * k, record);
+            memcpy(old.data + cut + block, a.data + HEAD, tracks - HEAD);
             old.data[7] = (uint8_t)version;
             is.ctx = &old;
             CHECK(state->load(q, &is) && get(q, OWN + AUTO) == (version == 1 ? 0 : 1) && get(q, OWN + ROUTING) == 1, "version %d: auto track channel %g", version, get(q, OWN + AUTO));
@@ -500,7 +582,11 @@ int main(int argc, char **argv) {
             else CHECK(get(q, OWN + JOY + JOY_PER * 2 + 14) == 64 + 20, "version 8 keeps the joystick's rows");
             set(q, OWN + SPLIT_KEY, 48);
             CHECK(get(q, OWN + SWING) == (version >= 9 ? 17 : 0), "version %d: swing: %g", version, get(q, OWN + SWING));
-            CHECK(get(q, OWN + ARP + ARP_PER * 2) == 0 && get(q, OWN + ARP + ARP_PER * 2 + 1) == 5 && get(q, OWN + ARP + ARP_PER * 2 + 6) == 1, "version %d: no arpeggiator", version);
+            if (version < 11) CHECK(get(q, OWN + ARP + ARP_PER * 2) == 0 && get(q, OWN + ARP + ARP_PER * 2 + 1) == 5 && get(q, OWN + ARP + ARP_PER * 2 + 6) == 1, "version %d: no arpeggiator", version);
+            else CHECK(get(q, OWN + ARP + ARP_PER * 2) == 2 && get(q, OWN + ARP + ARP_PER * 2 + 1) == 11, "version 11 keeps the arpeggiators");
+            uint8_t none[MX_KIT_SIZE];
+            kit_of(q, 9, none);
+            CHECK(none[0] == 0xff && none[0x0b] == 90, "version %d: no kit in the memory", version);
             free(old.data);
          }
          a.pos = 0;
@@ -1110,6 +1196,82 @@ int main(int argc, char **argv) {
       CHECK(loud() & 1, "and it plays: outputs %x", loud());
       done(p);
    }
+   {  /* the kit memory and SysEx */
+      const clap_plugin_t *p = create(44100);
+      uint8_t k[MX_KIT_SIZE], got[MX_KIT_SIZE];
+      set(p, OWN + AUTO, 0);
+      kit_of(p, 9, k);
+      CHECK(k[0] == 0xff && k[0x0b] == 90 && k[0x1c1] == 1 && k[0x11 + 8 + 2] == 64 && k[0x2b8] == 60, "nothing in the memory yet: a new kit");
+      memcpy(k, "TEST", 5);
+      k[0x1c1] = 4; k[0x0b] = 55; k[0x11] = 77; k[0x11 + 32 + 1] = 100;                 /* track 1: SAW, level 55, UNIL 77, LFO1 DEST the raw 100 */
+      k[0x1c1 + 1] = 6; k[0x0b + 1] = 80; k[0x11 + 72] = 99; k[0x11 + 72 + 8 + 2] = 101;   /* track 2: DPRO WAVE */
+      k[0x1c1 + 2] = 13; k[0x1c7 + 2] = 2 | 0x08; k[0x1cf] = (uint8_t)(k[0x1cf] | 2 << 4);    /* track 3: REVERB on CD, reading BUS CD */
+      k[0x2aa] &= (uint8_t)~8; k[0x2ad + 4] = 2; k[0x2ac] &= (uint8_t)~32; k[0x2b3 + 1] &= (uint8_t)~1;
+      k[0x2b6] = 3; k[0x2b7] = 5; k[0x2b8] = 50; k[0x2b9] = 4;
+      for (int t = 0; t < TRACKS; ++t) k[0x11 + 72 * t + 64] = 20;
+      k[0x1d2 + 36 + 5] = 2; k[0x21a + 36 + 5] = 6; k[0x262 + 36 + 5] = (uint8_t)-30;   /* track 4's JOY U, second row */
+      k[0x1d2 + 36 + 8] = 4; k[0x21a + 36 + 8] = 1; k[0x262 + 36 + 8] = 12;             /* and its VEL, first row */
+      k[0x1d1] = 1 << 3;
+      kit_send(p, 9, k);
+      CHECK(get(p, T(0, 0)) != 77 && get(p, O(0, MACHINE)) == SAW - 0, "a kit received is in the memory, not played");
+      kit_of(p, 9, got);
+      CHECK(!memcmp(k, got, MX_KIT_SIZE), "and comes back byte for byte");
+      info_rescans = 0;
+      command(p, MX_LOAD_KIT, 9);
+      CHECK(info_rescans, "a kit loaded: the host reads the parameters again");
+      CHECK(get(p, O(0, MACHINE)) == SAW && get(p, T(0, LEVEL)) == 55 && get(p, T(0, 0)) == 77 && get(p, T(0, 33)) == 6, "track 1 of the kit: UNIL %g, LFO1 DEST %g", get(p, T(0, 0)), get(p, T(0, 33)));
+      CHECK(get(p, O(1, MACHINE)) == 0 && get(p, T(1, LEVEL)) == 0 && get(p, T(1, 0)) == 0 && get(p, T(1, 10)) == 101, "a DigiPRO track loads empty: machine %g, level %g, DEC %g", get(p, O(1, MACHINE)), get(p, T(1, LEVEL)), get(p, T(1, 10)));
+      CHECK(get(p, O(2, MACHINE)) == 9 && get(p, O(2, INPUT)) == 5 && get(p, O(2, OUT_AB)) == 0 && get(p, O(2, OUT_CD)) == 1, "track 3: REVERB on CD from BUS CD: input %g", get(p, O(2, INPUT)));
+      CHECK(get(p, T(3, 57)) == 0 && get(p, T(2, 57)) == 1 && get(p, OWN + TRIG_POS + 4) == 3 && get(p, OWN + PORTA + 5) == 0 && get(p, OWN + PORTA + 4) == 1
+            && get(p, OWN + LEGATO + TRACKS) == 0 && get(p, OWN + LEGATO) == 1, "LP KEY, TRIG POS, KIT > TRIG of the kit");
+      CHECK(get(p, OWN + MULTI_MODE) == 0 && get(p, OWN + SPLIT_KEY) == 50 && get(p, OWN + SPLIT_TRACK) == 4 && get(p, OWN + MENV_ATK) == 20, "MULTI TRIG of the kit (SEQ TRNSP is ALL TRK here): %g", get(p, OWN + MULTI_MODE));
+      CHECK(get(p, OWN + JOY + JOY_PER * 3 + 15) == 2 && get(p, OWN + JOY + JOY_PER * 3 + 16) == 6 && get(p, OWN + JOY + JOY_PER * 3 + 17) == 64 - 30
+            && get(p, T(3, 66)) == 4 && get(p, T(3, 67)) == 1 && get(p, T(3, 68)) == 64 + 12 && get(p, OWN + JOY + JOY_PER * 3 + 25) == 1 && get(p, OWN + JOY + JOY_PER * 2 + 25) == 0,
+            "KIT ASSIGN of the kit: %g %g %g", get(p, OWN + JOY + JOY_PER * 3 + 15), get(p, OWN + JOY + JOY_PER * 3 + 16), get(p, OWN + JOY + JOY_PER * 3 + 17));
+      p->reset(p);   /* a machine changed on a running track lets what the old one left in the filter through; not here */
+      render(p, 0, 60, 0);
+      CHECK(loud() == 3, "the kit plays: track 1 on AB, nothing on the bus track 3 reads: outputs %x", loud());
+      p->reset(p);
+      render(p, 1, 60, 0);
+      CHECK(loud() == 0, "track 2 is empty: outputs %x", loud());
+      command(p, MX_SAVE_KIT, 10);
+      kit_of(p, 10, got);
+      CHECK(!memcmp(k, got, MX_KIT_SIZE), "saved with nothing moved: the kit as it came, the DigiPRO machine, SEQ TRNSP and TIMING with it");
+      set(p, T(1, LEVEL), 100);   /* the empty track put to use: it is GND SIN in the kit now */
+      set(p, T(0, 33), 2);
+      set(p, OWN + MENV_ATK, 21);
+      set(p, O(2, INPUT), 1);
+      command(p, MX_SAVE_KIT, 10);
+      kit_of(p, 10, got);
+      CHECK(got[0x1c1 + 1] == 1 && got[0x0b + 1] == 100 && got[0x11 + 72] == 0 && got[0x11 + 32 + 1] == 32 && got[0x11 + 72 * 5 + 64] == 21 && got[0x1c7 + 2] == (2 | 0x50) && !(got[0x1cf] >> 4 & 3),
+            "what moved is written: machine %d, level %d, LFO1 DEST %d, input %x", got[0x1c1 + 1], got[0x0b + 1], got[0x11 + 32 + 1], got[0x1c7 + 2]);
+      got[0x1c1 + 1] = k[0x1c1 + 1]; got[0x0b + 1] = k[0x0b + 1]; got[0x11 + 72] = k[0x11 + 72]; got[0x11 + 32 + 1] = k[0x11 + 32 + 1]; got[0x1c7 + 2] = k[0x1c7 + 2]; got[0x1cf] = k[0x1cf];
+      for (int t = 0; t < TRACKS; ++t) got[0x11 + 72 * t + 64] = 20;
+      CHECK(!memcmp(k, got, MX_KIT_SIZE), "and nothing else");
+      /* refused: a wrong checksum, a wrong length, another version, a cut message, an empty place to load */
+      static uint8_t msg[MX_MESSAGE(MX_KIT_SIZE)], runs[2 * MX_KIT_SIZE];
+      memset(k + 0x0b, 1, 6);
+      const int n = mx_dump(MX_KIT, MX_KIT_VERSION, 9, k, MX_KIT_SIZE, msg, runs);
+      for (int bad = 0; bad < 4; ++bad) {
+         static uint8_t m[sizeof msg];
+         memcpy(m, msg, sizeof m);
+         if (bad == 0) m[n - 4] ^= 1;
+         if (bad == 1) m[n - 2] ^= 1;
+         if (bad == 2) m[7] = 3;
+         if (bad == 3) m[n - 9] = 0xf7;
+         sysex(p, m, bad == 3 ? n - 8 : n);
+         kit_of(p, 9, got);
+         CHECK(got[0x0b] == 55, "a bad dump %d taken", bad);
+      }
+      command(p, MX_LOAD_KIT, 77);
+      CHECK(get(p, T(0, LEVEL)) == 55, "an empty place loaded");
+      sysex(p, msg, n);
+      command(p, MX_LOAD_KIT, 9);
+      p->reset(p);   /* else the level gets there by the knobs' slew */
+      render(p, 0, 60, 0);
+      CHECK(get(p, T(0, LEVEL)) == 1 && rms(0) < 1e-4, "the same kit at level 1: track 1's level %g, output %g", get(p, T(0, LEVEL)), rms(0));
+      done(p);
+   }
    {  /* VO-6 on a track: its knobs' names, and it speaks */
       const clap_plugin_t *p = create(44100);
       const clap_plugin_params_t *params = p->get_extension(p, CLAP_EXT_PARAMS);
@@ -1134,6 +1296,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, slide, the arpeggiators, the mutes, POLY, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, slide, the arpeggiators, the mutes, POLY, the kit memory and SysEx, state and rates");
    return 0;
 }
