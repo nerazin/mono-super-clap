@@ -18,6 +18,9 @@
  *    is told; a machine not built here loads as an empty track and goes back out as it came; SAVE KIT writes only what a
  *    parameter says otherwise; a wrong checksum, length or version is refused; the state keeps the memory, and a state
  *    of before loads with none
+ *  - a pattern's SysEx dump: a cleared pattern asked for; one made with trigs, pitches, a lock, a transpose, swing and a
+ *    kit goes in, comes back byte for byte (the MIDI tracks' part with it), plays, and brings its kit when it begins;
+ *    another version and a wrong checksum are refused; the state keeps the patterns' kits and images
  *  - 48 kHz: it sounds, and reports the resampler's latency
  *  - its own parameters' texts round trip */
 #include <clap/clap.h>
@@ -190,13 +193,13 @@ static void midi_now(const clap_plugin_t *p, int status, int a, int b) {
    CHECK(p->process(p, &pr) == CLAP_PROCESS_CONTINUE, "process");
 }
 /* A SysEx message in, and what comes out for it: the message goes to the main thread, the answer out with the next block. */
-static uint8_t answer[MX_MESSAGE(MX_KIT_SIZE)];
+static uint8_t answer[MX_MESSAGE(MX_PATTERN_SIZE)];
 static int answered;
 static bool out_push(const clap_output_events_t *o, const clap_event_header_t *h) {
    (void)o;
    if (h->type != CLAP_EVENT_MIDI_SYSEX) return true;
    const clap_event_midi_sysex_t *e = (const void *)h;
-   CHECK(e->size <= sizeof answer && !answered, "one answer, of a kit's size: %u", e->size);
+   CHECK(e->size <= sizeof answer && !answered, "one answer, of a dump's size: %u", e->size);
    memcpy(answer, e->buffer, e->size);
    answered = (int)e->size;
    return true;
@@ -239,6 +242,20 @@ static void kit_of(const clap_plugin_t *p, int kit, uint8_t *image) {
 static void kit_send(const clap_plugin_t *p, int kit, const uint8_t *image) {
    static uint8_t msg[MX_MESSAGE(MX_KIT_SIZE)], runs[2 * MX_KIT_SIZE];
    sysex(p, msg, mx_dump(MX_KIT, MX_KIT_VERSION, kit, image, MX_KIT_SIZE, msg, runs));
+}
+/* The same for pattern `k`: its 0x1978 bytes. */
+static void pat_of(const clap_plugin_t *p, int k, uint8_t *image) {
+   int version, number;
+   const int n = command(p, MX_PATTERN_ASK, k);
+   CHECK(n > 15 && mx_open(answer, n, &version, &number, image, MX_PATTERN_SIZE) == MX_PATTERN_SIZE && version == MX_PATTERN_VERSION && number == k, "pattern %d asked for: %d bytes", k, n);
+}
+static int pat_make(int k, int version, const uint8_t *image, uint8_t *msg) {
+   static uint8_t runs[2 * MX_PATTERN_SIZE];
+   return mx_dump(MX_PATTERN, version, k, image, MX_PATTERN_SIZE, msg, runs);
+}
+static void pat_send(const clap_plugin_t *p, int k, const uint8_t *image) {
+   static uint8_t msg[MX_MESSAGE(MX_PATTERN_SIZE)];
+   sysex(p, msg, pat_make(k, MX_PATTERN_VERSION, image, msg));
 }
 static double tail(int c) { double s = 0; for (int i = FRAMES - 2000; i < FRAMES; ++i) s += (double)out[c][i] * out[c][i]; return sqrt(s / 2000); }
 /* the note's start: the 4000 frames from its note-on; and how often the sound crosses zero there */
@@ -493,6 +510,12 @@ int main(int argc, char **argv) {
       kept[0x0b] = 33;
       kit_send(p, 9, kept);   /* a kit in the memory: the state keeps it */
       command(p, MX_SAVE_KIT, 127);
+      static uint8_t pat[MX_PATTERN_SIZE], pat_back[MX_PATTERN_SIZE];
+      pat_of(p, 7, pat);
+      pat[XP_KIT] = 3;         /* a pattern received, with a kit of its own and something on a MIDI track: the state keeps both */
+      pat[0xc0] = 0x5a;
+      pat[XP_AMP + 8] = 0x11;
+      pat_send(p, 7, pat);
       Buffer a = {0}, b = {0};
       clap_ostream_t os = {&a, buf_write};
       clap_istream_t is = {&a, buf_read};
@@ -502,6 +525,8 @@ int main(int argc, char **argv) {
       CHECK(state->save(q, &os) && b.size == a.size && !memcmp(a.data, b.data, a.size), "the state loaded is the state saved");
       kit_of(q, 9, back);
       CHECK(!memcmp(kept, back, MX_KIT_SIZE), "the kit memory after the load");
+      pat_of(q, 7, pat_back);
+      CHECK(!memcmp(pat, pat_back, MX_PATTERN_SIZE), "the pattern received, its kit and its MIDI track after the load");
       kit_of(q, 127, back);
       CHECK(back[0x1c1 + 1] == 12 && back[0x11 + 72 * 5] == 90, "and the kit saved from the parameters: track 2's machine %d, track 6's UNIL %d", back[0x1c1 + 1], back[0x11 + 72 * 5]);
       clap_param_info_t pi;
@@ -587,6 +612,20 @@ int main(int argc, char **argv) {
             uint8_t none[MX_KIT_SIZE];
             kit_of(q, 9, none);
             CHECK(none[0] == 0xff && none[0x0b] == 90, "version %d: no kit in the memory", version);
+            free(old.data);
+         }
+         {  /* version 12 (0.12.0) ends with the kit memory: no pattern names a kit */
+            uint64_t kits = tracks + 2;
+            for (int j = -1, count = a.data[tracks + 1]; j < count; ++j) kits += (j >= 0) + 2 + (a.data[kits + (j >= 0)] | (uint64_t)a.data[kits + (j >= 0) + 1] << 8);
+            Buffer old = {malloc(a.size), kits, 0, a.size};
+            memcpy(old.data, a.data, kits);
+            old.data[7] = 12;
+            is.ctx = &old;
+            CHECK(state->load(q, &is), "version 12");
+            kit_of(q, 9, back);
+            pat_of(q, 7, pat_back);
+            CHECK(!memcmp(kept, back, MX_KIT_SIZE) && pat_back[XP_KIT] == 0 && pat_back[0xc0] == 0 && pat_back[XP_AMP + 8] == 0x11,
+                  "version 12 keeps the kits and the tracks' patterns; no pattern has a kit or an image: %d %d", pat_back[XP_KIT], pat_back[0xc0]);
             free(old.data);
          }
          a.pos = 0;
@@ -1272,6 +1311,71 @@ int main(int argc, char **argv) {
       CHECK(get(p, T(0, LEVEL)) == 1 && rms(0) < 1e-4, "the same kit at level 1: track 1's level %g, output %g", get(p, T(0, LEVEL)), rms(0));
       done(p);
    }
+   {  /* a pattern's SysEx dump */
+      const clap_plugin_t *p = create(44100);
+      static uint8_t b[MX_PATTERN_SIZE], got[MX_PATTERN_SIZE], kit[MX_KIT_SIZE], msg[MX_MESSAGE(MX_PATTERN_SIZE)];
+      set(p, OWN + ROUTING, 2);
+      set(p, OWN + AUTO, 0);
+      pat_of(p, 5, b);
+      CHECK(b[XP_LENGTH] == 16 && b[XP_PITCH] == 0xff && b[XP_LOCKS] == 0xff && b[XP_SWING + 7] == 0xaa && b[XP_ARP_SPEED] == 5 && b[XP_MIDI_SWING + 7] == 0xaa && !b[XP_AMP + 7],
+            "a pattern never touched is a cleared one");
+      for (int m = 0; m < 4; ++m) b[(m < 3 ? 0x30 * m : XP_NONE) + 6] = b[(m < 3 ? 0x30 * m : XP_NONE) + 7] = 0x55;   /* track 1: a note on every second step */
+      for (int i = 0; i < 16; i += 2) b[XP_PITCH + i] = 60;
+      b[XP_SLOTS + 1] = 1 << 5;        /* its VOL locked, slot 0: 0 on step 3, the render's second note */
+      b[XP_LOCKS + 2] = 0;
+      b[XP_KIT] = 9;
+      b[XP_TR_TRACK] = 12;
+      b[XP_AMOUNT + 3] = 20;
+      b[XP_ARP_STEPS + 3] = 70;
+      b[0xc0 + 3] = 0x77;              /* something on a MIDI track */
+      pat_send(p, 5, b);
+      pat_of(p, 5, got);
+      CHECK(!memcmp(b, got, MX_PATTERN_SIZE), "a pattern received comes back byte for byte");
+      command(p, MX_LOAD_PATTERN, 5);
+      CHECK(get(p, OWN + PAT_BANK) == 0 && get(p, OWN + PAT_NUMBER) == 5 && get(p, T(3, NUMBER)) == 5, "LOAD PATTERN: number %g", get(p, OWN + PAT_NUMBER));
+      set(p, OWN + SPLIT_KEY, 60);   /* a flush: the parameters show the pattern's settings */
+      CHECK(get(p, OWN + TR_TRACK) == 64 + 12 && get(p, OWN + SWING) == 20, "its TRANSPOSE and swing: %g %g", get(p, OWN + TR_TRACK), get(p, OWN + SWING));
+      set(p, T(0, AMP_DEC), 20);
+      playing = 1;
+      render(p, 0, -1, 0);
+      CHECK(loud() == 1 && energy(0, 0, 8000) > 100 * energy(0, 12000, 20000), "it plays on track 1, the first note and not the locked second: outputs %x, %g then %g", loud(), energy(0, 0, 8000), energy(0, 12000, 20000));
+      const double whole = rms(0);
+      b[XP_LOCKS] = 0;   /* VOL 0 on the first note too */
+      b[XP_TR_TRACK] = 5;
+      pat_send(p, 5, b);
+      set(p, OWN + SPLIT_KEY, 60);
+      CHECK(get(p, OWN + TR_TRACK) == 64 + 5, "a dump of the pattern playing: the parameters show its settings: %g", get(p, OWN + TR_TRACK));
+      p->reset(p);
+      render(p, 0, -1, 0);
+      CHECK(rms(0) < whole / 20, "with every note's VOL locked at 0 it is silent: %g of %g", rms(0), whole);
+      playing = 0;
+      /* its kit: nothing there yet, so the kit stayed; once kit 10 is in the memory, the pattern beginning brings it */
+      CHECK(get(p, T(0, LEVEL)) == 127, "no kit 10 yet: the kit stays");
+      kit_of(p, 9, kit);
+      kit[0x1c1] = 4; kit[0x0b] = 44;
+      kit_send(p, 9, kit);
+      command(p, MX_LOAD_PATTERN, 0);
+      command(p, MX_LOAD_PATTERN, 0);
+      CHECK(get(p, T(0, LEVEL)) == 127, "pattern A01 names no kit");
+      command(p, MX_LOAD_PATTERN, 5);
+      command(p, MX_LOAD_PATTERN, 5);
+      CHECK(get(p, T(0, LEVEL)) == 44, "the pattern brings its kit: track 1's level %g", get(p, T(0, LEVEL)));
+      set(p, T(0, LEVEL), 99);
+      command(p, MX_LOAD_PATTERN, 0);
+      command(p, MX_LOAD_PATTERN, 0);
+      CHECK(get(p, T(0, LEVEL)) == 99, "a pattern with no kit leaves the kit as it is played");
+      /* refused: a dump of another version, a wrong checksum */
+      b[XP_LENGTH] = 32;
+      sysex(p, msg, pat_make(5, 5, b, msg));
+      pat_of(p, 5, got);
+      CHECK(got[XP_LENGTH] == 16, "a pattern of version 5 taken");
+      int n = pat_make(5, MX_PATTERN_VERSION, b, msg);
+      msg[n - 4] ^= 1;
+      sysex(p, msg, n);
+      pat_of(p, 5, got);
+      CHECK(got[XP_LENGTH] == 16, "a pattern with a wrong checksum taken");
+      done(p);
+   }
    {  /* VO-6 on a track: its knobs' names, and it speaks */
       const clap_plugin_t *p = create(44100);
       const clap_plugin_params_t *params = p->get_extension(p, CLAP_EXT_PARAMS);
@@ -1296,6 +1400,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, slide, the arpeggiators, the mutes, POLY, the kit memory and SysEx, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, slide, the arpeggiators, the mutes, POLY, the kit memory, kit and pattern SysEx, state and rates");
    return 0;
 }

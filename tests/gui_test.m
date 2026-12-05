@@ -2356,6 +2356,20 @@ int main(int argc, char **argv) {
          msg[20] ^= 1;
          CHECK(!import(V, sel_registerName("importSysexData:"), [NSData dataWithBytes:msg length:file.length]), "a dump with a wrong checksum taken");
          CHECK(undoSteps == 3, "a file refused made an undo step");
+         {  /* the pattern playing as a file, changed and given back */
+            static uint8_t pat[MX_PATTERN_SIZE], pmsg[MX_MESSAGE(MX_PATTERN_SIZE)], pruns[2 * MX_PATTERN_SIZE];
+            NSData *d = [V valueForKey:@"patternSysex"];
+            CHECK(d && mx_open(d.bytes, (int)d.length, &version, &number, pat, MX_PATTERN_SIZE) == MX_PATTERN_SIZE && version == MX_PATTERN_VERSION && number == 0 && pat[XP_LENGTH] == 16,
+                  "the pattern as a dump: %d bytes", (int)d.length);
+            pat[XP_LENGTH] = 24;
+            pat[XP_AMP + 8 * 4 + 7] = 0x09;   /* track 5, the one shown: AMP trigs on steps 1 and 4 */
+            NSData *f = [NSData dataWithBytes:pmsg length:(NSUInteger)mx_dump(MX_PATTERN, MX_PATTERN_VERSION, 0, pat, MX_PATTERN_SIZE, pmsg, pruns)];
+            CHECK(import(V, sel_registerName("importSysexData:"), f) && undoSteps == 4, "a pattern's file taken, an undo step: %d", undoSteps);
+            d = [V valueForKey:@"patternSysex"];
+            CHECK(d && mx_open(d.bytes, (int)d.length, &version, &number, pat, MX_PATTERN_SIZE) == MX_PATTERN_SIZE && pat[XP_LENGTH] == 24 && pat[XP_AMP + 8 * 4 + 7] == 0x09, "and it is the pattern now");
+            const MtUi *ui = ui_of();
+            CHECK(atomic_load(&ui->pat[0].mask[UI_AMP]) == 9 && atomic_load(&ui->pat[0].length) == 24, "which the editor shows: the trigs %llx", (unsigned long long)atomic_load(&ui->pat[0].mask[UI_AMP]));
+         }
          superState = false;
       }
       g->hide(P);

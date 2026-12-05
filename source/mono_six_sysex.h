@@ -116,4 +116,48 @@ enum { XK_NAME = 0, XK_LEVEL = 0x0b, XK_PAGES = 0x11, XK_PER = 72, XK_MACHINE = 
        XK_MIRR = 0x1d0, XK_ROW_PAGE = 0x1d2, XK_ROW_DEST = 0x21a, XK_ROW_ADD = 0x262, XK_LP_KEY = 0x2aa, XK_HP_KEY, XK_PORTA,
        XK_TRIG_POS, XK_LEGATO = 0x2b3, XK_MODE = 0x2b6, XK_TIMING, XK_SPLIT_KEY, XK_SPLIT_TRACK };
 
+/* ---- a pattern's memory, 0x1978 bytes (the OS's pattern at 0x716ae4; cleared by 0x22d0b8) ----------------------------
+ * +0x000 thirteen masks of 64 steps (a bit a step, the high half first), each for six tracks: +0x00 AMP trig, +0x30
+ *        FILT trig, +0x60 LFO trig, +0x90 NOTE OFF, +0x120 trigless, +0x150 chord, +0x1b0 slide, +0x1e0 swing; the
+ *        other five are the MIDI tracks'
+ * +0x270 the swing amount, four bytes       +0x274 the lock slots' table: six tracks x eight pages, a bit a parameter
+ * +0x2a4 six tracks' 64 pitches, 0xff none  +0x424 length, +0x425 speed, +0x426 kit
+ * +0x427 TRANSPOSE: the pattern's, six tracks', six SCALE, six KEY; then the MIDI tracks' eighteen
+ * +0x44c the arpeggiators, six of each: PLAY | OJMP << 3, +0x452 MODE, +0x458 RNGE, +0x45e SPD, +0x464 the trig
+ *        switches, +0x46a the rhythm track's length, +0x470 six rhythm tracks of 16; +0x4d0 the MIDI tracks'
+ * +0x554 how many chord notes               +0x557 62 lock slots x 64 steps, 0xff none
+ * +0x17f8 the chord notes, two bytes each: step | track << 6 | note << 9, by step
+ * A locked parameter's slot is the count of the table's bits before its own, by track, page and parameter. */
+enum { XP_AMP = 0x000, XP_FILT = 0x030, XP_LFO = 0x060, XP_OFF = 0x090, XP_NONE = 0x120, XP_CHORD = 0x150, XP_SLIDE = 0x1b0,
+       XP_SWING = 0x1e0, XP_MIDI_SWING = 0x240, XP_AMOUNT = 0x270, XP_SLOTS = 0x274, XP_PITCH = 0x2a4, XP_LENGTH = 0x424, XP_SPEED,
+       XP_KIT, XP_TR, XP_TR_TRACK, XP_TR_SCALE = 0x42e, XP_TR_KEY = 0x434, XP_ARP_PLAY = 0x44c, XP_ARP_MODE = 0x452,
+       XP_ARP_RANGE = 0x458, XP_ARP_SPEED = 0x45e, XP_ARP_TRIGS = 0x464, XP_ARP_LENGTH = 0x46a, XP_ARP_STEPS = 0x470,
+       XP_MIDI_ARP = 0x4d0, XP_CHORDS = 0x554, XP_LOCKS = 0x557, XP_LOCK_SLOTS = 62, XP_CHORD_LIST = 0x17f8, XP_CHORD_MAX = 192 };
+
+static uint64_t mx_mask(const uint8_t *b) {
+   uint64_t m = 0;
+   for (int i = 0; i < 8; ++i) m = m << 8 | b[i];
+   return m;
+}
+static void mx_put_mask(uint8_t *b, uint64_t m) {
+   for (int i = 0; i < 8; ++i) b[i] = (uint8_t)(m >> (56 - 8 * i));
+}
+/* A cleared pattern, as the unit clears one: 16 steps, no trig, the first 32 steps' every second one in the swing
+ * tracks, the arpeggiators off at 16ths over eight steps. */
+static void mx_pattern_clear(uint8_t *b) {
+   memset(b, 0, MX_PATTERN_SIZE);
+   for (int t = 0; t < 6; ++t) {
+      memset(b + XP_SWING + 8 * t + 4, 0xaa, 4);
+      memset(b + XP_MIDI_SWING + 8 * t + 4, 0xaa, 4);
+      b[XP_ARP_SPEED + t] = b[XP_MIDI_ARP + 18 + t] = 5;
+      b[XP_ARP_TRIGS + t] = 7;
+      b[XP_ARP_LENGTH + t] = b[XP_MIDI_ARP + 24 + t] = 8;
+   }
+   memset(b + XP_PITCH, 0xff, 6 * 64);
+   b[XP_LENGTH] = 16;
+   memset(b + XP_ARP_STEPS, 0x40, 6 * 16);
+   memset(b + XP_MIDI_ARP + 30, 0x40, 6 * 16);
+   memset(b + XP_LOCKS, 0xff, XP_LOCK_SLOTS * 64);
+}
+
 #endif

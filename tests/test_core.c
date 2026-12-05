@@ -19,6 +19,7 @@
 static MfPitch trn0;   /* no transpose glide: it stays at 0 */
 #define TRIG_HASH 0x3bdfb740u
 #define KIT_HASH 0x3abad25du   /* the unit's own dump of the same kit memory, 198 bytes */
+#define PATTERN_HASH 0x08d59ca3u   /* the unit's own dump of a pattern it cleared, 209 bytes */
 
 /* Mono Super's own: MULTI ENV on a kernel, and where a note goes. Both ran against the firmware and the main OS from
  * random words and events with no difference; the hashes are the code's own at that time, kept so it stays as it was. */
@@ -1367,6 +1368,18 @@ int main(void) {
       }
       msg[n - 4] ^= 1;
       if (mx_open(msg, n, &version, &number, back, MX_KIT_SIZE) >= 0) { puts("FAIL: a dump with a wrong checksum opened"); bad = 1; }
+   }
+   {  /* a cleared pattern and its dump: the hash is the one of the unit's own dump of a pattern it cleared */
+      static uint8_t mem[MX_PATTERN_SIZE], msg[MX_MESSAGE(MX_PATTERN_SIZE)], runs[2 * MX_PATTERN_SIZE], back[MX_PATTERN_SIZE];
+      uint32_t x = 2166136261u;
+      int version = 0, number = 0;
+      mx_pattern_clear(mem);
+      const int n = mx_dump(MX_PATTERN, MX_PATTERN_VERSION, 37, mem, MX_PATTERN_SIZE, msg, runs);
+      for (int i = 0; i < n; ++i) x = st_fnv(x, msg[i]);
+      if (x != PATTERN_HASH || mx_open(msg, n, &version, &number, back, MX_PATTERN_SIZE) != MX_PATTERN_SIZE || memcmp(mem, back, MX_PATTERN_SIZE)) {
+         printf("FAIL: a cleared pattern's dump 0x%08x, %d bytes\n", x, n);
+         bad = 1;
+      }
    }
    {
       const uint32_t he = env_hash(), hn = note_hash(), ht = trig_hash();
