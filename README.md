@@ -35,8 +35,9 @@ here.
 - **OUT AB, OUT CD, OUT EF** (per track): the buses the track is added to. They are the plug-in's three stereo
   outputs, A/B the main one. Every sum goes through the unit's 24-bit limiter.
 - **INPUT** (per track, read by an FX machine):
-  - **NEIBOR**: the track before. Tracks 1 and 4 are the first of their group and have none: they get the third
-    track of their own group, two or three blocks late.
+  - **NEIBOR**: the track before. Track 4 hears track 3, which the other DSP sends with its buses, as late as
+    those reach the outputs (32 samples after track 4 reaches track 5); before 0.14.1 it heard nothing. Track 1 is the
+    first of its DSP and gets that DSP's third track, track 3, two or three blocks late. Nothing hears track 6.
   - **INP A, INP B, INP A+B**: the plug-in's audio input.
   - **BUS AB, BUS CD, BUS EF**: that bus as it stands when the track runs. On tracks 1-3 that is the earlier tracks
     of the group; on 4-6 it is all of tracks 1-3 and the earlier ones of 4-6. A track that also goes out to the
@@ -293,6 +294,7 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | MULTI ENV: its level and stage, and the three tracks under it, with its four knobs and commands at random | the same | 800,000 blocks, 142 M words | 0 differ¹ |
 | The plug-in's own code: six tracks with random knobs, LFOs, notes on the tracks' and MULTI TRIG's channels, MULTI ENV, TRIG POS, bends, tempo, routing and input | both kernels, joined as below | 12 runs, 240,000 blocks, 23 M words | 0 differ¹ in 11 runs; 1 differs² |
 | The same in POLY: one instrument's six voices on the six tracks | the same | 6 runs, 120,000 blocks, 11.5 M words | 0 differ¹ |
+| The same (not POLY) since 0.14.1, with the first DSP's aux buffer (track 3) passed to the second as the unit's DMA does, on runs with an effect on track 4 (the rows above ran before, without it) | the same | 10 runs, 278,000 blocks, 26.7 M words | 0 differ¹ in 9 runs; 1 differs² (the same seed as the run above that differs, from a later block) |
 | The same handler with the tracks' own note-on and release running, tracks muted and opened through the OS's setter, TRANSPOSE's settings changing at random, steps' pitches sent alone, and the arpeggiators (their settings through the OS's setter, keys and the sequencer's notes into their lists, their clock at random): the messages, each arpeggiator's whole state and RND's words, the lists of held keys, the trig each track is left with, the mute states, what moves each track's notes | the main OS's handler, voice routines, mute setter and transpose routines | 16 runs, 240,000 events | 0 differ (a few events set aside: the unported case of AUTO TRACK's note 127 above) |
 | Where a note goes: every note-on and release the handler hands to the tracks, in order, and its counts and marks, with notes from MIDI and from the sequencer, MULTI MODE, the split, TRIG POS and the track shown changing at random | the main OS's note handler, TRIG POS setter and MULTI TRIG routines in a 68020 emulator | 180,000 events, 277,000 note-ons and releases | 0 differ |
 | A track's held keys and KIT > TRIG: what each note-on and release writes (trigs, pitch, velocity, KIT ASSIGN's KEY and VEL), the lists and PORTAMENTO's flag, on six tracks at random, notes 0 and 127 among them | the main OS's own note-on, release and setters in a 68020 emulator | 12 runs, 180,000 events | 0 differ |
@@ -321,7 +323,8 @@ line slowed down, and the first differing block is the first in which the line r
 its speed is still gliding. The delay's time and speed themselves match. The cause is not found yet. A second run
 (with VO-6 on another track) met it the same way. The same
 happens with Mono Track 0.25.0's code on a run it had not had before (1 of 20 new runs), so about one run in
-thirty of 20,000 blocks (7 minutes of sound with knobs, tempo and notes moving at random) meets it.
+thirty of 20,000 blocks (7 minutes of sound with knobs, tempo and notes moving at random) meets it. With 0.14.1's
+NEIBOR the same run differs from its block 2098, after another tempo drop, on one output alone.
 
 **A machine change** was run against the firmware with random changes on running tracks. The track around the
 machine goes on bit for bit. The machine itself matches when its own start writes everything it then reads (as
@@ -349,9 +352,14 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
 - **The unit's MULTI ENV window.** Whether it writes one track's four values or all six tracks' is not traced;
   saving here writes all six.
 - It has not been compared with a real Monomachine.
-- **The link between the two DSPs.** It is read from the firmware, not run: the emulator has one DSP. As read,
-  tracks 1-3 reach the outputs two blocks (32 samples) after tracks 4-6, and one block after in 6xMONO. How the
-  unit times the two DSPs' parameters against each other is not known, so the real offset may be a block off.
+- **The link between the two DSPs.** It is read from the firmware, not run: the lab's kernel harness has one DSP. As
+  read, tracks 1-3 reach the outputs two blocks (32 samples) after tracks 4-6, and one block after in 6xMONO. How the
+  unit times the two DSPs' parameters against each other is not known, so the real offset may be a block off. One
+  thing was read wrong until 0.14.1: beside its three buses the first DSP also sends its aux buffer, track 3's output,
+  which the second takes as track 4's NEIBOR input; earlier versions left track 4's NEIBOR silent. The fix is
+  Mono Extra 0.2.1's, checked there on the whole emulated unit (both DSPs, by key scripts): every pair of tracks hears or
+  not as on the unit, from the same sample relative to the others. Here it was checked by the two-kernel run above
+  with that buffer passed between the kernels, and by the tests.
 - **MULTI ENV's timing against the notes.** Its command reaches the DSPs in the frame after the note, as the
   notes' own trigs do; which of the two the unit sends first within a frame was not traced.
 - **POLY across the two DSPs** was run with the six voices on the tracks from the start. Turning POLY on or off
