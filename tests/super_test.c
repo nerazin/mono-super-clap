@@ -1231,6 +1231,25 @@ int main(int argc, char **argv) {
       CHECK(loud() & 0x08, "and track 4: outputs %x", loud());
       done(p);
    }
+   {  /* POLY with an arpeggiator four octaves wide: from key 120 its notes pass 127, which the plug-in drops (before 0.14.2 they
+       * wrote past the held keys' table, which the sanitizers catch) */
+      const clap_plugin_t *p = create(44100);
+      set(p, OWN + ROUTING, 2);
+      set(p, OWN + AUTO, 0);
+      set(p, T(0, AMP_DEC), 127);
+      set(p, OWN + POLY, 1);
+      set(p, OWN + ARP + 0, 1);   /* KEY */
+      set(p, OWN + ARP + 2, 1);   /* UP */
+      set(p, OWN + ARP + 4, 3);   /* four octaves */
+      note_now(p, 0, 120, 1);
+      playing = 1;
+      for (int i = 0; i < 4; ++i) render(p, 0, -1, 0);
+      CHECK(loud(), "POLY, the arpeggiator on key 120: it plays");
+      playing = 0;
+      note_off(p, 0, 120);
+      render(p, 0, -1, 0);   /* the release too (what an arpeggiator does in POLY is not built: see the README) */
+      done(p);
+   }
    {  /* a machine change leaves the track running: an effect assigned passes the input at once, with no note */
       const clap_plugin_t *p = create(44100);
       set(p, OWN + ROUTING, 2);

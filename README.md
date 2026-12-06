@@ -381,6 +381,9 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
   emulator does not fill as the unit does.
 - What Mono Track's README lists as not verified for a single track holds here too.
 
+0.14.2 fixes a fault found with Mono Extra under the sanitizers: in POLY an arpeggiator's note above the last key
+(127) wrote past a table; such a note is now dropped, as outside POLY.
+
 ## Build
 
 ```bash
