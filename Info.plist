@@ -8,7 +8,7 @@
   <key>CFBundleName</key><string>Mono Super</string>
   <key>CFBundleDisplayName</key><string>Mono Super</string>
   <key>CFBundlePackageType</key><string>BNDL</string>
-  <key>CFBundleShortVersionString</key><string>0.14.2</string>
+  <key>CFBundleShortVersionString</key><string>0.14.3</string>
   <key>CFBundleVersion</key><string>16</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict></plist>

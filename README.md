@@ -384,6 +384,9 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
 0.14.2 fixes a fault found with Mono Extra under the sanitizers: in POLY an arpeggiator's note above the last key
 (127) wrote past a table; such a note is now dropped, as outside POLY.
 
+0.14.3: an LFO's PAGE or MULT set to the value it has no longer makes the host read every parameter's text again (a drag
+on them did at each move; in Mono Extra that stalled Bitwig's editor). Not opened in a host.
+
 ## Build
 
 ```bash
