@@ -387,6 +387,11 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
 0.14.3: an LFO's PAGE or MULT set to the value it has no longer makes the host read every parameter's text again (a drag
 on them did at each move; in Mono Extra that stalled Bitwig's editor). Not opened in a host.
 
+0.14.5: a step's chord plays the track's arpeggiator out of POLY too. The sequencer sent a step's chord notes only
+in POLY; the unit sends them also to a track whose arpeggiator the pattern has on (its step routine 0x234062), so a
+chord entered on a step is what the arpeggiator plays. Found with Mono Extra, whose MIDI out was compared with the
+emulated unit's: the same notes in the same order. Not opened in a host.
+
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
 voice allocator. A note sent on by AUTO TRACK or MULTI TRIG reaches the allocator whatever its track, as on the unit.

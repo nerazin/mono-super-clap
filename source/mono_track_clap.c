@@ -95,7 +95,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.14.4"
+#define MT_VERSION "0.14.5"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -606,6 +606,7 @@ static void voice_release(Voice *v) {
 static int su_voice_on(void *super, const Plugin *s, const Voice *v, int *key);   /* in Mono Super: the unit's own list of a track's held notes */
 static int su_voice_off(void *super, const Plugin *s, const Voice *v, int key, int *back);
 static bool su_muted(void *super, const Plugin *s);
+static bool su_arp_set(void *super, const Plugin *s);   /* the pattern has the track's arpeggiator on */
 static int su_seq_pitch(void *super, const Plugin *s, int note);
 static double su_swing(void *super, const Plugin *s, int step);   /* how late the step runs, in steps */
 /* A note-on also sets KIT ASSIGN's KEY and VEL (0x246060). trigs: MIDI TRIGS' for a host's note, all three for the sequencer's. */
@@ -828,7 +829,9 @@ static void seq_step(Plugin *s, int step) {
       for (int i = 0; i < s->seq_nheld; ++i) midi[s->seq_held[i]] = 0;
    }
    MtMsg msg[4 * MT_HELD];
-   const int n = mt_step_msgs(bits, atomic_load_explicit(&q->pitch[step], memory_order_relaxed), chord, s->poly, midi, s->seq_held, &s->seq_nheld, msg);
+   /* a step's chord goes out in POLY, and to a track whose arpeggiator the pattern has on (the OS's step routine 0x234062
+      reads its MODE at the pattern's +0x452; measured on the emulated unit with Mono Extra: the chord is what it plays) */
+   const int n = mt_step_msgs(bits, atomic_load_explicit(&q->pitch[step], memory_order_relaxed), chord, s->poly || (s->super && su_arp_set(s->super, s)), midi, s->seq_held, &s->seq_nheld, msg);
    for (int i = 0; i < n; ++i) seq_msg(s, msg[i]);
    s->seq_step = step;
    atomic_store_explicit(&s->ui.step, step, memory_order_relaxed);
