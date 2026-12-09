@@ -249,7 +249,7 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   arpeggiator plays every step with no offset. (The swing and slide tracks have their lanes since 0.14.0.)
 - **The unit's TRACK COPY, CLEAR TRACK, CLEAR PATTERN and SUPER COPY's choices** (melody, machine) are not built.
   The editor copies and pastes a step, a page and a pattern; pasting a pattern that has nothing clears one.
-- **No arpeggiator in POLY**, and none for the MIDI tracks (there are none yet).
+- **No arpeggiator for the MIDI tracks** (there are none yet). In POLY the arpeggiators work since 0.14.4.
 - **An arpeggiator's first note on track 1 or 4 opens MULTI ENV**, as on the unit: the OS writes its "first note"
   mark where the DSP of tracks 1-3 or 4-6 reads MULTI ENV's command.
 - **With more than 32 keys in an arpeggiator** the unit writes into the next track's list; here the 33rd is not
@@ -386,6 +386,13 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
 
 0.14.3: an LFO's PAGE or MULT set to the value it has no longer makes the host read every parameter's text again (a drag
 on them did at each move; in Mono Extra that stalled Bitwig's editor). Not opened in a host.
+
+0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
+are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
+voice allocator. A note sent on by AUTO TRACK or MULTI TRIG reaches the allocator whatever its track, as on the unit.
+Checked against the OS's handler in POLY on each of the six tracks (90,000 events, what goes to the allocator and the
+arpeggiators' whole state: 0 differ) and outside POLY (45,000 events, 0 differ). Not opened in a host. Not ported from
+Mono Extra 0.10.1: the unit's rule that a track's sequencer is silent while a key is held on it.
 
 ## Build
 
