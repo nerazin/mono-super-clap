@@ -177,7 +177,13 @@ Windows open over the LFO page, as VEL's and KEY's do, and close by their cross,
 - **JOY** (under ASSIGN, beside VEL and KEY): the stick's four ways, each with two rows of PAGE, DEST and ADD, and
   MIRR R/L and MIRR U/D in the window's bar. With MIRR on, JOY L takes JOY R's rows (JOY D takes JOY U's) and its
   own are still. A DEST reads as the parameter it is.
-- **ARP**: the shown track's arpeggiator: MODE, PLAY, SPD, RNGE, OJMP, LEN and the three trig switches.
+- **ARP**: the shown track's arpeggiator: MODE, PLAY, SPD, RNGE, OJMP, LEN and the three trig switches, and
+  beside them its **rhythm and offset track** (since 0.17.0): sixteen steps, the ones past LEN dim. A step's cell
+  under the lane switches it between playing and resting, as its TRIG key does on the unit (it comes back at no
+  offset). In the lane a press sets the step's offset in semitones and a drag draws offsets across the steps, one
+  undo step a drag; a double-click is no offset. The lane shows two octaves each way; an offset can go on to -64
+  and +63 by dragging past it, and the number under the step says it. These steps are the pattern's, not
+  parameters: the host's undo has them, its automation does not.
 - **TRANSPOSE**: each track's transpose, SCALE and KEY, and the pattern's.
 - **TRIG**: the six tracks' TRIG POS, PORTAMENTO and the three LEGATO switches (the unit's KIT > TRIG).
 - **MULTI TRIG**: MULTI ENV's ATK, DEC, SUS and REL, the split's key and track, the channel and the mode.
@@ -187,6 +193,9 @@ track's. A value in a box is a list's entry (a click opens the list), one of two
 number (dragged up and down, or scrolled; a double-click is its default). A dial turns on its dial alone, as a
 track's knob; a double-click is its default. Each change is told to the host as a knob's, so it can be undone and
 recorded as automation. These own controls take no locks, no modulation and no typed values.
+
+**The machine's name** opens the list of machines as a menu does (since 0.17.0): a click opens it and a click on a
+line picks, or the press is held, dragged to a line and let go there.
 
 **KIT**, where the track buttons were, shows the number of the kit being played; a press opens the menu of the
 unit's memory: Load Kit…, Save Kit As…, Import SysEx…, Export Kit as SysEx…, Export Pattern as SysEx… (the size
@@ -483,6 +492,12 @@ The TRIGS button no longer lies over SCALE's name (a test counts such overlaps n
 at its design size (432 before): a window saved at a width keeps the width. Checked off screen by the tests, and
 the six tracks' sound against the firmware again (the meters read the mix, they change nothing); not opened in a
 host: the look in Bitwig, the meters' cost while drawing and real key presses are untried.
+
+0.17.0: ARP's window has the arpeggiator's rhythm and offset track, the last of the unit's settings that had no
+place on the editor: steps switched by their cells, offsets drawn in a lane. The machines' list can be used in one
+press: held, dragged to a machine and let go. Tested off screen (the steps through the pattern's dump, the undo
+steps, the list's press); how the arpeggiator plays an offset was checked against the OS before (0.11.0), not again;
+not opened in a host.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

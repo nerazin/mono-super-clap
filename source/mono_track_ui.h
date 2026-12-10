@@ -147,7 +147,10 @@ void mt_ui_own_begin(const clap_plugin_t *p, int k);   /* as mt_ui_begin, mt_ui_
 void mt_ui_own_set(const clap_plugin_t *p, int k, int v);
 void mt_ui_own_end(const clap_plugin_t *p, int k);
 void mt_ui_own_text(const clap_plugin_t *p, int k, int v, char *out, uint32_t cap);   /* a joystick row's DEST by its parameter's name */
-void mt_ui_meter(const clap_plugin_t *p, float peak[SU_TRACKS][2]);   /* each track's largest output sample since the last call, 1 full scale */
+void mt_ui_meter(const clap_plugin_t *p, float peak[SU_TRACKS][2]);
+/* The shown pattern's arpeggiator of this track: its rhythm and offset track, 16 steps. -1: the step rests; else its offset + 64. */
+int mt_ui_arp_step(const clap_plugin_t *p, int i);
+void mt_ui_arp_step_set(const clap_plugin_t *p, int i, int v);   /* an undo step, unless a change is open */   /* each track's largest output sample since the last call, 1 full scale */
 int mt_ui_sysex_kit(const clap_plugin_t *p, uint8_t *out);   /* the kit being played, saved in the memory, as its dump (MT_UI_SYSEX bytes at most); 0 for a plug-in of one track */
 
 /* The editor (mono_track_gui.m). */

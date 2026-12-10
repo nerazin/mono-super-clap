@@ -35,16 +35,18 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_16_0
+#define MTEditorView MonoSuperEditorView_0_17_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
+       C_RHYTHM,   /* the arpeggiator's rhythm and offset track (0.17.0) */
        C_MAX = 420 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
 enum { S_VEL = 5, S_KEY = 6, S_PAT = 7, S_JOY, S_MULTI, S_TRIG, S_ARP, S_TRN };
 /* The windows by number, _setup: a control's section less S_VEL. The last five are Mono Super's: KIT ASSIGN's joystick, MULTI
  * TRIG, KIT > TRIG, a track's arpeggiator and the pattern's TRANSPOSE. */
 enum { W_VEL, W_KEY, W_PAT, W_JOY, W_MULTI, W_TRIG, W_ARP, W_TRN, W_COUNT };
+static const CGFloat kStepW = 24, kLaneH2 = 144, kSemi = 2;   /* the rhythm and offset track in ARP's window: a step's width, the offsets' lane, points a semitone */
 static const CGFloat kBandY = 440, kBandH = 104, kStrip = 188;   /* the six tracks' band under the pads: a cell a track, 182 wide, then the unit's own */
 /* The window to open in the editor made next: a track's own (JOY, ARP) stays open from track to track. */
 static int keepSetup = -1;
@@ -372,6 +374,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    double _ownValue;    /* the drag's, between whole steps */
    NSPoint _ownLast;
    int _winSeen;        /* what an open window's headings were drawn by (JOY: its two MIRR) */
+   BOOL _listPress;     /* the press that opened the list is still down: let go on a line, it picks it, as a menu */
+   BOOL _rhythmDrag;    /* a drag draws offsets in the rhythm and offset track */
    int _ownScroll;      /* the own parameter a scroll turns, or -1: one gesture, ended in tick */
    BOOL _ownScrolled;
    double _ownScrollValue;
@@ -548,6 +552,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    [self add:C_OBOX id:arp + A_PLAY section:S_ARP rect:NSMakeRect(a.origin.x + 132, a.origin.y + 52, 110, 22) label:"PLAY"];
    for (int k = 0; k < 4; ++k) [self add:C_OKNOB id:arp + which[k] section:S_ARP rect:NSMakeRect(a.origin.x + 12 + 58 * k, a.origin.y + 82, 54, 104) label:dial[k]];
    for (int k = 0; k < 3; ++k) [self add:C_OSW id:arp + A_TRIG + k section:S_ARP rect:NSMakeRect(a.origin.x + 60 + 62 * k, a.origin.y + 208, 58, 22) label:trig[k]];
+   [self add:C_RHYTHM id:0 section:S_ARP rect:NSMakeRect(a.origin.x + 290, a.origin.y + 52, 16 * kStepW, kLaneH2 + 42) label:NULL];   /* the offsets' lane, the steps' cells under it, their numbers */
    /* TRANSPOSE: the pattern's, then each track's with its scale and key */
    const NSRect n = [self setupRect:W_TRN];
    for (int t = 0; t < SU_TRACKS; ++t) {
@@ -572,7 +577,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (double)base:(int)ident { double v = 0; _params->get_value(_p, (clap_id)ident, &v); return v; }
 /* A setup window, over the LFO page, its right edge by the track column. */
 - (NSRect)setupRect:(int)w {
-   static const CGFloat width[W_COUNT] = {178, 254, 484, 696, 300, 348, 254, 330};   /* the grid covers EFX too, the joystick's FILT */
+   static const CGFloat width[W_COUNT] = {178, 254, 484, 696, 300, 348, 686, 330};   /* the grid covers EFX too, the joystick's and the arpeggiator's FILT */
    return NSMakeRect(1214 - width[w], 12, width[w], 254);
 }   /* over the tabs too, and down to the panels' bottom */
 /* Whether a control is on screen: a setup window's only while it is open. */
@@ -768,7 +773,18 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       [self head:"LEGATO" at:NSMakeRect(x + 222, y + 37, 116, 12)];
       [self drawRows:w];
       break;
-   case W_ARP: drawText("TRIG", NSMakeRect(x + 12, y + 213, 44, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft); break;
+   case W_ARP: {
+      drawText("TRIG", NSMakeRect(x + 12, y + 213, 44, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+      drawText("RHYTHM AND OFFSET TRACK", NSMakeRect(x + 290, y + 36, 250, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+      [C(LINE, 1) setFill];
+      NSRectFill(NSMakeRect(x + 254, y + 36, 1, 210));
+      for (int st = -24; st <= 24; st += 12) {   /* the lane's octaves */
+         char t[8];
+         snprintf(t, sizeof t, st ? "%+d" : "0", st);
+         drawText(t, NSMakeRect(x + 258, y + 52 + kLaneH2 / 2 - kSemi * st - 6, 28, 12), 9, NSFontWeightRegular, C(MUTED, 0.8), NSTextAlignmentRight);
+      }
+      break;
+   }
    case W_TRN:
       [self head:"TRANSPOSE" at:NSMakeRect(x + 40, y + 37, 76, 12)];
       [self head:"SCALE" at:NSMakeRect(x + 124, y + 37, 60, 12)];
@@ -814,6 +830,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       case C_KIT: [self drawKit:c]; break;
       case C_ARP: [self drawArp:c]; break;
       case C_METER: [self drawMeter:c]; break;
+      case C_RHYTHM: [self drawRhythm:c]; break;
       case C_SETUP: [self drawSetupButton:c]; break;
       case C_SIZE: [self drawSize:c]; break;
       case C_CLOSE:
@@ -927,6 +944,35 @@ static BOOL ownSigned(int k) {
          const double at = peak[t][ch] > 0 ? fmin(fmax((20 * log10(peak[t][ch]) + 54) / 54, 0), 1) : 0;
          _meter[t][ch] = fmax(at, _meter[t][ch] - fall);
       }
+}
+/* The arpeggiator's rhythm and offset track: a step that plays has a bar from the lane's middle to its offset in semitones
+ * and a lit cell under it; one that rests has neither. The steps past LEN are dim: the track turns back before them. */
+- (int)rhythmStep:(NSPoint)pt in:(const Ctl *)c { const int i = (int)floor((pt.x - c->r.origin.x) / kStepW); return i < 0 ? 0 : i > 15 ? 15 : i; }
+- (void)drawRhythm:(const Ctl *)c {
+   const CGFloat x = c->r.origin.x, y = c->r.origin.y, mid = y + kLaneH2 / 2;
+   const int len = mt_ui_own(_p, SU_ARP + SU_ARP_PER * _track + A_LEN) + 1;
+   fillRound(NSMakeRect(x, y, c->r.size.width, kLaneH2), 4, C(DARK, 0.6));
+   [C(LINE, 0.7) setFill];
+   for (int st = -24; st <= 24; st += 12) NSRectFill(NSMakeRect(x, mid - kSemi * st, c->r.size.width, st ? 0.5 : 1));
+   for (int i = 0; i < 16; ++i) {
+      const int v = mt_ui_arp_step(_p, i);
+      const CGFloat cx = x + kStepW * i, a = i < len ? 1 : 0.3;
+      const NSRect cell = NSMakeRect(cx + 2, y + kLaneH2 + 6, kStepW - 4, 18);
+      char t[8] = "\u2013";
+      if (i && i % 4 == 0) { [C(LINE, 0.7) setFill]; NSRectFill(NSMakeRect(cx - 0.5, y, 1, kLaneH2)); }   /* the beats */
+      if (v >= 0) {
+         const CGFloat top = fmin(fmax(mid - kSemi * (v - 64), y + 1), y + kLaneH2 - 1);   /* past three octaves the bar stops at the lane's edge: the number says the rest */
+         fillRound(NSMakeRect(cx + 5, fmin(top, mid) - 1, kStepW - 10, fabs(top - mid) + 2), 2, C(VALUE, 0.9 * a));
+         fillRound(cell, 3, C(VALUE, a));
+         snprintf(t, sizeof t, v == 64 ? "0" : "%+d", v - 64);
+      } else strokeRound(cell, 3, 1, C(MUTED, 0.6 * a));
+      drawText(t, NSMakeRect(cx - 3, y + kLaneH2 + 28, kStepW + 6, 12), 9, NSFontWeightRegular, C(v >= 0 ? TEXT : MUTED, 0.85 * a), NSTextAlignmentCenter);
+   }
+}
+/* The offset at a point of the lane, in the step under it: drawn as the pointer goes. */
+- (void)drawOffset:(NSPoint)pt in:(const Ctl *)c {
+   const int st = (int)lround((c->r.origin.y + kLaneH2 / 2 - pt.y) / kSemi);
+   mt_ui_arp_step_set(_p, [self rhythmStep:pt in:c], 64 + (st < -64 ? -64 : st > 63 ? 63 : st));
 }
 /* A button that opens a window, lit while it is open. */
 - (void)drawWinButton:(const Ctl *)c {
@@ -1850,6 +1896,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    if (w == _setup) return;
    [self closeList];
    [self endOwn];
+   if (_rhythmDrag) { _rhythmDrag = NO; mt_ui_change_end(_p); }
    _winSeen = -1;
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
@@ -2084,6 +2131,9 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_ARP: return mix(mix(h, mt_ui_own(_p, SU_ARP + SU_ARP_PER * c->id + A_MODE)), _setup == W_ARP);
    case C_METER: return mix(mix(h, (double)lround(_meter[c->id][0] * 166)), (double)lround(_meter[c->id][1] * 166));
    case C_CLOSE: return h;
+   case C_RHYTHM:
+      for (int i = 0; i < 16; ++i) h = mix(h, mt_ui_arp_step(_p, i));
+      return mix(h, mt_ui_own(_p, SU_ARP + SU_ARP_PER * _track + A_LEN));
    case C_GRID: {
       const int next = [self patNext];
       h = mix(mix(mix(mix(mix(h, [self patNow]), next), _cursor), _gridHover), next != [self patNow] ? [self pulseLevel] : 0);
@@ -2252,6 +2302,8 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    _dragCtl = -1;
    [self endScroll];
    [self endOwn];
+   _listPress = NO;
+   if (_rhythmDrag) { _rhythmDrag = NO; mt_ui_change_end(_p); }
    mt_ui_rec(_p, NO);
    _erasing = 0;
    [self sizeSettled];
@@ -2701,6 +2753,15 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       mt_ui_show_track(_p, c->id);
       break;
    case C_WIN: [self showSetup:_setup == c->id ? -1 : c->id]; break;
+   case C_RHYTHM: {   /* a step's cell switches it, as its TRIG key on the unit (on at no offset); in the lane a press and a drag draw offsets, a double-click is none */
+      const int step = [self rhythmStep:pt in:c];
+      if (pt.y >= c->r.origin.y + kLaneH2 + 4) { if (pt.y < c->r.origin.y + kLaneH2 + 26) mt_ui_arp_step_set(_p, step, mt_ui_arp_step(_p, step) < 0 ? 64 : -1); break; }
+      if (e.clickCount == 2) { mt_ui_arp_step_set(_p, step, 64); break; }
+      _rhythmDrag = YES;
+      mt_ui_change_begin(_p);   /* one undo step, ended by mouseUp */
+      [self drawOffset:pt in:c];
+      break;
+   }
    case C_KIT: [self openKit:c]; return;   /* the editor may be gone */
    case C_OSW: mt_ui_own_set(_p, c->id, !mt_ui_own(_p, c->id)); break;
    case C_OBOX: case C_OKNOB:   /* a dial and a number start at their default by a double-click; a box of a list opens it at the release */
@@ -2712,7 +2773,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _ownLast = pt;
       break;
    case C_TRACK: if (c->id != _track) mt_ui_show_track(_p, c->id); break;   /* the host brings that track's editor in place of this one */
-   case C_MACHINE: [self openMachines:i]; break;
+   case C_MACHINE: [self openMachines:i]; _listPress = YES; break;   /* held and let go on a line, it picks it */
    case C_PATTERN: [self showSetup:_setup == 2 ? -1 : 2]; break;
    case C_CLOSE: [self showSetup:-1]; break;
    case C_PCHANGE: mt_ui_set(_p, P_PAT_NOW, c->id); break;
@@ -2813,6 +2874,16 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (void)mouseDragged:(NSEvent *)e {
    [self checkHolds];
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+   if (_listPress) {   /* the press that opened a list, dragged over it: the line under the pointer, as in a menu */
+      const int k = _list >= 0 ? [self listRowAt:pt] : -1;
+      if (_list >= 0 && k != _listRow) { _listRow = k; [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)]; }
+      return;
+   }
+   if (_rhythmDrag) {
+      for (int i = 0; i < _n; ++i) if (_c[i].kind == C_RHYTHM) [self drawOffset:pt in:&_c[i]];
+      [self tick:nil];
+      return;
+   }
    if (_pin >= 0) { [self movePin:pt]; return; }
    if (_ownDrag >= 0) {   /* an own parameter: its range, or twenty steps of it, over 200 points */
       const int k = _c[_ownDrag].id, hi = mt_ui_own_hi(_p, k);
@@ -2855,6 +2926,17 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    [self tick:nil];
 }
 - (void)mouseUp:(NSEvent *)e {
+   if (_listPress) {   /* let go on a line: it is picked; on the button that opened the list: the list stays, for a click; elsewhere: nothing */
+      const NSPoint at = [self convertPoint:e.locationInWindow fromView:nil];
+      const int k = _list >= 0 ? [self listRowAt:at] : -1;
+      _listPress = NO;
+      if (k >= 0) { [self pick:k]; return; }   /* the editor may be made anew */
+      if (_list >= 0 && !NSPointInRect(at, [self boxOf:&_c[_list]])) [self closeList];
+      else if (_list >= 0) { _listRow = _listNow; [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)]; }
+      [self tick:nil];
+      return;
+   }
+   _rhythmDrag = NO;   /* its undo step ends below */
    [self checkHolds];
    [self erase:NO by:1];
    [self rec:NO by:1];

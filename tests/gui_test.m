@@ -2311,6 +2311,31 @@ int main(int argc, char **argv) {
       callbacks = 0;
       pickLine(13);
       CHECK(listOn() < 0 && !callbacks, "the machine it has: nothing is asked");
+      {  /* 0.17.0: the list as a menu: pressed, dragged to a line and let go there, the line is picked; let go elsewhere, nothing is */
+         mouse(NSEventTypeLeftMouseDown, 130, 27, 0, 1);
+         CHECK(listOn() >= 0 && listRow() == 13, "the press opens the list: on %d, lit %d", listOn(), listRow());
+         const NSRect b = listBox();
+         mouse(NSEventTypeLeftMouseDragged, NSMidX(b), NSMinY(b) + 18 * 9 + 9, 0, 1);
+         CHECK(listRow() == 9, "the line under the pointer is lit while the button is down: %d", listRow());
+         mouse(NSEventTypeLeftMouseDragged, 600, 300, 0, 1);
+         CHECK(listRow() < 0 && listOn() >= 0, "off the list no line is lit: %d", listRow());
+         callbacks = 0;
+         mouse(NSEventTypeLeftMouseUp, 600, 300, 0, 1);
+         CHECK(listOn() < 0 && !callbacks && PA->get_value(P, OWN + 2 * 5, &v) && v == 13, "let go off the list: closed, nothing picked: %g", v);
+         mouse(NSEventTypeLeftMouseDown, 130, 27, 0, 1);
+         mouse(NSEventTypeLeftMouseDragged, NSMidX(b), NSMinY(b) + 18 * 9 + 9, 0, 1);
+         mouse(NSEventTypeLeftMouseUp, NSMidX(b), NSMinY(b) + 18 * 9 + 9, 0, 1);
+         P->on_main_thread(P);
+         V = W.contentView.subviews.firstObject;
+         CHECK(PA->get_value(P, OWN + 2 * 5, &v) && v == 9 && listOn() < 0, "let go on FX REVERB's line: machine %g", v);
+         mouse(NSEventTypeLeftMouseDown, 130, 27, 0, 1);   /* and PHASER again, the same way */
+         mouse(NSEventTypeLeftMouseDragged, NSMidX(listBox()), NSMinY(listBox()) + 18 * 13 + 9, 0, 1);
+         mouse(NSEventTypeLeftMouseUp, NSMidX(listBox()), NSMinY(listBox()) + 18 * 13 + 9, 0, 1);
+         P->on_main_thread(P);
+         V = W.contentView.subviews.firstObject;
+         CHECK(PA->get_value(P, OWN + 2 * 5, &v) && v == 13, "PHASER again: %g", v);
+         flush();
+      }
       {  /* the lanes over the pads as the track's slide and swing tracks; the pattern grid's CPY and PST take all six tracks */
          static uint8_t pat[MX_PATTERN_SIZE];
          __block int version = 0, number = 0;
@@ -2419,7 +2444,7 @@ int main(int argc, char **argv) {
          CHECK(own(SU_SWING) == 0 && listOn() < 0, "a double-click: %g", own(SU_SWING));
          /* ARP: this track's arpeggiator in a window; a dial turns on its dial alone, as a track's knob */
          const int arp = SU_ARP + SU_ARP_PER * 2;
-         const CGFloat ax = 1214 - 254, ay = 12;
+         const CGFloat ax = 1214 - 686, ay = 12;   /* 254 wide before the rhythm and offset track (0.17.0) */
          click(1224 + 22, 396);
          CHECK(setup() == 6, "ARP's window: %d", setup());
          shot(dir, "35_super_arp");
@@ -2444,6 +2469,43 @@ int main(int argc, char **argv) {
          click(ax + 60 + 62 + 29, ay + 208 + 11);
          CHECK(own(arp + A_TRIG + 1) == 0, "TRIG FILT off");
          click(ax + 60 + 62 + 29, ay + 208 + 11);
+         {  /* 0.17.0: the rhythm and offset track: a step's cell switches it; offsets are drawn in the lane, one undo step a drag */
+            static uint8_t img[MX_PATTERN_SIZE];
+            int (^step)(int) = ^int(int i) {
+               int ver = 0, num = 0;
+               NSData *d = [V valueForKey:@"patternSysex"];
+               if (!d || mx_open(d.bytes, (int)d.length, &ver, &num, img, MX_PATTERN_SIZE) != MX_PATTERN_SIZE) return -99;
+               return img[XP_ARP_STEPS + 16 * 2 + i] > 127 ? -1 : img[XP_ARP_STEPS + 16 * 2 + i];
+            };
+            const CGFloat rx = ax + 290, ry = ay + 52, mid = ry + 72, cells = ry + 144 + 15;
+            superState = true;   /* an undo step saves SUPER's state */
+            CHECK(step(0) == 64 && step(2) == 64 && step(15) == 64, "a new pattern's rhythm track: every step plays, at no offset: %d", step(2));
+            undoSteps = 0;
+            click(rx + 24 * 2 + 12, cells);
+            CHECK(step(2) == -1 && undoSteps == 1 && !strcmp(undoName, "Arp Step"), "step 3 rests: %d, %d undo steps, %s", step(2), undoSteps, undoName);
+            click(rx + 24 * 2 + 12, cells);
+            CHECK(step(2) == 64, "and plays again: %d", step(2));
+            undoSteps = 0;
+            mouse(NSEventTypeLeftMouseDown, rx + 12, mid - 24, 0, 1);
+            mouse(NSEventTypeLeftMouseDragged, rx + 36, mid - 14, 0, 1);
+            mouse(NSEventTypeLeftMouseDragged, rx + 60, mid, 0, 1);
+            mouse(NSEventTypeLeftMouseDragged, rx + 84, mid + 10, 0, 1);
+            mouse(NSEventTypeLeftMouseUp, rx + 84, mid + 10, 0, 1);
+            pump();
+            CHECK(step(0) == 64 + 12 && step(1) == 64 + 7 && step(2) == 64 && step(3) == 64 - 5 && step(4) == 64 && undoSteps == 1,
+                  "offsets drawn across four steps: %d %d %d %d, %d undo steps", step(0), step(1), step(2), step(3), undoSteps);
+            shot(dir, "35_super_arp_rhythm");
+            mouse(NSEventTypeLeftMouseDown, rx + 12, mid, 0, 1);
+            mouse(NSEventTypeLeftMouseDragged, rx + 12, mid - 300, 0, 1);
+            mouse(NSEventTypeLeftMouseUp, rx + 12, mid - 300, 0, 1);
+            CHECK(step(0) == 127, "past the lane the offset goes on to its last: %d", step(0));
+            click(rx + 24 * 3 + 12, cells);   /* a step with an offset, switched off and on: at no offset, as its TRIG key on the unit */
+            click(rx + 24 * 3 + 12, cells);
+            CHECK(step(3) == 64, "on again at no offset: %d", step(3));
+            for (int i = 0; i < 2; ++i) dbl(rx + 24 * i + 12, mid - 30);
+            CHECK(step(0) == 64 && step(1) == 64, "a double-click in the lane: no offset: %d %d", step(0), step(1));
+            superState = false;
+         }
          /* another track's cell with the window open: that track's editor, and its ARP window in it */
          callbacks = 0;
          click(sx(4) + 70, sy + 17);

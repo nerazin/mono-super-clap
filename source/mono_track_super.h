@@ -1804,6 +1804,23 @@ void mt_ui_track_toggle(const clap_plugin_t *p, int which, int step) {
    atomic_fetch_xor_explicit(which ? &u->swing[k][t] : &u->slide[k][t], 1ull << step, memory_order_relaxed);
    mt_ui_pattern_changed(p, which ? "Swing Track" : "Slide Track");
 }
+/* A step of the track's arpeggiator's rhythm and offset track, as the unit's ARPEGGIATOR window sets it with a TRIG key and
+ * the arrows. It is the pattern's whose settings the arpeggiators play: the one playing, track 1's at PATTERNS = PER TRACK
+ * (su_scene_sync). The arpeggiators read the track as it stands, at the next frame. */
+static _Atomic int8_t *su_arp_step(const Plugin *s, int i) {
+   Super *u = s->super;
+   return !u || i < 0 || i > 15 ? NULL : &u->rhythm[atomic_load_explicit(&u->track[0]->ui.cur, memory_order_relaxed)][s->base / SU_STRIDE][i];
+}
+int mt_ui_arp_step(const clap_plugin_t *p, int i) {
+   _Atomic int8_t *at = su_arp_step(p->plugin_data, i);
+   return at ? atomic_load_explicit(at, memory_order_relaxed) : 64;
+}
+void mt_ui_arp_step_set(const clap_plugin_t *p, int i, int v) {
+   _Atomic int8_t *at = su_arp_step(p->plugin_data, i);
+   if (!at || v < -1 || v > 127 || v == atomic_load_explicit(at, memory_order_relaxed)) return;
+   atomic_store_explicit(at, (int8_t)v, memory_order_relaxed);
+   mt_ui_pattern_changed(p, "Arp Step");
+}
 /* The kit memory by number, 0-127: which kit is being played; that kit loaded (false if nothing was put there; the
  * editor is made anew soon after); the kit being played saved there. */
 int mt_ui_kit(const clap_plugin_t *p) { const Plugin *s = p->plugin_data; return s->super ? ((const Super *)s->super)->kit_at : -1; }
