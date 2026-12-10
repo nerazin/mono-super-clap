@@ -1,5 +1,7 @@
 # Mono Super
 
+![Mono Super's editor: a track's pages, the trigs, and the six tracks' band](docs/screenshot.png)
+
 Six tracks of the Elektron Monomachine in one CLAP instrument for Bitwig
 (macOS, universal binary), mixed as the unit's two DSPs mix them. Each track
 is a machine with everything the unit puts after it: EQ, filter with key
@@ -138,21 +140,57 @@ here.
 - **POLY**: the track shown plays with six voices, which take the six tracks' places on the two DSPs (the first
   note the sixth). The other tracks and their sequencers stand still, and notes on their channels play nothing.
   The poly track is the one shown: showing another moves it. Turning it on or off ends every held note.
-- **AUTO TRACK CH** (OFF, 1 to 16): the unit's auto track channel. Notes on it play the track shown (the lit TRACK
-  button); a note's release goes to the track that got the note. It is 1 unless set, where the unit has 9, because
+- **AUTO TRACK CH** (OFF, 1 to 16): the unit's auto track channel. Notes on it play the track shown (the bright cell
+  of the band); a note's release goes to the track that got the note. It is 1 unless set, where the unit has 9, because
   a host sends channel 1 unless told otherwise. With it at 1, track 1 is played by channel only while it is the one
   shown; set it to 9 or OFF to play track 1 on channel 1 at all times, as on the unit. (The unit asks for a track's
   own channel first, so there the two never meet.)
-- **TRACK 1 to 6**, in the editor: the track the window shows, the lit one. It is the EDIT TRACK parameter in the
-  host.
-- **TRIGS / SLD SWG**, in the editor, left of the page's CPY: what the lanes over the pads are. At TRIGS they are the
-  AMP, FILT and LFO trigs, as in Mono Track. At SLD SWG the first is the track's **slide track** and the second its
-  **swing track**: a click on a cell puts the step in or takes it out (an undo step).
+- **TRIGS / SLIDE SWING**, in the editor, under LANES: what the lanes over the pads are. At TRIGS they are the
+  AMP, FILT and LFO trigs, as in Mono Track. At SLIDE SWING the first is the track's **slide track** and the second
+  its **swing track**: a click on a cell puts the step in or takes it out (an undo step). **SWING** beside them is
+  the pattern's swing amount.
 - **The pattern grid's CPY and PST** take the whole pattern at PATTERNS = ALL TRACKS: all six tracks' steps and
   locks, their swing and slide tracks and arpeggiators, TRANSPOSE's settings, the swing amount and the pattern's
   kit, as the unit's PATTERN COPY does. At PER TRACK they take the track shown's alone, as in Mono Track.
 
 A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`.
+
+### The editor (since 0.16.0)
+
+Everything above is on the editor; nothing is left to the host's parameter list alone. The window shows one track's
+pages, as before, and under the pads **the six tracks' band**:
+
+- **A track's cell**: its number, its machine's icon and name. A click on it brings that track's editor (the EDIT
+  TRACK parameter); the cell of the track shown has a bright frame.
+  - **MUTE**, amber while the track's sequencer is muted.
+  - **OUT AB, CD, EF**: the buses the track is on.
+  - **ARP**: bright while the track's arpeggiator is on; a click opens that track's ARP window.
+  - **IN**: an FX machine's input, a list (NEIBOR, INP A, INP B, INP A+B, BUS AB, CD, EF). A machine that makes its
+    own sound has none.
+  - **The meter**: the track's level after LEVEL, left over right, over 54 dB; amber from 6 dB under full scale,
+    red at it.
+- **The unit's own cell**, right of them: **ROUTING**, **PATTERNS** (ALL TRACKS / PER TRACK), **POLY** and **AUTO
+  CH**.
+
+Windows open over the LFO page, as VEL's and KEY's do, and close by their cross, by Esc or by a click outside:
+
+- **JOY** (under ASSIGN, beside VEL and KEY): the stick's four ways, each with two rows of PAGE, DEST and ADD, and
+  MIRR R/L and MIRR U/D in the window's bar. With MIRR on, JOY L takes JOY R's rows (JOY D takes JOY U's) and its
+  own are still. A DEST reads as the parameter it is.
+- **ARP**: the shown track's arpeggiator: MODE, PLAY, SPD, RNGE, OJMP, LEN and the three trig switches.
+- **TRANSPOSE**: each track's transpose, SCALE and KEY, and the pattern's.
+- **TRIG**: the six tracks' TRIG POS, PORTAMENTO and the three LEGATO switches (the unit's KIT > TRIG).
+- **MULTI TRIG**: MULTI ENV's ATK, DEC, SUS and REL, the split's key and track, the channel and the mode.
+
+JOY's and ARP's windows are one track's: they stay open when another track's cell is clicked, and show that
+track's. A value in a box is a list's entry (a click opens the list), one of two (a click takes the other), or a
+number (dragged up and down, or scrolled; a double-click is its default). A dial turns on its dial alone, as a
+track's knob; a double-click is its default. Each change is told to the host as a knob's, so it can be undone and
+recorded as automation. These own controls take no locks, no modulation and no typed values.
+
+**KIT**, where the track buttons were, shows the number of the kit being played; a press opens the menu of the
+unit's memory: Load Kit…, Save Kit As…, Import SysEx…, Export Kit as SysEx…, Export Pattern as SysEx… (the size
+sign's menu has them too).
 
 ### The kit memory, patterns and SysEx
 
@@ -160,7 +198,7 @@ The parameters are the kit being played, as the unit's current kit is. Beside th
 memory of 128 kits, each in the unit's own 698 bytes, so a kit dumped from a Monomachine goes in and comes out
 byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of its number.
 
-- **In the editor**, the size sign's menu (bottom left):
+- **In the editor**, KIT's menu (and the size sign's, top left):
   - **Import SysEx…** reads a `.syx` file. Every kit dump in it goes to its place in the memory, every pattern
     dump into the six tracks' pattern of its number. A file with one kit loads that kit too: it becomes the kit
     being played. With several, the kit being played is loaded again if its place was among them.
@@ -437,6 +475,14 @@ count of its lock slots (+0x556), which the unit's own lock routines count by: w
 lose locks at its next edit there. An arpeggiator's OJMP goes to 15 (it has four bits; a dump's value above 7 was cut).
 A page filled from a lower one as a pattern grows takes the track's swing and slide steps with it. The pattern dumps
 were compared with the main OS again (900 patterns, 0 differ); the page fill has no test of its own. Not opened in a host.
+
+0.16.0: the editor has everything. Under the pads, the six tracks' band: each track's machine, MUTE, outputs,
+input and level meter, a click bringing its editor, and the unit's ROUTING, PATTERNS, POLY and AUTO CH. Five new
+windows: JOY, ARP, TRANSPOSE, TRIG and MULTI TRIG. KIT with the memory's menu, the pattern's SWING beside the lanes.
+The TRIGS button no longer lies over SCALE's name (a test counts such overlaps now). The editor is 552 points tall
+at its design size (432 before): a window saved at a width keeps the width. Checked off screen by the tests, and
+the six tracks' sound against the firmware again (the meters read the mix, they change nothing); not opened in a
+host: the look in Bitwig, the meters' cost while drawing and real key presses are untried.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

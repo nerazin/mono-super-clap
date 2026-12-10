@@ -1711,19 +1711,19 @@ int main(int argc, char **argv) {
    /* a resize is saved, and the host is told once it has paused */
    const int steps0 = undoSteps;
    CHECK(!dirties, "dirty before any resize (%d)", dirties);
-   CHECK(gui->set_size(P, 1500, 425) && gui->set_size(P, 1710, 540), "set_size");
+   CHECK(gui->set_size(P, 1500, 425) && gui->set_size(P, 1710, 690), "set_size");
    pump();
    CHECK(!dirties, "dirty in the middle of a resize");
    later(0.55);
    pump(); pump();
    CHECK(dirties == 1 && width() == 1710, "dirty %d, width %d", dirties, width());
-   CHECK(gui->set_size(P, 1710, 540), "the same size again");
+   CHECK(gui->set_size(P, 1710, 690), "the same size again");
    later(0.55);
    pump();
    CHECK(dirties == 1 && undoSteps == steps0, "an unchanged size is an edit");
    /* closing does not lose a resize that has not paused yet; hosts get the size the editor can have */
    CHECK(gui->set_size(P, 1600, 454) && gui->hide(P) && dirties == 2, "hide in a resize: dirty %d", dirties);
-   CHECK(gui->show(P) && gui->set_size(P, 1710, 540) && gui->hide(P) && gui->show(P) && dirties == 3, "back");
+   CHECK(gui->show(P) && gui->set_size(P, 1710, 690) && gui->hide(P) && gui->show(P) && dirties == 3, "back");
 
    /* the size sign and its menu: "open" runs while the menu is */
    const CGFloat sizeX = 200, sizeY = 7;
@@ -1747,7 +1747,7 @@ int main(int argc, char **argv) {
    Method ms = class_getInstanceMethod(NSWindow.class, @selector(screen));
    NSScreen *(*was_ms)(id, SEL) = (void *)method_getImplementation(ms);
    method_setImplementation(ms, imp_implementationWithBlock(^NSScreen *(NSWindow *w) { return w == W ? on ? NSScreen.screens[0] : nil : was_ms(w, @selector(screen)); }));
-   [W setContentSize:NSMakeSize(1710, 540)];
+   [W setContentSize:NSMakeSize(1710, 690)];
    const NSRect parked = W.frame;
    void (^pick)(int) = ^(int k) {
       open = ^{ NSMenuItem *it = menu.itemArray[k]; CHECK(it.enabled, "%s is gray", it.title.UTF8String); [NSApp sendAction:it.action to:it.target from:it]; };
@@ -1792,18 +1792,18 @@ int main(int argc, char **argv) {
    /* a size: the host refuses, accepts and leaves it to the editor, or does it itself */
    resizeMode = 0; resizes = 0;
    pick(1);
-   CHECK(resizes == 1 && resizeW == 1026 && resizeH == 324 && width() == 1710, "refused: asked %ux%u, now %d", resizeW, resizeH, width());
+   CHECK(resizes == 1 && resizeW == 1026 && resizeH == 414 && width() == 1710, "refused: asked %ux%u, now %d", resizeW, resizeH, width());
    resizeMode = 1;
    pick(1);
-   CHECK(resizes == 2 && width() == 1026 && V.frame.size.width == 1026 && V.frame.size.height == 324, "accepted: %d, %g", width(), V.frame.size.width);
+   CHECK(resizes == 2 && width() == 1026 && V.frame.size.width == 1026 && V.frame.size.height == 414, "accepted: %d, %g", width(), V.frame.size.width);
    resizeMode = 2;
    pick(0);
-   CHECK(resizes == 3 && resizeW == 684 && resizeH == 216 && width() == 684 && V.frame.size.width == 684, "50%%: %ux%u", resizeW, resizeH);
+   CHECK(resizes == 3 && resizeW == 684 && resizeH == 276 && width() == 684 && V.frame.size.width == 684, "50%%: %ux%u", resizeW, resizeH);
    shot(dir, "17_size_half");
    pick(4);
-   CHECK(resizeW == 2052 && resizeH == 648 && width() == 2052, "150%%: %ux%u", resizeW, resizeH);
+   CHECK(resizeW == 2052 && resizeH == 828 && width() == 2052, "150%%: %ux%u", resizeW, resizeH);
    pick(2);
-   CHECK(resizeW == 1368 && resizeH == 432 && width() == 1368, "100%%: %ux%u", resizeW, resizeH);
+   CHECK(resizeW == 1368 && resizeH == 552 && width() == 1368, "100%%: %ux%u", resizeW, resizeH);
    click(sizeX, sizeY);
    CHECK(menu.itemArray[2].state && !menu.itemArray[3].state && !menu.itemArray[6].enabled && !strcmp(menu.itemArray[6].title.UTF8String, "Set 100% as Default Size"), "at the default: %s", menu.itemArray[6].title.UTF8String);
    CHECK(NSMinX(W.frame) == NSMinX(parked) && NSMaxY(W.frame) == NSMaxY(parked), "a window on no screen was moved to %s", NSStringFromRect(W.frame).UTF8String);
@@ -1821,7 +1821,7 @@ int main(int argc, char **argv) {
       static const double corner[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
       for (int c = 0; c < 4; ++c) {
          pick(1);
-         const double ox = round(NSMinX(v) + corner[c][0] * (v.size.width - 1026)), oy = round(NSMinY(v) + corner[c][1] * (v.size.height - 324 - chrome));
+         const double ox = round(NSMinX(v) + corner[c][0] * (v.size.width - 1026)), oy = round(NSMinY(v) + corner[c][1] * (v.size.height - 414 - chrome));
          [W setFrameOrigin:NSMakePoint(ox, oy)];
          const NSRect a = W.frame;
          pick(2);
@@ -1900,10 +1900,10 @@ int main(int argc, char **argv) {
       clap_ostream_t os = {&b, w};
       clap_istream_t is = {&b, r};
       CHECK(q->init(q) && sq->save(q, &os) && !b.d[WIDTH] && !b.d[WIDTH + 1], "a never opened instance has a size");
-      CHECK(gui->create(q, CLAP_WINDOW_API_COCOA, false) && gui->get_size(q, &qw, &qh) && qw == 1710 && qh == 540, "a new instance opens at %u x %u", qw, qh);
+      CHECK(gui->create(q, CLAP_WINDOW_API_COCOA, false) && gui->get_size(q, &qw, &qh) && qw == 1710 && qh == 690, "a new instance opens at %u x %u", qw, qh);
       gui->destroy(q);
       /* once opened, no load moves it */
-      CHECK(gui->set_size(P, 1368, 432), "100%%");
+      CHECK(gui->set_size(P, 1368, 552), "100%%");
       b = save(); b.pos = 0;
       CHECK(sq->load(q, &is) && gui->create(q, CLAP_WINDOW_API_COCOA, false) && gui->get_size(q, &qw, &qh) && qw == 1710, "a load moved an opened editor: %u", qw);
       gui->destroy(q);
@@ -2254,7 +2254,8 @@ int main(int argc, char **argv) {
     * of machines; EDIT TRACK and MACHINE from the host do the same. */
    {
       enum { OWN = 6 * 256, EDIT = OWN + 31 };
-      const CGFloat tx = 1224, ty = 277;   /* the TRACK row, where a single track has POLY */
+      CGFloat (^sx)(int) = ^CGFloat(int t) { return 16 + 188 * t; };   /* the six tracks' band under the pads (0.16.0): a track's cell */
+      const CGFloat sy = 440;
       P = f->create_plugin(f, &host, "works.reconstruction.monosuper");
       CHECK(P && P->init(P), "create SUPER");
       PA = P->get_extension(P, CLAP_EXT_PARAMS);
@@ -2269,12 +2270,14 @@ int main(int argc, char **argv) {
       NSView *first = V = W.contentView.subviews.firstObject;
       CHECK(first && W.contentView.subviews.count == 1 && [[V valueForKey:@"_track"] intValue] == 0, "track 1's editor");
       shot(dir, "30_super_track1");
-      /* TRACK's name presses nothing, nor does the lit button */
+      CHECK([[V valueForKey:@"overlaps"] intValue] == 0, "%d things lie over one another in the editor or in a window of it", [[V valueForKey:@"overlaps"] intValue]);
+      /* a cell's names press nothing, nor does the cell of the track shown */
       callbacks = 0;
-      click(tx + 20, ty + 7);
-      click(tx + 10, ty + 29);
-      CHECK(!callbacks, "a click on TRACK's name or on the track shown asked for something");
-      click(tx + 21.6 * 2 + 10, ty + 29);   /* 3 */
+      click(sx(0) + 20, sy + 47);    /* OUT */
+      click(sx(2) + 20, sy + 69);    /* IN */
+      click(sx(0) + 70, sy + 17);
+      CHECK(!callbacks, "a click on a cell's names or on the track shown asked for something");
+      click(sx(2) + 70, sy + 17);    /* 3 */
       CHECK(callbacks && W.contentView.subviews.firstObject == first, "the button asks; the editor is not replaced under the click");
       P->on_main_thread(P);
       V = W.contentView.subviews.firstObject;
@@ -2316,7 +2319,7 @@ int main(int argc, char **argv) {
          const MtUi *ui = ui_of();
          const uint64_t amp = atomic_load(&ui->pat[0].mask[UI_AMP]), lanes = rectHash(NSMakeRect(19, 281, 888, 42));
          superState = true;
-         click(936 + 27, 325 + 9);       /* TRIGS: now SLD SWG */
+         click(994 + 48, 408);           /* SLIDE SWING beside TRIGS, under LANES */
          pump();
          CHECK(rectHash(NSMakeRect(19, 281, 888, 42)) != lanes, "the lanes are not drawn as the slide and swing tracks");
          CHECK(rectHash(NSMakeRect(19, 281 + 28, 420, 13)) == rectHash(NSMakeRect(19, 267, 420, 13)), "a third lane is drawn where there are two tracks");
@@ -2331,7 +2334,7 @@ int main(int argc, char **argv) {
          CHECK(undoSteps == 2 && !strcmp(undoName, "Swing Track") && atomic_load(&ui->pat[0].mask[UI_AMP]) == amp, "two undo steps, no trig moved: %d, %s", undoSteps, undoName);
          CHECK(image() && pat[XP_SLIDE + 8 * 2 + 7] == 0x04 && pat[XP_SWING + 8 * 2 + 7] == (0xaa & ~0x20) && pat[XP_SWING + 8 * 3 + 7] == 0xaa && !pat[XP_SLIDE + 8 * 3 + 7],
                "track 3's slide and swing tracks in the pattern: %02x %02x", pat[XP_SLIDE + 8 * 2 + 7], pat[XP_SWING + 8 * 2 + 7]);
-         click(936 + 27, 325 + 9);       /* the trigs again */
+         click(936 + 27, 408);           /* the trigs again */
          click(padx(2), 281 + 6);
          CHECK(atomic_load(&ui->pat[0].mask[UI_AMP]) == (amp ^ 4) && !strcmp(undoName, "AMP Trig"), "AMP's lane again: %s", undoName);
          /* the grid: A01 copied, pasted into C05: every track's steps and the pattern's own, not the shown track's alone */
@@ -2365,6 +2368,165 @@ int main(int argc, char **argv) {
          click(padx(2), 281 + 6);        /* and the AMP trig off again */
          superState = false;
          V = W.contentView.subviews.firstObject;
+      }
+      {  /* 0.16.0: SUPER's own parameters on the editor. V is track 3's, an FX PHASER. */
+         double (^own)(int) = ^double(int k) { double x = -1; PA->get_value(P, (clap_id)(OWN + k), &x); return x; };
+         int (^setup)(void) = ^int { return [[V valueForKey:@"_setup"] intValue]; };
+         V = W.contentView.subviews.firstObject;
+         CHECK([[V valueForKey:@"_track"] intValue] == 2 && own(SU_PER * 2 + SU_MACHINE) == 13, "track 3 with PHASER");
+         /* a track's cell: MUTE, the three outputs, the input of an FX machine; the host is told of each as of a knob */
+         flush();
+         begins = values = ends = 0;
+         click(sx(1) + 158, sy + 17);
+         flush();
+         CHECK(own(SU_MUTE + 1) == 1 && begins == 1 && values == 1 && ends == 1, "MUTE of track 2: %g, %d begins, %d values, %d ends", own(SU_MUTE + 1), begins, values, ends);
+         click(sx(1) + 158, sy + 17);
+         CHECK(own(SU_MUTE + 1) == 0, "and off again");
+         click(sx(2) + 40 + 33 + 15, sy + 47);
+         CHECK(own(SU_PER * 2 + SU_OUT_CD) == 1 && own(SU_PER * 2 + SU_OUT_AB) == 1, "track 3 on CD too");
+         click(sx(2) + 40 + 33 + 15, sy + 47);
+         click(sx(0) + 88, sy + 69);   /* a synth machine hears nothing: its IN is no button */
+         CHECK(listOn() < 0, "the input of a track that has none opened a list");
+         click(sx(2) + 88, sy + 69);
+         CHECK(listOn() >= 0 && listBox().size.height == 7 * 18 && listNow() == 3 && NSMaxY(listBox()) < sy + 60, "IN's list, over its box: %g high, ticked %d", listBox().size.height, listNow());
+         shot(dir, "34_super_input_list");
+         flush();
+         begins = values = ends = 0;
+         pickLine(4);
+         flush();
+         CHECK(listOn() < 0 && own(SU_PER * 2 + SU_INPUT) == 4 && begins == 1 && values == 1 && ends == 1, "BUS AB picked: %g, %d %d %d", own(SU_PER * 2 + SU_INPUT), begins, values, ends);
+         /* the unit's own cell: ROUTING's list, POLY and PATTERNS one of two */
+         click(1228 + 58, sy + 16);
+         CHECK(listOn() >= 0 && listBox().size.height == 3 * 18, "ROUTING's list");
+         pickLine(2);
+         CHECK(own(SU_ROUTING) == 2, "6xMONO: %g", own(SU_ROUTING));
+         click(1228 + 58, sy + 16);
+         pickLine(0);
+         click(1228 + 58, sy + 16 + 24);
+         CHECK(listOn() < 0 && own(SU_PAT_LINK) == 0, "PATTERNS is the other of its two at a click: %g", own(SU_PAT_LINK));
+         click(1228 + 58, sy + 16 + 24);
+         click(1228 + 58, sy + 16 + 48);
+         CHECK(own(SU_POLY) == 1, "POLY on");
+         click(1228 + 58, sy + 16 + 48);
+         CHECK(own(SU_POLY) == 0 && own(SU_PAT_LINK) == 1, "and off");
+         /* SWING beside the lanes: a number, dragged; a double-click is none again */
+         flush();
+         begins = values = ends = 0;
+         drag(1136 + 38, 408, -100);
+         flush();
+         CHECK(own(SU_SWING) == 15 && begins == 1 && ends == 1 && values >= 1, "SWING dragged: %g, %d begins, %d ends", own(SU_SWING), begins, ends);
+         dbl(1136 + 38, 408);
+         CHECK(own(SU_SWING) == 0 && listOn() < 0, "a double-click: %g", own(SU_SWING));
+         /* ARP: this track's arpeggiator in a window; a dial turns on its dial alone, as a track's knob */
+         const int arp = SU_ARP + SU_ARP_PER * 2;
+         const CGFloat ax = 1214 - 254, ay = 12;
+         click(1224 + 22, 396);
+         CHECK(setup() == 6, "ARP's window: %d", setup());
+         shot(dir, "35_super_arp");
+         drag(ax + 12 + 27, ay + 82 + 10, -60);   /* SPD's name */
+         drag(ax + 12 + 27, ay + 82 + 86, -60);   /* and its value */
+         CHECK(own(arp + A_SPD) == 5, "SPD turned by its name or its value: %g", own(arp + A_SPD));
+         flush();
+         begins = values = ends = 0;
+         drag(ax + 12 + 27, ay + 82 + 50, -40);
+         flush();
+         CHECK(own(arp + A_SPD) == 5 + 19 && begins == 1 && ends == 1, "SPD by its dial, one gesture: %g, %d begins, %d ends", own(arp + A_SPD), begins, ends);
+         dbl(ax + 12 + 27, ay + 82 + 50);
+         CHECK(own(arp + A_SPD) == 5, "a double-click on the dial: its default, %g", own(arp + A_SPD));
+         click(ax + 12 + 54, ay + 52 + 11);
+         CHECK(listOn() >= 0 && listBox().size.height == 4 * 18 && NSMinY(listBox()) > ay + 52, "MODE's list, drawn over the window");
+         {  /* the list is on top: its place is not the window's ground */
+            const NSRect b = listBox();
+            CHECK(brightIn(NSInsetRect(b, 4, 4)) > 40, "the list is hidden under the window");
+         }
+         pickLine(1);
+         CHECK(own(arp + A_MODE) == 1, "KEY: %g", own(arp + A_MODE));
+         click(ax + 60 + 62 + 29, ay + 208 + 11);
+         CHECK(own(arp + A_TRIG + 1) == 0, "TRIG FILT off");
+         click(ax + 60 + 62 + 29, ay + 208 + 11);
+         /* another track's cell with the window open: that track's editor, and its ARP window in it */
+         callbacks = 0;
+         click(sx(4) + 70, sy + 17);
+         CHECK(callbacks, "the cell asks with a window open");
+         P->on_main_thread(P);
+         V = W.contentView.subviews.firstObject;
+         CHECK([[V valueForKey:@"_track"] intValue] == 4 && setup() == 6, "track 5's editor with its ARP window: track %d, window %d", [[V valueForKey:@"_track"] intValue], setup());
+         click(sx(2) + 142 + 16, sy + 47);   /* ARP in track 3's cell, lit since its MODE is KEY: its editor and its window */
+         P->on_main_thread(P);
+         V = W.contentView.subviews.firstObject;
+         CHECK([[V valueForKey:@"_track"] intValue] == 2 && setup() == 6, "track 3's again by its ARP: track %d, window %d", [[V valueForKey:@"_track"] intValue], setup());
+         click(sx(2) + 142 + 16, sy + 47);
+         CHECK(setup() < 0, "and closed by it");
+         click(ax + 12 + 54, ay + 52 + 11);
+         CHECK(listOn() < 0 && own(arp + A_MODE) == 1, "a closed window's box took a click");
+         setp(OWN + arp + A_MODE, 0);
+         /* TRIG: the six tracks down */
+         const CGFloat gx = 1214 - 348;
+         click(1224 + 22, 420);
+         CHECK(setup() == 5, "TRIG's window");
+         shot(dir, "36_super_trig");
+         click(gx + 112 + 50, 12 + 54 + 32 + 11);
+         click(gx + 222 + 40 + 18, 12 + 54 + 11);
+         click(gx + 40 + 32, 12 + 54 + 32 * 5 + 11);
+         CHECK(own(SU_PORTA + 1) == 0 && own(SU_LEGATO + SU_TRACKS + 0) == 0 && listOn() >= 0 && listBox().size.height == 7 * 18, "track 2's PORTAMENTO, track 1's LEGATO FILT, track 6's TRIG POS list: %g %g", own(SU_PORTA + 1), own(SU_LEGATO + SU_TRACKS));
+         pickLine(3);
+         CHECK(own(SU_TRIG_POS + 5) == 3, "TRIG POS 3: %g", own(SU_TRIG_POS + 5));
+         /* TRANSPOSE: a track's is a number; the pattern's a dial */
+         const CGFloat nx = 1214 - 330;
+         click(1272 + 40, 396);
+         CHECK(setup() == 7, "TRANSPOSE's window");
+         shot(dir, "37_super_transpose");
+         drag(nx + 40 + 38, 12 + 54 + 32 + 11, -20);
+         CHECK(own(SU_TR_TRACK + 1) == 64 + 13, "track 2 up 13: %g", own(SU_TR_TRACK + 1));
+         dbl(nx + 40 + 38, 12 + 54 + 32 + 11);
+         drag(nx + 262 + 27, 12 + 86 + 50, 20);
+         CHECK(own(SU_TR_TRACK + 1) == 64 && own(SU_TR) == 64 - 13, "the pattern down 13: %g", own(SU_TR));
+         dbl(nx + 262 + 27, 12 + 86 + 50);
+         click(nx + 124 + 30, 12 + 54 + 11);
+         pickLine(2);
+         CHECK(own(SU_TR_SCALE) == 2 && own(SU_TR) == 64, "track 1's SCALE MAJ: %g", own(SU_TR_SCALE));
+         /* MULTI TRIG: a scroll on a dial is one gesture, ended a moment after it rests */
+         const CGFloat mx = 1214 - 300;
+         click(1272 + 40, 420);
+         CHECK(setup() == 4, "MULTI TRIG's window");
+         shot(dir, "38_super_multi");
+         flush();
+         begins = values = ends = 0;
+         for (int k = 0; k < 10; ++k) scroll(mx + 12 + 27, 12 + 50 + 50, 20, k ? 2 : 1, 0, YES);
+         flush();
+         CHECK(own(SU_MENV) == 25 && begins == 1 && !ends, "MULTI ENV's ATK scrolled: %g, %d begins, %d ends", own(SU_MENV), begins, ends);
+         later(0.5);
+         pump();
+         flush();
+         CHECK(ends == 1, "the scroll's gesture ended once it rested: %d", ends);
+         setp(OWN + SU_MENV, 0);
+         /* JOY: the stick's four ways; with MIRR, JOY L is JOY R's and its dials are still */
+         const CGFloat jx = 1214 - 696;
+         const int joy = SU_JOY + SU_JOY_PER * 2;
+         click(1224 + 20, SETUP_Y);
+         CHECK(setup() == 3, "JOY's window");
+         shot(dir, "39_super_joy");
+         drag(jx + 12 + 170 + 27, 12 + 50 + 50, -40);
+         CHECK(own(joy + SU_JOY_MIRR) == 1 && own(joy + 6) == 0, "JOY L's PAGE turned with MIRR on: %g", own(joy + 6));
+         const uint64_t mirrored = rectHash(NSMakeRect(jx + 12 + 170, 12 + 32, 162, 16));
+         click(jx + 250 + 40, 12 + 15);
+         CHECK(own(joy + SU_JOY_MIRR) == 0 && rectHash(NSMakeRect(jx + 12 + 170, 12 + 32, 162, 16)) != mirrored, "MIRR R/L off, and the heading says so");
+         drag(jx + 12 + 170 + 27, 12 + 50 + 50, -40);
+         CHECK(own(joy + 6) == 4, "JOY L's own PAGE now: %g", own(joy + 6));
+         dbl(jx + 12 + 170 + 27, 12 + 50 + 50);
+         click(jx + 250 + 40, 12 + 15);
+         drag(jx + 12 + 54 + 27, 12 + 50 + 50, -40);   /* JOY R's first DEST: the bend's range, which BEND shows too */
+         flush();
+         CHECK(own(joy + 1) == 5 && val(2 * 256 + P_BEND) == 5, "JOY R's DEST and the track's BEND are one: %g %g", own(joy + 1), val(2 * 256 + P_BEND));
+         dbl(jx + 12 + 54 + 27, 12 + 50 + 50);
+         /* VEL beside it still opens, and a click outside closes */
+         click(1224 + 44 + 20, SETUP_Y);
+         CHECK(setup() == 0, "VEL's window: %d", setup());
+         click(1224 + 88 + 20, SETUP_Y);
+         CHECK(setup() == 1, "KEY's");
+         click(300, 300);
+         CHECK(setup() < 0, "closed by a click outside");
+         CHECK([[V valueForKey:@"overlaps"] intValue] == 0, "overlaps: %d", [[V valueForKey:@"overlaps"] intValue]);
       }
       /* from the host: EDIT TRACK and MACHINE, at the size the window has */
       CHECK(g->set_size(P, w0 / 2, h0 / 2), "half the size");
@@ -2964,13 +3126,13 @@ int main(int argc, char **argv) {
          pump();
       }
       /* the default size keeps it, and the other lines */
-      CHECK(g->set_size(P, 1710, 540), "125%%");
+      CHECK(g->set_size(P, 1710, 690), "125%%");
       resizeMode = 1;
       click(200, 7);
       CHECK(!strncmp(menu.itemArray[6].title.UTF8String, "Set 125%", 8), "%s", menu.itemArray[6].title.UTF8String);
       [NSApp sendAction:menu.itemArray[6].action to:menu.itemArray[6].target from:menu.itemArray[6]];
       CHECK(!strcmp(read(), "editor_width 1710\nhide_precisely 7\nno\xe9l and the rest\nhide_precise 1\n"), "the file after a size: %s", file);
-      CHECK(g->set_size(P, 1368, 432), "100%%");
+      CHECK(g->set_size(P, 1368, 552), "100%%");
       wait();
       /* back */
       textRescans = 0;

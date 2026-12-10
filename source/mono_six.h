@@ -35,6 +35,7 @@ typedef struct {
    int32_t y62[32];               /* Y:$62.., the kernel's scratch the last delay pass left: the next track's AMP reads it */
    int32_t yad[3];                /* Y:$ad..$af, which only RINGMOD and FLANGER write: a stereo track's AMP reads them */
    int32_t env, stage;            /* MULTI ENV: its level Y:$4ff and stage X:$500 */
+   int32_t peak[MK_TRACKS][2];    /* each track's largest output sample of the last block, for its meter: read only */
 } MonoKernel;
 
 static void mk_reset(MonoKernel *k, int rings, MonoTrack *const track[MK_TRACKS]) {
@@ -85,6 +86,11 @@ static void mk_block(MonoKernel *k, const int32_t w[MK_TRACKS][MT_WORDS], const 
       t->fade = k->env;
       t->neighbour = n ? k->track[n - 1]->pitch : 0;   /* X:(r6-1): the track before wrote its pitch there in this block */
       mt_block(t, w[n], out);
+      for (int ch = 0; ch < 2; ++ch) {
+         int32_t pk = 0;
+         for (int i = 0; i < MT_FRAMES; ++i) { const int32_t a = out[ch][i] < 0 ? -out[ch][i] : out[ch][i]; if (a > pk) pk = a; }
+         k->peak[n][ch] = pk;
+      }
       memcpy(k->y62, t->delay.y62, sizeof k->y62);
       if (t->none) {}   /* no machine yet: nothing writes them */
       else if (t->machine == MT_RINGMOD) memcpy(k->yad, t->ringmod.yad, sizeof k->yad);

@@ -75,6 +75,21 @@ typedef struct {
    int8_t pin_lock[UI_STEPS][2];
 } MtUi;
 
+/* Mono Super's own parameters, by their number k (the host's id is 6 x 256 + k): what is not one track's. */
+enum { SU_TRACKS = 6 };
+enum { SU_MACHINE, SU_OUT_AB, SU_OUT_CD, SU_OUT_EF, SU_INPUT, SU_PER,   /* a track's */
+       SU_ROUTING = SU_TRACKS * SU_PER, SU_EDIT, SU_AUTO,
+       SU_MULTI_CH, SU_MULTI_MODE, SU_SPLIT_KEY, SU_SPLIT_TRACK, SU_MENV, SU_POLY = SU_MENV + 4, SU_TRIG_POS,
+       SU_PORTA = SU_TRIG_POS + SU_TRACKS, SU_LEGATO = SU_PORTA + SU_TRACKS,   /* KIT > TRIG: PORTAMENTO, then LEGATO AMP, FILT, LFO, six of each */
+       SU_MUTE = SU_LEGATO + 3 * SU_TRACKS,
+       SU_PAT_BANK = SU_MUTE + SU_TRACKS, SU_PAT_NUMBER, SU_PAT_NOW, SU_PAT_LINK,
+       SU_TR, SU_TR_TRACK = SU_TR + 1, SU_TR_SCALE = SU_TR_TRACK + SU_TRACKS, SU_TR_KEY = SU_TR_SCALE + SU_TRACKS,   /* TRANSPOSE: the pattern's, then six of each */
+       SU_JOY = SU_TR_KEY + SU_TRACKS,   /* KIT ASSIGN's joystick, 26 a track: JOY R, L, U, D x two rows x PAGE, DEST, ADD, then MIRR R/L and U/D */
+       SU_JOY_PER = 26, SU_JOY_MIRR = 24, SU_SWING = SU_JOY + SU_JOY_PER * SU_TRACKS,
+       SU_ARP,   /* the arpeggiators, nine a track: MODE, SPD, PLAY, OJMP, RNGE, LEN, TRIG AMP, TRIG FILT, TRIG LFO */
+       SU_ARP_PER = 9, SU_PARAMS = SU_ARP + SU_ARP_PER * SU_TRACKS };
+enum { A_MODE, A_SPD, A_PLAY, A_OJMP, A_RNGE, A_LEN, A_TRIG };
+
 /* Implemented by the plug-in, called on the main thread. */
 void mt_ui_begin(const clap_plugin_t *p, int id);
 void mt_ui_set(const clap_plugin_t *p, int id, double value);   /* outside begin/end it is one whole gesture */
@@ -124,10 +139,19 @@ int mt_ui_kit(const clap_plugin_t *p);                 /* the number of the kit 
 bool mt_ui_kit_load(const clap_plugin_t *p, int n);    /* kit n of the memory is played; false if nothing was put there. The editor is made anew soon after */
 bool mt_ui_kit_save(const clap_plugin_t *p, int n);    /* the kit being played is saved as kit n */
 int mt_ui_sysex_pattern(const clap_plugin_t *p, uint8_t *out);   /* the pattern playing as its dump (MT_UI_SYSEX bytes at most); 0 for a plug-in of one track */
+/* Mono Super's own parameter k (SU_..), from any track's editor; for a plug-in of one track there is none (hi 0). */
+int mt_ui_own_hi(const clap_plugin_t *p, int k);       /* its largest value; they all start at 0 and go by whole steps */
+int mt_ui_own_def(const clap_plugin_t *p, int k);
+int mt_ui_own(const clap_plugin_t *p, int k);
+void mt_ui_own_begin(const clap_plugin_t *p, int k);   /* as mt_ui_begin, mt_ui_set and mt_ui_end: the host is told, as of a knob */
+void mt_ui_own_set(const clap_plugin_t *p, int k, int v);
+void mt_ui_own_end(const clap_plugin_t *p, int k);
+void mt_ui_own_text(const clap_plugin_t *p, int k, int v, char *out, uint32_t cap);   /* a joystick row's DEST by its parameter's name */
+void mt_ui_meter(const clap_plugin_t *p, float peak[SU_TRACKS][2]);   /* each track's largest output sample since the last call, 1 full scale */
 int mt_ui_sysex_kit(const clap_plugin_t *p, uint8_t *out);   /* the kit being played, saved in the memory, as its dump (MT_UI_SYSEX bytes at most); 0 for a plug-in of one track */
 
 /* The editor (mono_track_gui.m). */
-enum { MT_GUI_W = 1368, MT_GUI_H = 432 };   /* 388 before 0.23.0, when the trig lanes came above the pads */
+enum { MT_GUI_W = 1368, MT_GUI_H = 552 };   /* 388 before 0.23.0, when the trig lanes came above the pads; 432 before Mono Super 0.16.0, when the six tracks came under them */
 void mt_gui_read_settings(void);
 uint32_t mt_gui_default_width(void);   /* what the user set for new instances, or MT_GUI_W; reads the settings file */
 void *mt_gui_create(const clap_plugin_t *p, MtUi *ui);

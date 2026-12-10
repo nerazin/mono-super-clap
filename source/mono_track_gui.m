@@ -35,14 +35,24 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_15_1
+#define MTEditorView MonoSuperEditorView_0_16_0
 
-enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES, C_MAX = 160 };
+enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
+       C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
+       C_MAX = 420 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
-enum { S_VEL = 5, S_KEY = 6, S_PAT = 7 };
+enum { S_VEL = 5, S_KEY = 6, S_PAT = 7, S_JOY, S_MULTI, S_TRIG, S_ARP, S_TRN };
+/* The windows by number, _setup: a control's section less S_VEL. The last five are Mono Super's: KIT ASSIGN's joystick, MULTI
+ * TRIG, KIT > TRIG, a track's arpeggiator and the pattern's TRANSPOSE. */
+enum { W_VEL, W_KEY, W_PAT, W_JOY, W_MULTI, W_TRIG, W_ARP, W_TRN, W_COUNT };
+static const CGFloat kBandY = 440, kBandH = 104, kStrip = 188;   /* the six tracks' band under the pads: a cell a track, 182 wide, then the unit's own */
+/* The window to open in the editor made next: a track's own (JOY, ARP) stays open from track to track. */
+static int keepSetup = -1;
+static NSTimeInterval keepAt;
 static const CGFloat kCellW = 28, kCellH = 22;   /* the grid's cells */
 static const CGFloat kPadY = 324, kLaneY = 281, kLaneH = 14;   /* the pads, and the AMP, FILT and LFO lanes over them */
 static const CGFloat kDial = 22;   /* a knob's dial, up and down from its centre: the ring of 17, a lock's ring 4 out, 2 wide */
+static const struct { const char *text; CGFloat x, y; } kNames[5] = {{"MIDI TRIGS", 936, 278}, {"LOCKS", 1136, 278}, {"SCALE", 936, 330}, {"LANES", 936, 382}, {"SWING", 1136, 382}};
 static void patternName(int k, char t[4]) { snprintf(t, 4, "%c%02d", 'A' + k / 16, k % 16 + 1); }
 typedef struct { int kind, id, section; NSRect r; const char *label; } Ctl;
 
@@ -357,6 +367,17 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSPoint _pinAt;
    id _refresh, _escape;
    int _track;          /* SUPER: the track this editor is of, else -1 */
+   int _ownDrag;        /* the control of SUPER's own parameter being dragged, or -1 */
+   BOOL _ownMoved;      /* it moved: its gesture is open */
+   double _ownValue;    /* the drag's, between whole steps */
+   NSPoint _ownLast;
+   int _winSeen;        /* what an open window's headings were drawn by (JOY: its two MIRR) */
+   int _ownScroll;      /* the own parameter a scroll turns, or -1: one gesture, ended in tick */
+   BOOL _ownScrolled;
+   double _ownScrollValue;
+   NSTimeInterval _ownScrollUntil;
+   double _meter[SU_TRACKS][2];   /* each track's meter, 0 to 1 over 54 dB, falling 24 dB a second */
+   NSTimeInterval _meterAt;
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -373,8 +394,10 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _ui = ui;
    _params = plugin->get_extension(plugin, CLAP_EXT_PARAMS);
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
-   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _list = _gridHover = -1;
+   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _list = _gridHover = _ownDrag = _ownScroll = -1;
    _track = mt_ui_track(plugin);
+   if (_track >= 0 && keepSetup >= 0 && CACurrentMediaTime() - keepAt < 2) _setup = keepSetup;
+   keepSetup = -1;
    _keys = !mt_ui_keys_off(plugin);   /* on, unless DEFAULT kept it off in this instance */
    _keySeen = atomic_load_explicit(&ui->keys_count, memory_order_acquire);
    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
@@ -398,14 +421,20 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    CGFloat ry = 12;
    const CGFloat rowH = 53;
    [self add:C_SLIDER id:P_LEVEL section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"TRK LV"]; ry += rowH;
-   [self add:C_SETUP id:0 section:0 rect:NSMakeRect(rx, ry, 62, 44) label:"VEL"];   /* the first is titled ASSIGN for both */
-   [self add:C_SETUP id:1 section:0 rect:NSMakeRect(rx + 66, ry, 62, 44) label:"KEY"]; ry += rowH;
+   if (_track < 0) {
+      [self add:C_SETUP id:W_VEL section:0 rect:NSMakeRect(rx, ry, 62, 44) label:"VEL"];   /* the first is titled ASSIGN for all */
+      [self add:C_SETUP id:W_KEY section:0 rect:NSMakeRect(rx + 66, ry, 62, 44) label:"KEY"];
+   } else {   /* SUPER has the joystick's rows too, as the unit's ASSIGN window has its six sources */
+      [self add:C_SETUP id:W_JOY section:0 rect:NSMakeRect(rx, ry, 40, 44) label:"JOY"];
+      [self add:C_SETUP id:W_VEL section:0 rect:NSMakeRect(rx + 44, ry, 40, 44) label:"VEL"];
+      [self add:C_SETUP id:W_KEY section:0 rect:NSMakeRect(rx + 88, ry, 40, 44) label:"KEY"];
+   }
+   ry += rowH;
    [self add:C_PATTERN id:0 section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"PATTERN"]; ry += rowH;
    [self add:C_SLIDER id:P_BEND section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"BEND"]; ry += rowH;
    [self add:C_SLIDER id:P_MTUNE section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"MAST TUN"]; ry += rowH;
-   static const char *const tracks[6] = {"1", "2", "3", "4", "5", "6"};
    if (_track < 0) [self add:C_SWITCH id:P_POLY section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"POLY"];
-   else for (int k = 0; k < 6; ++k) [self add:C_TRACK id:k section:0 rect:NSMakeRect(rx + 21.6 * k, ry, 20, 44) label:tracks[k]];   /* SUPER has no POLY: its six tracks, titled TRACK */
+   else [self add:C_KIT id:0 section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"KIT"];   /* SUPER: POLY and the six tracks are in the band below; here the kit and its memory */
    ry += rowH;
    [self add:C_KEEP id:0 section:0 rect:NSMakeRect(rx + rw - 52, ry + 17, 52, 24) label:"DEFAULT"];   /* first: a click there is its own */
    [self add:C_KEYS id:0 section:0 rect:NSMakeRect(rx, ry, rw, 44) label:"KEYBOARD CAPTURE"];
@@ -418,7 +447,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    }
    static const char *const lanes[3] = {"AMP", "FILT", "LFO"};   /* each a row of 16 cells, one over each pad */
    for (int k = 0; k < 3; ++k) [self add:C_LANE id:k section:0 rect:NSMakeRect(19, kLaneY + kLaneH * k, 888, kLaneH - 1) label:lanes[k]];
-   if (_track >= 0) [self add:C_LANES id:0 section:0 rect:NSMakeRect(936, 325, 54, 18) label:NULL];   /* SUPER: the lanes as the trigs, or as the slide and swing tracks */
+   if (_track >= 0) {   /* SUPER: the lanes as the trigs, or as the slide and swing tracks, and the pattern's swing */
+      [self add:C_LANES id:0 section:0 rect:NSMakeRect(936, 398, 54, 20) label:"TRIGS"];
+      [self add:C_LANES id:1 section:0 rect:NSMakeRect(994, 398, 96, 20) label:"SLIDE SWING"];
+      [self add:C_OBOX id:SU_SWING section:0 rect:NSMakeRect(1136, 398, 76, 20) label:NULL];
+   }
    [self add:C_SWITCH id:P_TRIG_SYN section:1 rect:NSMakeRect(936, 294, 60, 26) label:"AMP"];   /* SYN before 0.23.0: the machine with the AMP envelope, the unit's AMP trig */
    [self add:C_SWITCH id:P_TRIG_FILT section:1 rect:NSMakeRect(1000, 294, 60, 26) label:"FILT"];
    [self add:C_SWITCH id:P_TRIG_LFO section:1 rect:NSMakeRect(1064, 294, 60, 26) label:"LFO"];
@@ -453,7 +486,77 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    const NSRect key = [self setupRect:1];
    [self add:C_SWITCH id:P_HPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 70, 64, 44) label:"HPF"];
    [self add:C_SWITCH id:P_LPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 174, 64, 44) label:"LPF"];
+   if (_track >= 0) [self addUnit];
    return self;
+}
+/* Mono Super's own: the six tracks' band, the unit's settings beside it, and the windows of what is not one knob. */
+- (void)addUnit {
+   static const char *const bus[3] = {"AB", "CD", "EF"}, *const three[3] = {"PAGE", "DEST", "ADD"}, *const trig[3] = {"AMP", "FILT", "LFO"};
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      const CGFloat x = 16 + kStrip * t, y = kBandY;
+      [self add:C_STRIP id:t section:0 rect:NSMakeRect(x + 2, y + 2, 136, 30) label:NULL];
+      [self add:C_OSW id:SU_MUTE + t section:0 rect:NSMakeRect(x + 142, y + 8, 32, 18) label:"MUTE"];
+      for (int b = 0; b < 3; ++b) [self add:C_OSW id:SU_PER * t + SU_OUT_AB + b section:0 rect:NSMakeRect(x + 40 + 33 * b, y + 38, 30, 18) label:bus[b]];
+      [self add:C_ARP id:t section:0 rect:NSMakeRect(x + 142, y + 38, 32, 18) label:"ARP"];
+      [self add:C_OBOX id:SU_PER * t + SU_INPUT section:0 rect:NSMakeRect(x + 40, y + 60, 96, 18) label:NULL];
+      [self add:C_METER id:t section:0 rect:NSMakeRect(x + 8, y + 86, 166, 10) label:NULL];
+   }
+   const CGFloat gx = 16 + kStrip * SU_TRACKS, gy = kBandY;   /* the unit's own cell: 208 wide */
+   static const int unit[4] = {SU_ROUTING, SU_PAT_LINK, SU_POLY, SU_AUTO};
+   for (int k = 0; k < 4; ++k) [self add:C_OBOX id:unit[k] section:0 rect:NSMakeRect(gx + 84, gy + 6 + 24 * k, 116, 20) label:NULL];
+   /* the windows of the track's and the pattern's functions, and of the kit's, under KEYBOARD CAPTURE */
+   [self add:C_WIN id:W_ARP section:0 rect:NSMakeRect(1224, 386, 44, 20) label:"ARP"];
+   [self add:C_WIN id:W_TRN section:0 rect:NSMakeRect(1272, 386, 80, 20) label:"TRANSPOSE"];
+   [self add:C_WIN id:W_TRIG section:0 rect:NSMakeRect(1224, 410, 44, 20) label:"TRIG"];
+   [self add:C_WIN id:W_MULTI section:0 rect:NSMakeRect(1272, 410, 80, 20) label:"MULTI TRIG"];
+   for (int w = W_JOY; w < W_COUNT; ++w) {
+      const NSRect r = [self setupRect:w];
+      [self add:C_CLOSE id:w section:S_VEL + w rect:NSMakeRect(NSMaxX(r) - 28, r.origin.y + 4, 22, 22) label:NULL];
+   }
+   /* JOY: the stick's four ways, each two rows of PAGE DEST ADD as VEL's and KEY's; MIRR in the window's bar */
+   const NSRect j = [self setupRect:W_JOY];
+   const int joy = SU_JOY + SU_JOY_PER * _track;
+   for (int src = 0; src < 4; ++src)
+      for (int row = 0; row < 2; ++row)
+         for (int k = 0; k < 3; ++k)
+            [self add:C_OKNOB id:joy + 6 * src + 3 * row + k section:S_JOY
+                 rect:NSMakeRect(j.origin.x + 12 + 170 * src + 54 * k, j.origin.y + 50 + 98 * row, 54, 104) label:three[k]];
+   [self add:C_OSW id:joy + SU_JOY_MIRR section:S_JOY rect:NSMakeRect(j.origin.x + 250, j.origin.y + 5, 80, 20) label:"MIRR R/L"];
+   [self add:C_OSW id:joy + SU_JOY_MIRR + 1 section:S_JOY rect:NSMakeRect(j.origin.x + 336, j.origin.y + 5, 80, 20) label:"MIRR U/D"];
+   /* MULTI TRIG: its envelope and the split, then where its notes come from and go */
+   const NSRect m = [self setupRect:W_MULTI];
+   static const char *const env[5] = {"ATK", "DEC", "SUS", "REL", "KEY"};
+   for (int k = 0; k < 5; ++k)
+      [self add:C_OKNOB id:k < 4 ? SU_MENV + k : SU_SPLIT_KEY section:S_MULTI rect:NSMakeRect(m.origin.x + 12 + 55 * k, m.origin.y + 50, 54, 104) label:env[k]];
+   [self add:C_OBOX id:SU_MULTI_CH section:S_MULTI rect:NSMakeRect(m.origin.x + 12, m.origin.y + 196, 84, 22) label:"CHANNEL"];
+   [self add:C_OBOX id:SU_MULTI_MODE section:S_MULTI rect:NSMakeRect(m.origin.x + 104, m.origin.y + 196, 100, 22) label:"MODE"];
+   [self add:C_OBOX id:SU_SPLIT_TRACK section:S_MULTI rect:NSMakeRect(m.origin.x + 212, m.origin.y + 196, 76, 22) label:"SPLIT TRACK"];
+   /* TRIG: the six tracks down, as the unit's KIT > TRIG has them one at a time */
+   const NSRect g = [self setupRect:W_TRIG];
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      const CGFloat y = g.origin.y + 54 + 32 * t;
+      [self add:C_OBOX id:SU_TRIG_POS + t section:S_TRIG rect:NSMakeRect(g.origin.x + 40, y, 64, 22) label:NULL];
+      [self add:C_OBOX id:SU_PORTA + t section:S_TRIG rect:NSMakeRect(g.origin.x + 112, y, 100, 22) label:NULL];
+      for (int k = 0; k < 3; ++k) [self add:C_OSW id:SU_LEGATO + SU_TRACKS * k + t section:S_TRIG rect:NSMakeRect(g.origin.x + 222 + 40 * k, y, 36, 22) label:trig[k]];
+   }
+   /* ARP: this track's arpeggiator */
+   const NSRect a = [self setupRect:W_ARP];
+   const int arp = SU_ARP + SU_ARP_PER * _track;
+   static const char *const dial[4] = {"SPD", "RNGE", "OJMP", "LEN"};
+   static const int which[4] = {A_SPD, A_RNGE, A_OJMP, A_LEN};
+   [self add:C_OBOX id:arp + A_MODE section:S_ARP rect:NSMakeRect(a.origin.x + 12, a.origin.y + 52, 108, 22) label:"MODE"];
+   [self add:C_OBOX id:arp + A_PLAY section:S_ARP rect:NSMakeRect(a.origin.x + 132, a.origin.y + 52, 110, 22) label:"PLAY"];
+   for (int k = 0; k < 4; ++k) [self add:C_OKNOB id:arp + which[k] section:S_ARP rect:NSMakeRect(a.origin.x + 12 + 58 * k, a.origin.y + 82, 54, 104) label:dial[k]];
+   for (int k = 0; k < 3; ++k) [self add:C_OSW id:arp + A_TRIG + k section:S_ARP rect:NSMakeRect(a.origin.x + 60 + 62 * k, a.origin.y + 208, 58, 22) label:trig[k]];
+   /* TRANSPOSE: the pattern's, then each track's with its scale and key */
+   const NSRect n = [self setupRect:W_TRN];
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      const CGFloat y = n.origin.y + 54 + 32 * t;
+      [self add:C_OBOX id:SU_TR_TRACK + t section:S_TRN rect:NSMakeRect(n.origin.x + 40, y, 76, 22) label:NULL];
+      [self add:C_OBOX id:SU_TR_SCALE + t section:S_TRN rect:NSMakeRect(n.origin.x + 124, y, 60, 22) label:NULL];
+      [self add:C_OBOX id:SU_TR_KEY + t section:S_TRN rect:NSMakeRect(n.origin.x + 192, y, 52, 22) label:NULL];
+   }
+   [self add:C_OKNOB id:SU_TR section:S_TRN rect:NSMakeRect(n.origin.x + 262, n.origin.y + 86, 54, 104) label:"PATTERN"];
 }
 
 /* ---- what the controls show --------------------------------------------------- */
@@ -468,7 +571,10 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (int)paramOf:(const Ctl *)c { return c->kind == C_KNOB && c->section == 4 ? P_LFO + _tab * 8 + c->id : c->id; }
 - (double)base:(int)ident { double v = 0; _params->get_value(_p, (clap_id)ident, &v); return v; }
 /* A setup window, over the LFO page, its right edge by the track column. */
-- (NSRect)setupRect:(int)w { const CGFloat width = w == 2 ? 484 : w ? 254 : 178;   /* the grid covers EFX too */ return NSMakeRect(1214 - width, 12, width, 254); }   /* over the tabs too, and down to the panels' bottom */
+- (NSRect)setupRect:(int)w {
+   static const CGFloat width[W_COUNT] = {178, 254, 484, 696, 300, 348, 254, 330};   /* the grid covers EFX too, the joystick's FILT */
+   return NSMakeRect(1214 - width[w], 12, width[w], 254);
+}   /* over the tabs too, and down to the panels' bottom */
 /* Whether a control is on screen: a setup window's only while it is open. */
 - (BOOL)visible:(const Ctl *)c { return c->section < S_VEL || c->section - S_VEL == _setup; }
 - (int)lockAt:(int)step id:(int)ident { return atomic_load_explicit(&[self pat]->lock[step][ident], memory_order_relaxed); }
@@ -558,28 +664,120 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       fillRound(r, 6, C(PANEL, 1));
       strokeRound(r, 6, 1, C(LINE, 1));
    }
-   drawText("MIDI TRIGS", NSMakeRect(936, 278, 188, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
-   drawText("LOCKS", NSMakeRect(1136, 278, 76, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
-   drawText("SCALE", NSMakeRect(936, 330, 188, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   for (int k = 0; k < (_track >= 0 ? 5 : 3); ++k)   /* the names over groups of buttons; LANES and SWING are Mono Super's */
+      drawText(kNames[k].text, NSMakeRect(kNames[k].x, kNames[k].y, 188, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
    char about[64];   /* barely there: the version and the commit it was built from */
    snprintf(about, sizeof about, "Mono Super %s (%s)", _p->desc->version, MT_COMMIT);
    drawText(about, NSMakeRect(16, 2, 300, 12), 9, NSFontWeightRegular, C(MUTED, 0.3), NSTextAlignmentLeft);   /* above SYN, clear of the pads' CPY/PST */
+   if (_track >= 0) [self drawBand];
    for (int i = 0; i < _n; ++i)
       if (_c[i].section < S_VEL) [self drawCtl:i context:g];
    if (_pin >= 0) [self drawPin:g];
-   [self drawList];
-   if (_setup < 0) return;
+   if (_setup >= 0) [self drawWindow:g];
+   [self drawList];   /* last: a list may open from a window */
+}
+/* For the tests: how many pairs of things that are drawn together lie over one another, a button over a name too (TRIGS lay
+ * over SCALE before 0.16.0). The main panel is one layer, each window another. A thing is its box with its name: a knob from
+ * its name to its value line. */
+- (int)overlaps {
+   int n = 0;
+   for (int layer = -1; layer < W_COUNT; ++layer) {
+      NSRect r[C_MAX + 5];
+      int m = 0;
+      for (int i = 0; i < _n; ++i) {
+         const Ctl *c = &_c[i];
+         if (c->section < S_VEL ? layer >= 0 : c->section - S_VEL != layer) continue;
+         if (c->kind == C_TITLE || c->kind == C_LANE || c->kind == C_COPY || c->kind == C_PASTE || c->kind == C_KEEP || c->kind == C_SIZE) continue;   /* a pad's lanes and its CPY and PST are parts of it; DEFAULT stands in KEYBOARD CAPTURE's row */
+         if (c->kind == C_KNOB || c->kind == C_OKNOB) r[m++] = NSMakeRect(c->r.origin.x, c->r.origin.y + 4, c->r.size.width, c->kind == C_KNOB ? 100 : 90);
+         else if (c->kind == C_OBOX && c->label) r[m++] = NSMakeRect(c->r.origin.x, c->r.origin.y - 15, c->r.size.width, c->r.size.height + 15);
+         else r[m++] = [self titled:c] ? c->r : [self boxOf:c];
+      }
+      for (int k = 0; layer < 0 && k < (_track >= 0 ? 5 : 3); ++k) r[m++] = NSMakeRect(kNames[k].x, kNames[k].y + 2, 6.1 * strlen(kNames[k].text), 11);
+      for (int a = 0; a < m; ++a)
+         for (int b = a + 1; b < m; ++b) n += NSIntersectsRect(r[a], r[b]);
+   }
+   return n;
+}
+/* The six tracks' cells, the unit's own beside them, and the names of what stands in them. */
+- (void)drawBand {
+   for (int t = 0; t <= SU_TRACKS; ++t) {
+      const NSRect r = NSMakeRect(16 + kStrip * t, kBandY, t < SU_TRACKS ? 182 : 208, kBandH);
+      if (![self needsToDrawRect:r]) continue;
+      fillRound(r, 6, C(PANEL, 1));
+      strokeRound(r, 6, t == _track ? 1.5 : 1, t == _track ? C(VALUE, 0.85) : C(LINE, 1));   /* the track this editor is of */
+      if (t < SU_TRACKS) {
+         drawText("OUT", NSMakeRect(r.origin.x + 10, r.origin.y + 41, 28, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+         drawText("IN", NSMakeRect(r.origin.x + 10, r.origin.y + 63, 28, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+      } else {
+         static const char *const name[4] = {"ROUTING", "PATTERNS", "POLY", "AUTO CH"};
+         for (int k = 0; k < 4; ++k)
+            drawText(name[k], NSMakeRect(r.origin.x + 10, r.origin.y + 10 + 24 * k, 72, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+      }
+   }
+}
+/* The open window: its frame, its name, what its columns are, then its controls. */
+- (void)drawWindow:(CGContextRef)g {
+   static const char *const title[W_COUNT] = {"VEL SETUP", "KEY SETUP", "PATTERN", "JOYSTICK ASSIGN", "MULTI TRIG", "TRIG SETUP", "ARPEGGIATOR", "TRANSPOSE"};
    const NSRect w = [self setupRect:_setup];
    if (![self needsToDrawRect:NSInsetRect(w, -6, -6)]) return;
    fillRound(NSOffsetRect(NSInsetRect(w, -2, -2), 0, 3), 10, C(DARK, 0.7));   /* a shadow, so the window reads as on top */
    fillRound(w, 8, C(PANEL, 1));
    strokeRound(w, 8, 1, C(MUTED, 1));
-   drawText(_setup == 2 ? "PATTERN" : _setup ? "KEY SETUP" : "VEL SETUP", NSMakeRect(w.origin.x + 12, w.origin.y + 8, 140, 15), 11, NSFontWeightSemibold, C(TEXT, 1), NSTextAlignmentLeft);
+   char name[48];
+   if (_setup == W_JOY || _setup == W_ARP) snprintf(name, sizeof name, "%s  \u00b7  TRACK %d", title[_setup], _track + 1);   /* this track's alone */
+   else snprintf(name, sizeof name, "%s", title[_setup]);
+   drawText(name, NSMakeRect(w.origin.x + 12, w.origin.y + 8, 230, 15), 11, NSFontWeightSemibold, C(TEXT, 1), NSTextAlignmentLeft);
    [C(LINE, 1) setFill];
    NSRectFill(NSMakeRect(w.origin.x + 1, w.origin.y + 29, w.size.width - 2, 1));
-   if (_setup == 2) drawText("CHANGE", NSMakeRect(NSMaxX(w) - 172, NSMaxY(w) - 27, 60, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentRight);
+   if (_setup == W_PAT) drawText("CHANGE", NSMakeRect(NSMaxX(w) - 172, NSMaxY(w) - 27, 60, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentRight);
+   [self drawHeadings:w];
    for (int i = 0; i < _n; ++i)
       if (_c[i].section == S_VEL + _setup) [self drawCtl:i context:g];
+}
+- (void)head:(const char *)t at:(NSRect)r { drawText(t, r, 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentCenter); }
+/* A row's track in the windows that have the six down: the one this editor is of is lit. */
+- (void)drawRows:(NSRect)w {
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      const NSRect chip = NSMakeRect(w.origin.x + 12, w.origin.y + 56 + 32 * t, 18, 18);
+      const char n[2] = {(char)('1' + t), 0};
+      if (t == _track) fillRound(chip, 4, C(VALUE, 1)); else strokeRound(chip, 4, 1, C(MUTED, 0.6));
+      drawText(n, NSMakeRect(chip.origin.x, chip.origin.y + 2, 18, 14), 11, NSFontWeightBold, t == _track ? C(DARK, 1) : C(TEXT, 0.8), NSTextAlignmentCenter);
+   }
+}
+- (void)drawHeadings:(NSRect)w {
+   const CGFloat x = w.origin.x, y = w.origin.y;
+   switch (_setup) {
+   case W_JOY: {   /* the stick's four ways; with MIRR, left is right's and down is up's, the other way round */
+      static const char *const way[4] = {"JOY R", "JOY L", "JOY U", "JOY D"}, *const same[2] = {"JOY L = R", "JOY D = U"};
+      for (int s = 0; s < 4; ++s) {
+         const BOOL off = (s & 1) && mt_ui_own(_p, SU_JOY + SU_JOY_PER * _track + SU_JOY_MIRR + s / 2);
+         drawText(off ? same[s / 2] : way[s], NSMakeRect(x + 12 + 170 * s, y + 35, 162, 12), 10, NSFontWeightSemibold, C(off ? MUTED : TEXT, off ? 0.6 : 0.9), NSTextAlignmentCenter);
+         if (s) { [C(LINE, 1) setFill]; NSRectFill(NSMakeRect(x + 8 + 170 * s, y + 36, 1, 210)); }
+      }
+      break;
+   }
+   case W_MULTI:
+      [self head:"MULTI ENV" at:NSMakeRect(x + 12, y + 36, 219, 12)];
+      [self head:"SPLIT" at:NSMakeRect(x + 232, y + 36, 54, 12)];
+      [C(LINE, 1) setFill];
+      NSRectFill(NSMakeRect(x + 229, y + 40, 1, 120));
+      break;
+   case W_TRIG:
+      [self head:"TRIG POS" at:NSMakeRect(x + 40, y + 37, 64, 12)];
+      [self head:"PORTAMENTO" at:NSMakeRect(x + 112, y + 37, 100, 12)];
+      [self head:"LEGATO" at:NSMakeRect(x + 222, y + 37, 116, 12)];
+      [self drawRows:w];
+      break;
+   case W_ARP: drawText("TRIG", NSMakeRect(x + 12, y + 213, 44, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft); break;
+   case W_TRN:
+      [self head:"TRANSPOSE" at:NSMakeRect(x + 40, y + 37, 76, 12)];
+      [self head:"SCALE" at:NSMakeRect(x + 124, y + 37, 60, 12)];
+      [self head:"KEY" at:NSMakeRect(x + 192, y + 37, 52, 12)];
+      [C(LINE, 1) setFill];
+      NSRectFill(NSMakeRect(x + 253, y + 40, 1, 200));
+      [self drawRows:w];
+      break;
+   }
 }
 - (void)drawCtl:(int)i context:(CGContextRef)g {
    const Ctl *c = &_c[i];
@@ -602,11 +800,20 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       case C_LANE: [self drawLane:c]; break;
       case C_LEN: case C_SPEED: case C_PAGE: [self drawScale:c]; break;
       case C_REC: case C_ERASE: [self drawRec:c]; break;
-      case C_LANES:
-         if (_laneSet) fillRound(c->r, 3, C(TEXT, 0.9)); else strokeRound(c->r, 3, 1, C(TEXT, 0.9));
-         drawText(_laneSet ? "SLD SWG" : "TRIGS", NSMakeRect(c->r.origin.x, c->r.origin.y + c->r.size.height / 2 - 6, c->r.size.width, 13), 9, NSFontWeightSemibold,
-                  _laneSet ? C(DARK, 1) : C(TEXT, 1), NSTextAlignmentCenter);
+      case C_LANES: {   /* two: the one the lanes are is lit */
+         const BOOL on = _laneSet == c->id;
+         if (on) fillRound(c->r, 4, C(VALUE, 1)); else strokeRound(c->r, 4, 1, C(MUTED, 0.8));
+         drawText(c->label, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 6.5, c->r.size.width, 13), 9.5, NSFontWeightSemibold, on ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
          break;
+      }
+      case C_STRIP: [self drawStrip:c]; break;
+      case C_OSW: [self drawOwnSwitch:c]; break;
+      case C_OBOX: [self drawOwnBox:c index:i]; break;
+      case C_OKNOB: [self drawOwnKnob:c context:g]; break;
+      case C_WIN: [self drawWinButton:c]; break;
+      case C_KIT: [self drawKit:c]; break;
+      case C_ARP: [self drawArp:c]; break;
+      case C_METER: [self drawMeter:c]; break;
       case C_SETUP: [self drawSetupButton:c]; break;
       case C_SIZE: [self drawSize:c]; break;
       case C_CLOSE:
@@ -614,6 +821,181 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
          break;
       }
    }
+}
+/* ---- Mono Super's own parameters: a switch, a box with a value, a dial; the six tracks' cells ----------------------- */
+
+/* A transpose and a row's ADD have 64 for none. */
+static BOOL ownSigned(int k) {
+   const int j = k >= SU_JOY && k < SU_SWING ? (k - SU_JOY) % SU_JOY_PER : -1;
+   return (k >= SU_TR && k < SU_TR_SCALE) || (j >= 0 && j < SU_JOY_MIRR && j % 3 == 2);
+}
+/* What does nothing as things are: the input of a track whose machine makes its own sound; JOY L's and JOY D's rows while
+ * MIRR gives them JOY R's and JOY U's. */
+- (BOOL)ownOff:(int)k {
+   if (k < SU_ROUTING) {
+      if (k % SU_PER != SU_INPUT) return NO;
+      const int m = mt_ui_own(_p, k - SU_INPUT + SU_MACHINE);
+      return m < 8 || m > 14;   /* FX THRU to FX FLANGER hear something */
+   }
+   if (k >= SU_JOY && k < SU_SWING) {
+      const int j = (k - SU_JOY) % SU_JOY_PER;
+      return j < SU_JOY_MIRR && (j / 6 & 1) && mt_ui_own(_p, k - j + SU_JOY_MIRR + j / 12) != 0;
+   }
+   return NO;
+}
+- (void)ownText:(int)k text:(char *)t { mt_ui_own_text(_p, k, mt_ui_own(_p, k), t, CLAP_NAME_SIZE); }
+- (void)drawOwnSwitch:(const Ctl *)c {
+   const BOOL on = mt_ui_own(_p, c->id) != 0, mute = c->id >= SU_MUTE && c->id < SU_MUTE + SU_TRACKS;
+   if (on) fillRound(c->r, 4, C(mute ? LOCK : VALUE, 1));   /* a mute is amber: the track is silent */
+   else strokeRound(c->r, 4, 1, C(MUTED, mute ? 0.5 : 0.8));
+   drawText(c->label, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 6.5, c->r.size.width, 13), 9.5, NSFontWeightSemibold,
+            on ? C(DARK, 1) : C(TEXT, mute ? 0.55 : 0.85), NSTextAlignmentCenter);
+}
+/* A value in a box: a list's entry (a click opens the list), one of two (a click takes the other), or a number (dragged). */
+- (void)drawOwnBox:(const Ctl *)c index:(int)i {
+   const int k = c->id;
+   const BOOL off = [self ownOff:k], open = _list == i || _ownDrag == i, lit = k == SU_POLY && mt_ui_own(_p, k);   /* POLY on changes what all six do */
+   if (c->label) drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y - 15, c->r.size.width, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   if (lit) fillRound(c->r, 4, C(VALUE, 1));
+   else strokeRound(c->r, 4, 1, off ? C(LINE, 1) : C(open ? VALUE : MUTED, open ? 1 : 0.8));
+   char t[CLAP_NAME_SIZE] = "\u2014";
+   if (!off) [self ownText:k text:t];
+   drawText(t, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 7, c->r.size.width, 14), 10.5, NSFontWeightSemibold,
+            off ? C(MUTED, 0.5) : lit ? C(DARK, 1) : C(TEXT, 0.9), NSTextAlignmentCenter);
+}
+/* A dial, as a track's knob without what only a track's has: locks, the host's modulation, a typed value. */
+- (void)drawOwnKnob:(const Ctl *)c context:(CGContextRef)g {
+   const int k = c->id, hi = mt_ui_own_hi(_p, k);
+   const CGPoint o = CGPointMake(NSMidX(c->r), c->r.origin.y + 50);
+   const double r = 17, f = hi ? (double)mt_ui_own(_p, k) / hi : 0, origin = ownSigned(k) && hi ? 64.0 / hi : 0, a = knobAngle(f);
+   CGContextSetAlpha(g, [self ownOff:k] ? 0.3 : 1);
+   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y + 5, c->r.size.width, 14), 10, NSFontWeightSemibold, C(TEXT, 1), NSTextAlignmentCenter);
+   arc(g, o, r, 0, 1, 3, C(LINE, 1));
+   arc(g, o, r, origin, f, 3, C(VALUE, 1));
+   CGContextSetStrokeColorWithColor(g, C(VALUE, 1).CGColor);
+   CGContextSetLineWidth(g, 2.2);
+   CGContextSetLineCap(g, kCGLineCapRound);
+   CGContextBeginPath(g);
+   CGContextMoveToPoint(g, o.x + 5 * cos(a), o.y + 5 * sin(a));
+   CGContextAddLineToPoint(g, o.x + (r - 3) * cos(a), o.y + (r - 3) * sin(a));
+   CGContextStrokePath(g);
+   char t[CLAP_NAME_SIZE];
+   [self ownText:k text:t];
+   drawText(t, NSMakeRect(c->r.origin.x - 3, c->r.origin.y + 80, c->r.size.width + 6, 14), 10, NSFontWeightRegular, C(_ownDrag == c - _c ? VALUE : MUTED, 1), NSTextAlignmentCenter);
+   CGContextSetAlpha(g, 1);
+}
+/* A track's cell: its number, lit for the track this editor is of, and its machine. A press brings that track's editor. */
+- (void)drawStrip:(const Ctl *)c {
+   const int t = c->id, m = mt_ui_own(_p, SU_PER * t + SU_MACHINE);
+   const BOOL on = t == _track, muted = mt_ui_own(_p, SU_MUTE + t) != 0;
+   const CGFloat x = c->r.origin.x - 2, y = c->r.origin.y - 2;
+   const NSRect chip = NSMakeRect(x + 8, y + 8, 18, 18);
+   const char n[2] = {(char)('1' + t), 0};
+   const char *name = mt_ui_machine_name(m);
+   NSColor *color = C(TEXT, muted ? 0.35 : on ? 1 : 0.8);
+   if (on) fillRound(chip, 4, C(VALUE, 1)); else strokeRound(chip, 4, 1, C(MUTED, 0.8));
+   drawText(n, NSMakeRect(chip.origin.x, chip.origin.y + 2, 18, 14), 11, NSFontWeightBold, on ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+   drawIcon(m, NSMakePoint(x + 33, y + 9), color);
+   drawText(name ? name : "", NSMakeRect(x + 65, y + 10, 76, 14), 11, NSFontWeightSemibold, color, NSTextAlignmentLeft);
+}
+/* ARP in a track's cell: bright while its arpeggiator is on; a press opens that track's ARP window. */
+- (void)drawArp:(const Ctl *)c {
+   const BOOL on = mt_ui_own(_p, SU_ARP + SU_ARP_PER * c->id + A_MODE) != 0, open = _setup == W_ARP && c->id == _track;
+   if (open) fillRound(c->r, 4, C(VALUE, 1)); else strokeRound(c->r, 4, 1, C(on ? VALUE : MUTED, on ? 0.9 : 0.5));
+   drawText(c->label, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 6.5, c->r.size.width, 13), 9.5, NSFontWeightSemibold,
+            open ? C(DARK, 1) : on ? C(VALUE, 1) : C(TEXT, 0.5), NSTextAlignmentCenter);
+}
+/* A track's level, left over right: green, amber from 6 dB under full scale, red at it. */
+- (void)drawMeter:(const Ctl *)c {
+   for (int ch = 0; ch < 2; ++ch) {
+      const NSRect bar = NSMakeRect(c->r.origin.x, c->r.origin.y + 6 * ch, c->r.size.width, 4);
+      const double f = _meter[c->id][ch];
+      fillRound(bar, 2, C(DARK, 1));
+      if (f > 0.004) fillRound(NSMakeRect(bar.origin.x, bar.origin.y, fmax(4, bar.size.width * f), 4), 2, C(f >= 0.999 ? TRIG : f > 0.889 ? LOCK : TRIGLESS, 0.9));
+   }
+}
+/* The tracks' levels since the last look, each falling 24 dB a second from its last peak. */
+- (void)followMeters {
+   if (_track < 0) return;
+   float peak[SU_TRACKS][2];
+   const NSTimeInterval now = CACurrentMediaTime();
+   const double fall = _meterAt ? (now - _meterAt) * 24 / 54 : 0;
+   _meterAt = now;
+   mt_ui_meter(_p, peak);
+   for (int t = 0; t < SU_TRACKS; ++t)
+      for (int ch = 0; ch < 2; ++ch) {
+         const double at = peak[t][ch] > 0 ? fmin(fmax((20 * log10(peak[t][ch]) + 54) / 54, 0), 1) : 0;
+         _meter[t][ch] = fmax(at, _meter[t][ch] - fall);
+      }
+}
+/* A button that opens a window, lit while it is open. */
+- (void)drawWinButton:(const Ctl *)c {
+   const BOOL open = _setup == c->id;
+   if (open) fillRound(c->r, 4, C(VALUE, 1)); else strokeRound(c->r, 4, 1, C(MUTED, 0.8));
+   drawText(c->label, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 6.5, c->r.size.width, 13), 9.5, NSFontWeightSemibold, open ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+}
+/* KIT: the number of the kit being played; a press opens the menu of the unit's memory. */
+- (void)drawKit:(const Ctl *)c {
+   const NSRect box = [self boxOf:c];
+   char t[16];
+   snprintf(t, sizeof t, "%d", mt_ui_kit(_p) + 1);
+   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y, c->r.size.width, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   strokeRound(box, 5, 1, C(MUTED, 0.8));
+   drawText(t, NSMakeRect(box.origin.x, box.origin.y + 4, box.size.width, 15), 11, NSFontWeightSemibold, C(TEXT, 0.85), NSTextAlignmentCenter);
+   drawText("\u25be", NSMakeRect(NSMaxX(box) - 20, box.origin.y + 3, 14, 18), 12, NSFontWeightRegular, C(MUTED, 1), NSTextAlignmentCenter);
+}
+- (void)openKit:(const Ctl *)c {
+   MTEditorView *me = self;   /* the host may destroy the editor while the menu is open */
+   const NSRect box = [self boxOf:c];
+   [self closeField:2];
+   [self endScroll];
+   [self letKeysGo];
+   NSMenu *menu = [NSMenu new];
+   menu.autoenablesItems = NO;
+   [menu addItemWithTitle:@"Load Kit…" action:@selector(askKit:) keyEquivalent:@""].target = self;
+   NSMenuItem *save = [menu addItemWithTitle:@"Save Kit As…" action:@selector(askKit:) keyEquivalent:@""];
+   save.target = self;
+   save.tag = 1;
+   [menu addItem:NSMenuItem.separatorItem];
+   [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
+   [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
+   [menu addItemWithTitle:@"Export Pattern as SysEx…" action:@selector(exportPattern:) keyEquivalent:@""].target = self;
+   _menu = menu;
+   [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(box), NSMaxY(box) + 2) inView:self];
+   me->_menu = nil;
+   [me setHover:-1];
+}
+/* The list of an own parameter's values, under its box or over it: _listId -2 - k. */
+- (void)openOwnList:(int)i {
+   const Ctl *c = &_c[i];
+   const int k = c->id, n = mt_ui_own_hi(_p, k) + 1;
+   size_t longest = 0;
+   for (int v = 0; v < n; ++v) {
+      char t[CLAP_NAME_SIZE];
+      mt_ui_own_text(_p, k, v, t, sizeof t);
+      if (strlen(t) > longest) longest = strlen(t);
+   }
+   const CGFloat w = fmax(c->r.size.width, 7 * longest + 30), h = n * kListRow;
+   CGFloat y = NSMaxY(c->r) + 5;
+   if (y + h > MT_GUI_H - 4) y = NSMinY(c->r) - 5 - h;
+   _list = i;
+   _listId = -2 - k;
+   _listSteps = 0;
+   _listNow = _listRow = mt_ui_own(_p, k);
+   [self endScroll];
+   _listBox = NSMakeRect(fmin(fmax(NSMidX(c->r) - w / 2, 4), MT_GUI_W - 4 - w), fmax(y, 4), w, h);
+   [self setHover:-1];
+   [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
+}
+- (void)endOwnScroll {
+   if (_ownScroll >= 0 && _ownScrolled) mt_ui_own_end(_p, _ownScroll);
+   _ownScroll = -1;
+}
+/* A drag or a scroll of an own parameter is over, whatever ended it. */
+- (void)endOwn {
+   [self endOwnScroll];
+   if (_ownDrag >= 0 && _ownMoved) mt_ui_own_end(_p, _c[_ownDrag].id);
+   _ownDrag = -1;
 }
 /* SUPER's six tracks under TRACK: the one this editor is of is lit; another's button brings its editor. */
 - (void)drawTrackButton:(const Ctl *)c {
@@ -628,7 +1010,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (void)drawSetupButton:(const Ctl *)c {
    const BOOL open = _setup == c->id;
    const NSRect box = [self boxOf:c];
-   if (c->id == 0) drawText("ASSIGN", NSMakeRect(c->r.origin.x, c->r.origin.y, c->r.size.width, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   if (c->id == (_track >= 0 ? W_JOY : W_VEL)) drawText("ASSIGN", NSMakeRect(c->r.origin.x, c->r.origin.y, 128, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);   /* the first names them all */
    if (open) fillRound(box, 5, C(VALUE, 1));
    else strokeRound(box, 5, 1, C(MUTED, 0.8));
    drawText(c->label, NSMakeRect(box.origin.x, box.origin.y + 4, box.size.width, 15), 11, NSFontWeightSemibold,
@@ -1044,6 +1426,7 @@ static const CGFloat kListRow = 18;
 /* As a typed value: the held steps' lock, recorded, or the knob's. */
 - (void)pick:(int)k {
    [self closeList];
+   if (_listId <= -2) { mt_ui_own_set(_p, -2 - _listId, k); return; }   /* SUPER's own parameter */
    if (_listId < 0) { if (k != _listNow) mt_ui_set_machine(_p, k); return; }   /* the host brings the editor of the new machine */
    if (_listSteps) [self lock:_listId steps:_listSteps value:k];
    else if ([self turns:_listId]) mt_ui_rec_turn(_p, _listId, k);
@@ -1060,7 +1443,8 @@ static const CGFloat kListRow = 18;
       if (k == _listRow) fillRound(NSInsetRect(row, 1, 1), 4, C(VALUE, 1));
       NSColor *color = k == _listRow ? C(DARK, 1) : C(TEXT, k == _listNow ? 1 : 0.7);
       char t[CLAP_NAME_SIZE];
-      if (_listId < 0) snprintf(t, sizeof t, "%s", mt_ui_machine_name(k));
+      if (_listId <= -2) mt_ui_own_text(_p, -2 - _listId, k, t, sizeof t);
+      else if (_listId < 0) snprintf(t, sizeof t, "%s", mt_ui_machine_name(k));
       else _params->value_to_text(_p, (clap_id)_listId, k, t, sizeof t);
       drawText(t, NSMakeRect(row.origin.x + 8, row.origin.y + 2, row.size.width - 8, 14), 11, NSFontWeightSemibold, color, NSTextAlignmentCenter);
       if (k == _listNow) drawText("\u2713", NSMakeRect(row.origin.x + 4, row.origin.y + 2, 12, 14), 10, NSFontWeightSemibold, color, NSTextAlignmentLeft);
@@ -1120,13 +1504,13 @@ static const CGFloat kListRow = 18;
 /* What a click on a control presses. A button drawn under its name is its box alone: the name is never part of it (the user,
  * 2026-12-03, for every button to come too). The drawing takes its box from here as well. A knob is its dial's rows alone,
  * the ring a lock adds included: its name and its value line never turn it (the user, 2026-12-04, for every knob to come too). */
-- (BOOL)titled:(const Ctl *)c { return c->kind == C_SETUP || c->kind == C_PATTERN || c->kind == C_KEYS || c->kind == C_TRACK || (c->kind == C_SWITCH && c->section != 1); }
+- (BOOL)titled:(const Ctl *)c { return c->kind == C_SETUP || c->kind == C_PATTERN || c->kind == C_KEYS || c->kind == C_TRACK || c->kind == C_KIT || (c->kind == C_SWITCH && c->section != 1); }
 - (NSRect)boxOf:(const Ctl *)c {
    if (c->kind == C_MACHINE) {   /* around the icon and the name, as drawTitle centres them, and the list's mark */
       const CGFloat w = 9.3 * strlen(c->label), x = NSMidX(c->r) - (26 + 9 + w) / 2;
       return NSMakeRect(x - 8, c->r.origin.y + 2, 35 + w + 8 + 30, 26);
    }
-   if (c->kind == C_KNOB) return NSMakeRect(c->r.origin.x, c->r.origin.y + 50 - kDial, c->r.size.width, 2 * kDial);
+   if (c->kind == C_KNOB || c->kind == C_OKNOB) return NSMakeRect(c->r.origin.x, c->r.origin.y + 50 - kDial, c->r.size.width, 2 * kDial);
    if (![self titled:c]) return c->r;
    return NSMakeRect(c->r.origin.x, c->r.origin.y + 17, c->r.size.width - (c->kind == C_KEYS ? 58 : 0), 24);   /* DEFAULT beside KEYBOARD CAPTURE's */
 }
@@ -1464,6 +1848,9 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
 /* Opens setup window w (0 VEL, 1 KEY), or closes it at -1. A twist in the old one ends. */
 - (void)showSetup:(int)w {
    if (w == _setup) return;
+   [self closeList];
+   [self endOwn];
+   _winSeen = -1;
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
    [self endScroll];
@@ -1683,7 +2070,20 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_PATTERN: return mix(mix(mix(h, _setup == 2), [self patNow]), [self patNext]);
    case C_PCHANGE: return mix(h, [self base:P_PAT_NOW] >= 0.5);
    case C_LANE: return mix(mix(mix(mix(h, (double)((_laneSet ? mt_ui_track_mask(_p, c->id) : atomic_load_explicit(&[self pat]->mask[c->id], memory_order_relaxed)) >> (16 * _page) & 0xffff)), _page), [self length]), _laneSet);
-   case C_LANES: return mix(h, _laneSet);
+   case C_LANES: return mix(h, _laneSet == c->id);
+   case C_STRIP: return mix(mix(h, mt_ui_own(_p, SU_PER * c->id + SU_MACHINE)), mt_ui_own(_p, SU_MUTE + c->id));
+   case C_OSW: return mix(h, mt_ui_own(_p, c->id));
+   case C_OBOX: case C_OKNOB: {
+      char t[CLAP_NAME_SIZE] = "";
+      const BOOL off = [self ownOff:c->id];
+      if (!off) [self ownText:c->id text:t];   /* a DEST's name comes from its PAGE and the machine */
+      return mixText(mix(mix(mix(h, mt_ui_own(_p, c->id)), off), _list == c - _c || _ownDrag == c - _c), t);
+   }
+   case C_WIN: return mix(h, _setup == c->id);
+   case C_KIT: return mix(h, mt_ui_kit(_p));
+   case C_ARP: return mix(mix(h, mt_ui_own(_p, SU_ARP + SU_ARP_PER * c->id + A_MODE)), _setup == W_ARP);
+   case C_METER: return mix(mix(h, (double)lround(_meter[c->id][0] * 166)), (double)lround(_meter[c->id][1] * 166));
+   case C_CLOSE: return h;
    case C_GRID: {
       const int next = [self patNext];
       h = mix(mix(mix(mix(mix(h, [self patNow]), next), _cursor), _gridHover), next != [self patNow] ? [self pulseLevel] : 0);
@@ -1737,6 +2137,12 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    }
    [self followLfos];
    [self followPatterns];
+   [self followMeters];
+   if (_ownScroll >= 0 && CACurrentMediaTime() > _ownScrollUntil) [self endOwnScroll];
+   if (_setup == W_JOY) {   /* its headings say what MIRR does */
+      const int joy = SU_JOY + SU_JOY_PER * _track, mirr = mt_ui_own(_p, joy + SU_JOY_MIRR) + 2 * mt_ui_own(_p, joy + SU_JOY_MIRR + 1);
+      if (mirr != _winSeen) { _winSeen = mirr; [self setNeedsDisplayInRect:NSInsetRect([self setupRect:W_JOY], -6, -6)]; }
+   }
    for (int i = 0; i < _n; ++i) {
       if (![self visible:&_c[i]]) continue;
       const uint64_t s = [self signature:&_c[i]];
@@ -1845,6 +2251,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
    [self endScroll];
+   [self endOwn];
    mt_ui_rec(_p, NO);
    _erasing = 0;
    [self sizeSettled];
@@ -2058,8 +2465,10 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 /* ---- editing --------------------------------------------------------------------- */
 
 - (BOOL)reaches:(const Ctl *)c {
-   if (c->kind == C_TITLE || ![self visible:c]) return NO;
-   if (_setup >= 0 && c->section < S_VEL && c->kind != C_SETUP && c->kind != C_PATTERN) return NO;   /* an open window takes the mouse */
+   if (c->kind == C_TITLE || c->kind == C_METER || ![self visible:c]) return NO;
+   /* an open window takes the mouse, but for the buttons that open another and the six tracks' band, which it does not cover */
+   if (_setup >= 0 && c->section < S_VEL && c->kind != C_SETUP && c->kind != C_PATTERN && c->kind != C_WIN && c->r.origin.y < kBandY) return NO;
+   if ((c->kind == C_OBOX || c->kind == C_OKNOB) && [self ownOff:c->id]) return NO;
    return !((c->kind >= C_COPY && c->kind <= C_PASTE) || (c->kind >= C_PCOPY && c->kind <= C_PLOCKS)) || [self copyButtonShown:c];
 }
 - (int)hit:(NSPoint)pt {
@@ -2279,7 +2688,29 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _dragCtl = i;
       break;
    case C_SETUP: [self showSetup:_setup == c->id ? -1 : c->id]; break;
-   case C_LANES: _laneSet ^= 1; break;
+   case C_LANES: _laneSet = c->id; break;
+   case C_STRIP:   /* the host brings that track's editor in place of this one; a window of the track's own opens in it again */
+      if (c->id == _track) break;
+      if (_setup == W_JOY || _setup == W_ARP) { keepSetup = _setup; keepAt = CACurrentMediaTime(); }
+      mt_ui_show_track(_p, c->id);
+      break;
+   case C_ARP:
+      if (c->id == _track) { [self showSetup:_setup == W_ARP ? -1 : W_ARP]; break; }
+      keepSetup = W_ARP;
+      keepAt = CACurrentMediaTime();
+      mt_ui_show_track(_p, c->id);
+      break;
+   case C_WIN: [self showSetup:_setup == c->id ? -1 : c->id]; break;
+   case C_KIT: [self openKit:c]; return;   /* the editor may be gone */
+   case C_OSW: mt_ui_own_set(_p, c->id, !mt_ui_own(_p, c->id)); break;
+   case C_OBOX: case C_OKNOB:   /* a dial and a number start at their default by a double-click; a box of a list opens it at the release */
+      [self endOwnScroll];
+      if (e.clickCount == 2 && (c->kind == C_OKNOB || mt_ui_own_hi(_p, c->id) > 24)) { mt_ui_own_set(_p, c->id, mt_ui_own_def(_p, c->id)); break; }
+      _ownDrag = i;
+      _ownMoved = NO;
+      _ownValue = mt_ui_own(_p, c->id);
+      _ownLast = pt;
+      break;
    case C_TRACK: if (c->id != _track) mt_ui_show_track(_p, c->id); break;   /* the host brings that track's editor in place of this one */
    case C_MACHINE: [self openMachines:i]; break;
    case C_PATTERN: [self showSetup:_setup == 2 ? -1 : 2]; break;
@@ -2383,6 +2814,17 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    [self checkHolds];
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
    if (_pin >= 0) { [self movePin:pt]; return; }
+   if (_ownDrag >= 0) {   /* an own parameter: its range, or twenty steps of it, over 200 points */
+      const int k = _c[_ownDrag].id, hi = mt_ui_own_hi(_p, k);
+      const double delta = (_ownLast.y - pt.y) * fmax(hi, 20) / 200 * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1);
+      _ownLast = pt;
+      if (delta == 0) return;
+      if (!_ownMoved) { _ownMoved = YES; mt_ui_own_begin(_p, k); }
+      _ownValue = fmin(fmax(_ownValue + delta, 0), hi);
+      if ((int)lround(_ownValue) != mt_ui_own(_p, k)) mt_ui_own_set(_p, k, (int)lround(_ownValue));
+      [self tick:nil];
+      return;
+   }
    if (_dragCtl >= 0 && _c[_dragCtl].kind == C_TAB) {   /* a press on a tab selects whichever tab it slides onto */
       const int i = [self hit:pt];
       if (i >= 0 && _c[i].kind == C_TAB && _c[i].id != _tab) { _tab = _c[i].id; [self tick:nil]; }
@@ -2420,6 +2862,13 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_pin >= 0) {
       [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
       [self endPin:YES];
+   }
+   if (_ownDrag >= 0) {   /* an own parameter's box let go where it was pressed: the other of two, or its list */
+      const int i = _ownDrag, k = _c[i].id, hi = mt_ui_own_hi(_p, k);
+      const BOOL moved = _ownMoved;
+      [self endOwn];
+      if (!moved && _c[i].kind == C_OBOX && hi == 1) mt_ui_own_set(_p, k, !mt_ui_own(_p, k));
+      else if (!moved && _c[i].kind == C_OBOX && hi <= 24) [self openOwnList:i];
    }
    if (_dragCtl >= 0 && _c[_dragCtl].kind == C_PAD) {
       const int step = _c[_dragCtl].id;
@@ -2476,6 +2925,20 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    const int i = [self hit:[self convertPoint:e.locationInWindow fromView:nil]];
    if (i >= 0 && _c[i].kind == C_LEN) {
       [self moveLength:px * 62 / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1)];
+      return;
+   }
+   if (i >= 0 && (_c[i].kind == C_OKNOB || _c[i].kind == C_OBOX)) {   /* an own parameter: one scroll is one gesture, ended in tick */
+      const int k = _c[i].id, hi = mt_ui_own_hi(_p, k);
+      const double delta = px * fmax(hi, 20) / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1);
+      if (delta == 0 || _ownDrag >= 0) return;
+      if (_ownScroll != k) { [self endOwnScroll]; _ownScroll = k; _ownScrolled = NO; _ownScrollValue = mt_ui_own(_p, k); }
+      _ownScrollUntil = now + kScrollPause;
+      _ownScrollValue = fmin(fmax(_ownScrollValue + delta, 0), hi);
+      if ((int)lround(_ownScrollValue) != mt_ui_own(_p, k)) {
+         if (!_ownScrolled) { _ownScrolled = YES; mt_ui_own_begin(_p, k); }
+         mt_ui_own_set(_p, k, (int)lround(_ownScrollValue));
+      }
+      [self tick:nil];
       return;
    }
    if (_scrollDead || _dragRec) return;   /* one knob is held at a time */

@@ -14,20 +14,9 @@
  * is the one of the track EDIT TRACK names.
  * SPDX-License-Identifier: GPL-3.0-only */
 
-enum { SU_TRACKS = 2 * MK_TRACKS, SU_STRIDE = 256, SU_OWN = SU_TRACKS * SU_STRIDE };
+_Static_assert(SU_TRACKS == 2 * MK_TRACKS, "six tracks (mono_track_ui.h has SUPER's own parameters' numbers)");
+enum { SU_STRIDE = 256, SU_OWN = SU_TRACKS * SU_STRIDE };
 enum { SU_KITS = 128, SU_NO_KIT = 0xff, SU_SYSEX = 1 << 18, SU_SYSEX_OUT = MX_MESSAGE(MX_PATTERN_SIZE) };
-enum { SU_MACHINE, SU_OUT_AB, SU_OUT_CD, SU_OUT_EF, SU_INPUT, SU_PER,   /* a track's */
-       SU_ROUTING = SU_TRACKS * SU_PER, SU_EDIT, SU_AUTO,
-       SU_MULTI_CH, SU_MULTI_MODE, SU_SPLIT_KEY, SU_SPLIT_TRACK, SU_MENV, SU_POLY = SU_MENV + 4, SU_TRIG_POS,
-       SU_PORTA = SU_TRIG_POS + SU_TRACKS, SU_LEGATO = SU_PORTA + SU_TRACKS,   /* KIT > TRIG: PORTAMENTO, then LEGATO AMP, FILT, LFO, six of each */
-       SU_MUTE = SU_LEGATO + 3 * SU_TRACKS,
-       SU_PAT_BANK = SU_MUTE + SU_TRACKS, SU_PAT_NUMBER, SU_PAT_NOW, SU_PAT_LINK,
-       SU_TR, SU_TR_TRACK = SU_TR + 1, SU_TR_SCALE = SU_TR_TRACK + SU_TRACKS, SU_TR_KEY = SU_TR_SCALE + SU_TRACKS,   /* TRANSPOSE: the pattern's, then six of each */
-       SU_JOY = SU_TR_KEY + SU_TRACKS,   /* KIT ASSIGN's joystick, 26 a track: JOY R, L, U, D x two rows x PAGE, DEST, ADD, then MIRR R/L and U/D */
-       SU_JOY_PER = 26, SU_JOY_MIRR = 24, SU_SWING = SU_JOY + SU_JOY_PER * SU_TRACKS,
-       SU_ARP,   /* the arpeggiators, nine a track: MODE, SPD, PLAY, OJMP, RNGE, LEN, TRIG AMP, TRIG FILT, TRIG LFO */
-       SU_ARP_PER = 9, SU_PARAMS = SU_ARP + SU_ARP_PER * SU_TRACKS };
-enum { A_MODE, A_SPD, A_PLAY, A_OJMP, A_RNGE, A_LEN, A_TRIG };
 /* A pattern's settings that are not a track's steps, one byte each: TRANSPOSE's nineteen in the parameters' order, then
  * the swing amount, then the arpeggiators' nine a track. A pattern's record in a state: the first twenty, the six tracks'
  * swing masks, their slide masks, the arpeggiators' settings, and their rhythm and offset tracks of 16 bytes. */
@@ -75,6 +64,10 @@ typedef struct {
    _Atomic uint64_t value[SU_PARAMS];
    _Atomic bool changed;              /* a machine or EDIT TRACK changed: the host rescans, the editor follows */
    _Atomic uint8_t told;              /* tracks whose MACHINE the editor set: the host is told as of a knob, begin, value, end */
+   _Atomic uint8_t own_flag[SU_PARAMS];   /* the editor's moves of SUPER's own parameters, as a track's ui_flag */
+   _Atomic bool own_any;              /* one of them is set */
+   bool own_open[SU_PARAMS];          /* its gesture is open at the host (the thread that flushes) */
+   _Atomic uint32_t meter[SU_TRACKS][2];   /* each track's largest output sample since the editor last looked */
    /* main thread */
    int shown;                         /* the track whose editor is open */
    bool gui, hidden;                  /* hidden: the host hid the editor and has not shown it since */
@@ -842,6 +835,11 @@ static void su_block(Super *u) {
    w[0][39] = u->six.a.track[MK_TRACKS - 1]->pitch;
    w[MK_TRACKS][39] = u->six.b.track[MK_TRACKS - 1]->pitch;
    m6_block(&u->six, (const int32_t (*)[MT_WORDS])w, u->adc, bus);
+   for (int t = 0; t < SU_TRACKS; ++t)   /* each track's level, for the editor's meters */
+      for (int c = 0; c < 2; ++c) {
+         const uint32_t pk = (uint32_t)(t < MK_TRACKS ? &u->six.b : &u->six.a)->peak[t % MK_TRACKS][c];
+         if (pk > atomic_load_explicit(&u->meter[t][c], memory_order_relaxed)) atomic_store_explicit(&u->meter[t][c], pk, memory_order_relaxed);
+      }
 #ifdef MT_CHECK
    if (mt_super_hook) mt_super_hook((const int32_t (*)[MT_WORDS])w, u->adc, (const int32_t (*)[MK_BUS])bus);
 #endif
@@ -897,6 +895,25 @@ static void su_ui_flush(Super *u, const clap_output_events_t *out) {
           || !push_gesture(out, CLAP_EVENT_PARAM_GESTURE_END, (int)id)) return;   /* a full queue: again at the next flush */
       atomic_fetch_and_explicit(&u->told, (uint8_t)~(1u << t), memory_order_acq_rel);
    }
+   if (atomic_exchange_explicit(&u->own_any, false, memory_order_acq_rel))   /* the editor's moves of SUPER's own parameters, as ui_flush has a track's */
+      for (int k = 0; k < SU_PARAMS; ++k) {
+         const unsigned seen = atomic_load_explicit(&u->own_flag[k], memory_order_acquire);
+         if (!(seen & (UI_TOUCH | UI_DIRTY)) && ((seen & UI_WANT) != 0) == u->own_open[k]) continue;
+         const unsigned f = atomic_fetch_and_explicit(&u->own_flag[k], (uint8_t)UI_WANT, memory_order_acq_rel);
+         const clap_id id = (clap_id)(SU_OWN + k);
+         bool ok = true;
+         if (!u->own_open[k]) u->own_open[k] = ok = push_gesture(out, CLAP_EVENT_PARAM_GESTURE_BEGIN, (int)id);
+         if (ok && (f & UI_DIRTY)) {
+            const clap_event_param_value_t e = {{sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, id, NULL, -1, -1, -1, -1, su_value(u, k)};
+            ok = out->try_push(out, &e.header);
+         }
+         if (ok && !(f & UI_WANT) && (ok = push_gesture(out, CLAP_EVENT_PARAM_GESTURE_END, (int)id))) u->own_open[k] = false;
+         if (!ok) {   /* a full queue: again at the next flush */
+            atomic_fetch_or_explicit(&u->own_flag[k], (uint8_t)(f & (UI_TOUCH | UI_DIRTY)), memory_order_acq_rel);
+            atomic_store_explicit(&u->own_any, true, memory_order_release);
+            return;
+         }
+      }
    for (int i = 0; i < 3; ++i) {   /* a track's own pattern parameter became SUPER's */
       if (!(atomic_load_explicit(&u->pat_told, memory_order_acquire) >> i & 1)) continue;
       const clap_id id = (clap_id)(SU_OWN + SU_PAT_BANK + i);
@@ -1655,6 +1672,44 @@ void mt_ui_set_machine(const clap_plugin_t *p, int m) {
    su_set(u, SU_PER * (s->base / SU_STRIDE) + SU_MACHINE, m);
    atomic_fetch_or_explicit(&u->told, (uint8_t)(1u << (s->base / SU_STRIDE)), memory_order_acq_rel);
    ui_request_flush(s);
+}
+/* SUPER's own parameters from a track's editor. A joystick row's DEST reads as the parameter it is, by its PAGE, as VEL's and KEY's do. */
+int mt_ui_own_hi(const clap_plugin_t *p, int k) { const Plugin *s = p->plugin_data; return s->super && k >= 0 && k < SU_PARAMS ? (int)su_hi(k) : 0; }
+int mt_ui_own_def(const clap_plugin_t *p, int k) { const Plugin *s = p->plugin_data; return s->super && k >= 0 && k < SU_PARAMS ? (int)su_def(k) : 0; }
+int mt_ui_own(const clap_plugin_t *p, int k) { const Plugin *s = p->plugin_data; return s->super && k >= 0 && k < SU_PARAMS ? (int)lrint(su_value(s->super, k)) : 0; }
+static void su_own_flag(const Plugin *s, int k, unsigned set, unsigned clear) {
+   Super *u = s->super;
+   if (!u || k < 0 || k >= SU_PARAMS) return;
+   if (set) atomic_fetch_or_explicit(&u->own_flag[k], (uint8_t)set, memory_order_acq_rel);
+   if (clear) atomic_fetch_and_explicit(&u->own_flag[k], (uint8_t)~clear, memory_order_acq_rel);
+   atomic_store_explicit(&u->own_any, true, memory_order_release);
+   ui_request_flush(s);
+}
+void mt_ui_own_begin(const clap_plugin_t *p, int k) { su_own_flag(p->plugin_data, k, UI_WANT | UI_TOUCH, 0); }
+void mt_ui_own_end(const clap_plugin_t *p, int k) { su_own_flag(p->plugin_data, k, 0, UI_WANT); }
+void mt_ui_own_set(const clap_plugin_t *p, int k, int v) {
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   if (!u || k < 0 || k >= SU_PARAMS) return;
+   if (k % SU_PER == SU_MACHINE && k < SU_ROUTING) return;   /* a machine is mt_ui_set_machine's */
+   su_set(u, k, v);
+   su_own_flag(s, k, UI_DIRTY, 0);
+}
+void mt_ui_own_text(const clap_plugin_t *p, int k, int v, char *out, uint32_t cap) {
+   const Plugin *s = p->plugin_data;
+   const Super *u = s->super;
+   *out = 0;
+   if (!u || k < 0 || k >= SU_PARAMS) return;
+   const int j = su_joy(k);
+   if (j >= 0 && j < SU_JOY_MIRR && j % 3 == 1)   /* DEST: named by the track's machine and the row's PAGE */
+      text_of(u->track[(k - SU_JOY) / SU_JOY_PER], P_ASSIGN + 1, v, su_value(u, k - 1), out, cap);
+   else su_params_to_text(&u->plugin, (clap_id)(SU_OWN + k), v, out, cap);
+}
+void mt_ui_meter(const clap_plugin_t *p, float peak[SU_TRACKS][2]) {
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   for (int t = 0; t < SU_TRACKS; ++t)
+      for (int c = 0; c < 2; ++c) peak[t][c] = u ? (float)atomic_exchange_explicit(&u->meter[t][c], 0, memory_order_relaxed) / 8388608.0f : 0;
 }
 /* A .syx file's bytes, from the editor: every message of the unit's in it is taken as from MIDI; how many were. A file
  * of one kit is that kit to play: it is loaded too. With more, the kit being played is loaded again if it was among
