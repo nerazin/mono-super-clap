@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_17_0
+#define MTEditorView MonoSuperEditorView_0_17_1
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -375,6 +375,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSPoint _ownLast;
    int _winSeen;        /* what an open window's headings were drawn by (JOY: its two MIRR) */
    BOOL _listPress;     /* the press that opened the list is still down: let go on a line, it picks it, as a menu */
+   NSRect _listFrom;    /* what was pressed to open it: let go there, the list stays open, for a click on a line */
+   NSPoint _listAt;     /* and where: let go without a move, it stays open too, though a line may lie under the pointer (an LFO's list opens over its value) */
    BOOL _rhythmDrag;    /* a drag draws offsets in the rhythm and offset track */
    int _ownScroll;      /* the own parameter a scroll turns, or -1: one gesture, ended in tick */
    BOOL _ownScrolled;
@@ -868,7 +870,7 @@ static BOOL ownSigned(int k) {
    drawText(c->label, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 6.5, c->r.size.width, 13), 9.5, NSFontWeightSemibold,
             on ? C(DARK, 1) : C(TEXT, mute ? 0.55 : 0.85), NSTextAlignmentCenter);
 }
-/* A value in a box: a list's entry (a click opens the list), one of two (a click takes the other), or a number (dragged). */
+/* A value in a box: a list's entry (a press opens the list, as a menu), one of two (a click takes the other), or a number (dragged). */
 - (void)drawOwnBox:(const Ctl *)c index:(int)i {
    const int k = c->id;
    const BOOL off = [self ownOff:k], open = _list == i || _ownDrag == i, lit = k == SU_POLY && mt_ui_own(_p, k);   /* POLY on changes what all six do */
@@ -1030,6 +1032,7 @@ static BOOL ownSigned(int k) {
    _listNow = _listRow = mt_ui_own(_p, k);
    [self endScroll];
    _listBox = NSMakeRect(fmin(fmax(NSMidX(c->r) - w / 2, 4), MT_GUI_W - 4 - w), fmax(y, 4), w, h);
+   _listFrom = c->r;
    [self setHover:-1];
    [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
 }
@@ -1438,6 +1441,7 @@ static const CGFloat kListRow = 18;
    const int n = (int)_info[_listId].max_value + 1;
    const CGFloat y = NSMinY([self valueBox:c]) - _listNow * kListRow;
    _listBox = NSMakeRect(NSMidX(c->r) - 32, fmin(fmax(y, 4), MT_GUI_H - 4 - n * kListRow), 64, n * kListRow);
+   _listFrom = [self valueArea:c];
    [self setHover:-1];
    [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
 }
@@ -1452,6 +1456,7 @@ static const CGFloat kListRow = 18;
    _listNow = _listRow = mt_ui_machine(_p);
    [self endScroll];
    _listBox = NSMakeRect(NSMidX(b) - 60, fmin(NSMaxY(b) + 6, MT_GUI_H - 4 - n * kListRow), 120, n * kListRow);   /* twenty-two lines: kept inside the editor */
+   _listFrom = b;
    [self setHover:-1];
    [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
    [self setNeedsDisplayInRect:NSInsetRect(_c[i].r, -3, -3)];
@@ -2764,8 +2769,9 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    }
    case C_KIT: [self openKit:c]; return;   /* the editor may be gone */
    case C_OSW: mt_ui_own_set(_p, c->id, !mt_ui_own(_p, c->id)); break;
-   case C_OBOX: case C_OKNOB:   /* a dial and a number start at their default by a double-click; a box of a list opens it at the release */
+   case C_OBOX: case C_OKNOB:   /* a dial and a number start at their default by a double-click; a box of a list opens it, as a menu: held and let go on a line, it picks it */
       [self endOwnScroll];
+      if (c->kind == C_OBOX && mt_ui_own_hi(_p, c->id) >= 2 && mt_ui_own_hi(_p, c->id) <= 24) { [self openOwnList:i]; _listPress = YES; _listAt = pt; break; }
       if (e.clickCount == 2 && (c->kind == C_OKNOB || mt_ui_own_hi(_p, c->id) > 24)) { mt_ui_own_set(_p, c->id, mt_ui_own_def(_p, c->id)); break; }
       _ownDrag = i;
       _ownMoved = NO;
@@ -2773,7 +2779,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _ownLast = pt;
       break;
    case C_TRACK: if (c->id != _track) mt_ui_show_track(_p, c->id); break;   /* the host brings that track's editor in place of this one */
-   case C_MACHINE: [self openMachines:i]; _listPress = YES; break;   /* held and let go on a line, it picks it */
+   case C_MACHINE: [self openMachines:i]; _listPress = YES; _listAt = pt; break;   /* held and let go on a line, it picks it */
    case C_PATTERN: [self showSetup:_setup == 2 ? -1 : 2]; break;
    case C_CLOSE: [self showSetup:-1]; break;
    case C_PCHANGE: mt_ui_set(_p, P_PAT_NOW, c->id); break;
@@ -2848,7 +2854,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       if (mt_ui_unused(_p, ident)) return;
       [self endScroll];
       const BOOL lockEdit = [self held] && ident < UI_LOCKS, rec = [self turns:ident];
-      if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:c])) { if ([self listed:ident]) [self openList:i]; else [self openField:i]; return; }   /* the editor may be gone */
+      if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:c])) { if ([self listed:ident]) { [self openList:i]; _listPress = YES; _listAt = pt; } else [self openField:i]; return; }   /* the editor may be gone; a list's press, held and let go on a line, picks it */
       if (!NSPointInRect(pt, [self boxOf:c])) return;
       if (e.clickCount == 2 && !lockEdit) {
          if (rec) mt_ui_rec_turn(_p, ident, _info[ident].default_value);
@@ -2928,10 +2934,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (void)mouseUp:(NSEvent *)e {
    if (_listPress) {   /* let go on a line: it is picked; on the button that opened the list: the list stays, for a click; elsewhere: nothing */
       const NSPoint at = [self convertPoint:e.locationInWindow fromView:nil];
-      const int k = _list >= 0 ? [self listRowAt:at] : -1;
+      const BOOL still = hypot(at.x - _listAt.x, at.y - _listAt.y) < 3;   /* a click: the list stays, whatever lies under the pointer */
+      const int k = _list >= 0 && !still ? [self listRowAt:at] : -1;
       _listPress = NO;
       if (k >= 0) { [self pick:k]; return; }   /* the editor may be made anew */
-      if (_list >= 0 && !NSPointInRect(at, [self boxOf:&_c[_list]])) [self closeList];
+      if (_list >= 0 && !still && !NSPointInRect(at, _listFrom)) [self closeList];
       else if (_list >= 0) { _listRow = _listNow; [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)]; }
       [self tick:nil];
       return;
@@ -2945,12 +2952,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
       [self endPin:YES];
    }
-   if (_ownDrag >= 0) {   /* an own parameter's box let go where it was pressed: the other of two, or its list */
+   if (_ownDrag >= 0) {   /* an own parameter's box of two let go where it was pressed: the other */
       const int i = _ownDrag, k = _c[i].id, hi = mt_ui_own_hi(_p, k);
       const BOOL moved = _ownMoved;
       [self endOwn];
       if (!moved && _c[i].kind == C_OBOX && hi == 1) mt_ui_own_set(_p, k, !mt_ui_own(_p, k));
-      else if (!moved && _c[i].kind == C_OBOX && hi <= 24) [self openOwnList:i];
    }
    if (_dragCtl >= 0 && _c[_dragCtl].kind == C_PAD) {
       const int step = _c[_dragCtl].id;

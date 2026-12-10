@@ -189,13 +189,16 @@ Windows open over the LFO page, as VEL's and KEY's do, and close by their cross,
 - **MULTI TRIG**: MULTI ENV's ATK, DEC, SUS and REL, the split's key and track, the channel and the mode.
 
 JOY's and ARP's windows are one track's: they stay open when another track's cell is clicked, and show that
-track's. A value in a box is a list's entry (a click opens the list), one of two (a click takes the other), or a
+track's. A value in a box is a list's entry (a press opens the list), one of two (a click takes the other), or a
 number (dragged up and down, or scrolled; a double-click is its default). A dial turns on its dial alone, as a
 track's knob; a double-click is its default. Each change is told to the host as a knob's, so it can be undone and
 recorded as automation. These own controls take no locks, no modulation and no typed values.
 
-**The machine's name** opens the list of machines as a menu does (since 0.17.0): a click opens it and a click on a
-line picks, or the press is held, dragged to a line and let go there.
+**Every list works as a menu does**: a click opens it and a click on a line picks, or the press is held, dragged to
+a line and let go there; let go elsewhere, nothing is picked. The machine's name does so since 0.17.0; the boxes'
+lists (IN, ROUTING, AUTO CH, an arpeggiator's MODE and PLAY, TRIG POS, SCALE, KEY and the rest) and the LFOs' TRIG
+and WAVE (whose list a double-click on the value opens: hold its second press) since 0.17.1. A box of a list is no
+longer dragged to change it; a scroll still turns it.
 
 **KIT**, where the track buttons were, shows the number of the kit being played; a press opens the menu of the
 unit's memory: Load Kit…, Save Kit As…, Import SysEx…, Export Kit as SysEx…, Export Pattern as SysEx… (the size
@@ -498,6 +501,9 @@ place on the editor: steps switched by their cells, offsets drawn in a lane. The
 press: held, dragged to a machine and let go. Tested off screen (the steps through the pattern's dump, the undo
 steps, the list's press); how the arpeggiator plays an offset was checked against the OS before (0.11.0), not again;
 not opened in a host.
+
+0.17.1: the other lists work by one press too, as the machines' does: the boxes' lists and the LFOs' TRIG and WAVE.
+Tested off screen; not opened in a host.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

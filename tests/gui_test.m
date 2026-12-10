@@ -2420,6 +2420,33 @@ int main(int argc, char **argv) {
          pickLine(4);
          flush();
          CHECK(listOn() < 0 && own(SU_PER * 2 + SU_INPUT) == 4 && begins == 1 && values == 1 && ends == 1, "BUS AB picked: %g, %d %d %d", own(SU_PER * 2 + SU_INPUT), begins, values, ends);
+         {  /* 0.17.1: every list as a menu. IN's: pressed, dragged to a line and let go there, the line is picked */
+            mouse(NSEventTypeLeftMouseDown, sx(2) + 88, sy + 69, 0, 1);
+            CHECK(listOn() >= 0 && listNow() == 4, "the press opens IN's list: on %d, ticked %d", listOn(), listNow());
+            const NSRect b = listBox();
+            mouse(NSEventTypeLeftMouseDragged, NSMidX(b), NSMinY(b) + 18 * 2 + 9, 0, 1);
+            CHECK(listRow() == 2, "the line under the pointer is lit: %d", listRow());
+            mouse(NSEventTypeLeftMouseUp, NSMidX(b), NSMinY(b) + 18 * 2 + 9, 0, 1);
+            CHECK(listOn() < 0 && own(SU_PER * 2 + SU_INPUT) == 2, "let go on INP B: %g", own(SU_PER * 2 + SU_INPUT));
+            mouse(NSEventTypeLeftMouseDown, sx(2) + 88, sy + 69, 0, 1);
+            mouse(NSEventTypeLeftMouseDragged, 600, 300, 0, 1);
+            mouse(NSEventTypeLeftMouseUp, 600, 300, 0, 1);
+            CHECK(listOn() < 0 && own(SU_PER * 2 + SU_INPUT) == 2, "let go off the list: closed, nothing picked: %g", own(SU_PER * 2 + SU_INPUT));
+            /* an LFO's TRIG, whose list a double-click on its value opens: the second press held, dragged and let go on a line */
+            const CGFloat tx = kx(4, 2), ty = 52 + 87;
+            click(tx, ty);
+            mouse(NSEventTypeLeftMouseDown, tx, ty, 0, 2);
+            CHECK(listOn() >= 0, "TRIG's list at the double-click's second press");
+            const NSRect l = listBox();
+            mouse(NSEventTypeLeftMouseDragged, NSMidX(l), NSMinY(l) + 18 * 2 + 9, 0, 2);
+            mouse(NSEventTypeLeftMouseUp, NSMidX(l), NSMinY(l) + 18 * 2 + 9, 0, 2);
+            CHECK(listOn() < 0 && val(2 * 256 + P_LFO + 2) == 2, "let go on HOLD: %g", val(2 * 256 + P_LFO + 2));
+            dbl(tx, ty);   /* a plain double-click still leaves it open for a click on a line */
+            CHECK(listOn() >= 0, "the list after a double-click");
+            pickLine(0);
+            CHECK(listOn() < 0 && val(2 * 256 + P_LFO + 2) == 0, "FREE by a click: %g", val(2 * 256 + P_LFO + 2));
+            flush();
+         }
          /* the unit's own cell: ROUTING's list, POLY and PATTERNS one of two */
          click(1228 + 58, sy + 16);
          CHECK(listOn() >= 0 && listBox().size.height == 3 * 18, "ROUTING's list");
