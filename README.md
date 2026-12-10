@@ -431,6 +431,13 @@ their tables (above). A kit's track with one of them loads as that machine. Thei
 was compared alone with the firmware; here the tracks were (the table below). The editor's list has 22 machines, each
 with an icon. Not opened in a host.
 
+0.15.1: four fixes Mono Extra had, each found there against the emulated unit. While a key from outside is held on a
+track, its sequencer sends none of its steps' notes and trigs (the unit's clock routine). A pattern's dump carries the
+count of its lock slots (+0x556), which the unit's own lock routines count by: without it a pattern sent to a unit could
+lose locks at its next edit there. An arpeggiator's OJMP goes to 15 (it has four bits; a dump's value above 7 was cut).
+A page filled from a lower one as a pattern grows takes the track's swing and slide steps with it. The pattern dumps
+were compared with the main OS again (900 patterns, 0 differ); the page fill has no test of its own. Not opened in a host.
+
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
 voice allocator. A note sent on by AUTO TRACK or MULTI TRIG reaches the allocator whatever its track, as on the unit.

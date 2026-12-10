@@ -1397,6 +1397,8 @@ int main(int argc, char **argv) {
       for (int i = 0; i < 16; i += 2) b[XP_PITCH + i] = 60;
       b[XP_SLOTS + 1] = 1 << 5;        /* its VOL locked, slot 0: 0 on step 3, the render's second note */
       b[XP_LOCKS + 2] = 0;
+      b[XP_LOCKS - 1] = 1;             /* one slot taken, as the unit counts them at +0x556 */
+      b[XP_ARP_PLAY + 3] = 2 | 12 << 3; /* track 4's OJMP 12: four bits */
       b[XP_KIT] = 9;
       b[XP_TR_TRACK] = 12;
       b[XP_AMOUNT + 3] = 20;
@@ -1405,6 +1407,10 @@ int main(int argc, char **argv) {
       pat_send(p, 5, b);
       pat_of(p, 5, got);
       CHECK(!memcmp(b, got, MX_PATTERN_SIZE), "a pattern received comes back byte for byte");
+      got[XP_LOCKS - 1] = 0;
+      pat_send(p, 5, got);
+      pat_of(p, 5, got);
+      CHECK(got[XP_LOCKS - 1] == 1, "the count of lock slots taken is written (+0x556): %d", got[XP_LOCKS - 1]);
       command(p, MX_LOAD_PATTERN, 5);
       CHECK(get(p, OWN + PAT_BANK) == 0 && get(p, OWN + PAT_NUMBER) == 5 && get(p, T(3, NUMBER)) == 5, "LOAD PATTERN: number %g", get(p, OWN + PAT_NUMBER));
       set(p, OWN + SPLIT_KEY, 60);   /* a flush: the parameters show the pattern's settings */
@@ -1414,6 +1420,17 @@ int main(int argc, char **argv) {
       render(p, 0, -1, 0);
       CHECK(loud() == 1 && energy(0, 0, 8000) > 100 * energy(0, 12000, 20000), "it plays on track 1, the first note and not the locked second: outputs %x, %g then %g", loud(), energy(0, 0, 8000), energy(0, 12000, 20000));
       const double whole = rms(0);
+      CHECK(get(p, OWN + ARP + ARP_PER * 3 + 3) == 12, "OJMP has four bits: %g", get(p, OWN + ARP + ARP_PER * 3 + 3));
+      b[XP_LOCKS + 2] = 127;   /* the second note heard, */
+      pat_send(p, 5, b);
+      p->reset(p);
+      render(p, 0, -1, 0);
+      const double second = energy(0, 12000, 20000);
+      p->reset(p);
+      render(p, 0, 60, 0);   /* and with a key from outside held on the track: the sequencer's notes wait (0x2c02aa) */
+      CHECK(second > 1e-4 && energy(0, 12000, 20000) < second / 100, "a key held on the track: its sequencer sends nothing: %g, was %g", energy(0, 12000, 20000), second);
+      note_off(p, 0, 60);
+      b[XP_LOCKS + 2] = 0;
       b[XP_LOCKS] = 0;   /* VOL 0 on the first note too */
       b[XP_TR_TRACK] = 5;
       pat_send(p, 5, b);

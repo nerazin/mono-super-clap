@@ -141,7 +141,7 @@ static double su_value(const Super *u, int k) { return bits_to(atomic_load_expli
 static double su_hi(int k) {
    const int j = su_joy(k);
    if (k == SU_SWING) return 30;   /* 50% to 80% */
-   if (k >= SU_ARP) { static const unsigned char hi[SU_ARP_PER] = {3, 95, 4, 7, 8, 15, 1, 1, 1}; return hi[su_arp(k)]; }
+   if (k >= SU_ARP) { static const unsigned char hi[SU_ARP_PER] = {3, 95, 4, 15 /* OJMP's four bits (seen on the unit) */, 8, 15, 1, 1, 1}; return hi[su_arp(k)]; }
    if (j >= 0) return j >= SU_JOY_MIRR ? 1 : j % 3 == 0 ? 8 : j % 3 == 1 ? 7 : 127;
    return k >= SU_ROUTING ? su_own_hi[k - SU_ROUTING] : k % SU_PER == SU_MACHINE ? MT_MACHINES - 1 : k % SU_PER == SU_INPUT ? 6 : 1;
 }
@@ -371,7 +371,7 @@ static void su_pat_take(Super *u, int k, const uint8_t *b) {
       a[A_MODE] = (int8_t)(b[XP_ARP_MODE + t] & 3);
       a[A_SPD] = (int8_t)(b[XP_ARP_SPEED + t] > 95 ? 95 : b[XP_ARP_SPEED + t]);
       a[A_PLAY] = (int8_t)(play > 4 ? 4 : play);
-      a[A_OJMP] = (int8_t)(b[XP_ARP_PLAY + t] >> 3 & 7);
+      a[A_OJMP] = (int8_t)(b[XP_ARP_PLAY + t] >> 3 & 15);
       a[A_RNGE] = (int8_t)(b[XP_ARP_RANGE + t] > 8 ? 8 : b[XP_ARP_RANGE + t]);
       a[A_LEN] = (int8_t)(b[XP_ARP_LENGTH + t] < 1 ? 0 : b[XP_ARP_LENGTH + t] > 16 ? 15 : b[XP_ARP_LENGTH + t] - 1);
       for (int i = 0; i < 3; ++i) a[A_TRIG + i] = (int8_t)(b[XP_ARP_TRIGS + t] >> i & 1);
@@ -465,6 +465,7 @@ static void su_pat_give(const Super *u, int k, uint8_t *b) {
    b[XP_TR] = (uint8_t)atomic_load_explicit(&u->scene[k][0], memory_order_relaxed);
    memset(b + XP_AMOUNT, 0, 3);
    b[XP_AMOUNT + 3] = (uint8_t)atomic_load_explicit(&u->scene[k][SU_SCENE_V10 - 1], memory_order_relaxed);
+   b[XP_LOCKS - 1] = (uint8_t)slot;   /* how many slots are taken (+0x556): the unit's lock routines count by it (seen on the unit) */
    /* the unit's pattern always names a kit: one that names none here goes out with the kit being played, which leaves the kit alone when it comes back */
    b[XP_KIT] = atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed) != SU_NO_KIT ? atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed) : u->kit_at;
 }
@@ -1049,6 +1050,16 @@ static bool su_slide(void *super, const Plugin *s, int step, int *amount, uint64
 }
 static int su_seq_pitch(void *super, const Plugin *s, int note) { return m6_moved(&((Super *)super)->cpu, s->base / SU_STRIDE, note); }
 static bool su_muted(void *super, const Plugin *s) { return ((Super *)super)->cpu.mute[s->base / SU_STRIDE] != 0; }
+/* Keys from outside are down on the track (0x2c02aa): its sequencer's notes and trigs wait (seq_step). */
+static bool su_keys_held(void *super, const Plugin *s) { return ((Super *)super)->cpu.keys[s->base / SU_STRIDE] != 0; }
+/* A track's page was filled from a lower one as the pattern grew (0x23cb3a): the page's steps of its swing and slide
+ * tracks are ORed in too (seen on the unit). */
+static void su_page_filled(void *super, const Plugin *s, int src, int dst) {
+   Super *u = super;
+   const int k = atomic_load_explicit(&s->ui.cur, memory_order_relaxed), t = s->base / SU_STRIDE;
+   atomic_fetch_or(&u->swing[k][t], (atomic_load(&u->swing[k][t]) >> (16 * src) & 0xffff) << (16 * dst));
+   atomic_fetch_or(&u->slide[k][t], (atomic_load(&u->slide[k][t]) >> (16 * src) & 0xffff) << (16 * dst));
+}
 static bool su_arp_set(void *super, const Plugin *s) { const MonoSixHost *c = &((Super *)super)->cpu; return c->arp_set[c->pattern][s->base / SU_STRIDE].mode != 0; }
 
 /* A parameter event goes to its track with the track's own id; a note where the unit's handler sends it. */
