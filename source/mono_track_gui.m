@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_14_0
+#define MTEditorView MonoSuperEditorView_0_15_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES, C_MAX = 160 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
@@ -264,6 +264,19 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    case 15:                                                                   /* VO-6: a voice's formants */
       curve(^(double x) { return 14 - 11.5 * exp(-pow((x - 0.2) / 0.08, 2)) - 8 * exp(-pow((x - 0.52) / 0.07, 2)) - 4.5 * exp(-pow((x - 0.82) / 0.06, 2)); });
       break;
+   case 16: m(0, 14); l(0, 2); l(3, 2); l(3, 14); l(9, 14); l(9, 2); l(15, 2); l(15, 14); l(18, 14); l(18, 2); l(26, 2); l(26, 14); break;   /* SID 6581: a pulse whose width moves */
+   case 17: curve(^(double x) { return 8 - 4 * sin(2 * M_PI * x) - 2.5 * sin(6 * M_PI * x); }); break;   /* DPRO WAVE: one cycle of a waveform */
+   case 18:                                                                   /* DPRO BBOX: a drum's hit */
+      curve(^(double x) { return 8 - 7 * exp(-4 * x) * sin(2 * M_PI * 7 * x); });
+      break;
+   case 19:                                                                   /* DPRO DDRW: two waveforms */
+      curve(^(double x) { return 4.5 - 3 * sin(2 * M_PI * x) - 1.2 * sin(6 * M_PI * x); });
+      curve(^(double x) { return 11.5 - 3 * sin(2 * M_PI * x) + 1.2 * sin(4 * M_PI * x); });
+      break;
+   case 20:                                                                   /* DPRO DENS: a chord of waveforms */
+      for (int k = 0; k < 3; ++k) curve(^(double x) { return 3 + 5 * k - 1.3 * sin(2 * M_PI * (2 + k) * x) - 0.8 * sin(6 * M_PI * (2 + k) * x); });
+      break;
+   case 21: m(0, 8); l(26, 8); break;                                         /* GND GND: nothing */
    }
    b.lineWidth = width;
    b.lineJoinStyle = NSLineJoinStyleRound;
@@ -1010,7 +1023,7 @@ static const CGFloat kListRow = 18;
    _listSteps = 0;
    _listNow = _listRow = mt_ui_machine(_p);
    [self endScroll];
-   _listBox = NSMakeRect(NSMidX(b) - 60, NSMaxY(b) + 6, 120, n * kListRow);
+   _listBox = NSMakeRect(NSMidX(b) - 60, fmin(NSMaxY(b) + 6, MT_GUI_H - 4 - n * kListRow), 120, n * kListRow);   /* twenty-two lines: kept inside the editor */
    [self setHover:-1];
    [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
    [self setNeedsDisplayInRect:NSInsetRect(_c[i].r, -3, -3)];

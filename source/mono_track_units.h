@@ -54,6 +54,12 @@ static MuKind mu_kind(int machine, int id) {
       {MU_CNTR, MU_DEP_PH, MU_SPD, MU_MIX, MU_FB_PH, MU_WID, 0, MU_INP},                      /* PHASER */
       {MU_DEL_FL, MU_DEP_FL, MU_SPD, MU_MIX, MU_FB_FL, MU_WID, 0, MU_INP},                    /* FLANGER */
       {0, 0, 0, 0, 0, 0, 0, MU_TUNE},                                                         /* VO-6 */
+      {0, 0, 0, 0, 0, 0, 0, MU_TUNE},                                                         /* SID: Mono Extra's five have their knobs as the unit's numbers and lists */
+      {0, 0, 0, 0, 0, 0, 0, MU_TUNE},                                                         /* WAVE */
+      {0},                                                                                    /* BBOX: no TUNE */
+      {0, 0, 0, 0, 0, 0, 0, MU_TUNE},                                                         /* DDRW */
+      {0, 0, 0, 0, 0, MU_MIX, MU_CHRW, MU_TUNE},                                              /* DENS: ENS's chorus */
+      {0},                                                                                    /* GND GND: no knobs */
    };
    return (MuKind)kind[machine][id];
 }

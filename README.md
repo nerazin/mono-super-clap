@@ -10,10 +10,20 @@ The DSP is a fixed-point C port of Monomachine OS 1.32B, written from its
 DSP56300 kernels and machines. The LFOs, knob smoothing and sequencer are a
 port of its main-CPU code. Both were checked against that code running in
 emulators. No firmware code is in this repository. Its tables are generated
-from formulas at start-up, except the oscillators' band-limited impulse (515
-words, used by SWAVE and RINGMOD), which no formula reproduces and which is
-copied from the firmware (the same table Mono Ringmod, Mono SWAVE and Mono
-Track ship).
+from formulas at start-up, except these, which are data no formula makes and
+are copied from the unit (the same as in Mono Extra):
+
+- the oscillators' band-limited impulse (515 words, used by SWAVE and
+  RINGMOD), as in Mono Track, Mono SWAVE and Mono Ringmod;
+- SID's combined waveform, the one its WAVE calls MIX (4096 bytes,
+  `source/cores/mono_sid_mix.h`);
+- DPRO WAVE's waveform memory and BBOX's 24 drum samples (71,520 words,
+  `source/cores/mono_dpro_rom.h`);
+- the factory Digibank, the 64 waveforms DDRW and DENS play (131,072 words,
+  `source/cores/mono_dpro_bank.h`);
+- the interpolator DDRW and DENS read their waves through (81 words of its
+  kernel and five that say how its steps were rounded: `dp_kern`, `dp_step`
+  in `source/cores/mono_dpro.h`).
 
 The code began as [Mono Track](https://github.com/nerazin/mono-track-clap)
 0.25.0, where each track is a plug-in of its own and the six-track one is
@@ -25,7 +35,8 @@ here.
 ## Controls
 
 - **Tracks 1-3 and 4-6 are two groups**, as the unit has two DSPs of three tracks.
-- **MACHINE** (per track): GND SIN, GND NOIS, SWAVE SAW, SWAVE PULS, SWAVE ENS, FM+ STAT, FM+ PAR, FM+ DYN, VO-6, and
+- **MACHINE** (per track): GND SIN, GND NOIS, SWAVE SAW, SWAVE PULS, SWAVE ENS, FM+ STAT, FM+ PAR, FM+ DYN, VO-6,
+  SID 6581, DPRO WAVE, DPRO BBOX, DPRO DDRW, DPRO DENS, GND GND (since 0.15.0, below), and
   the FX machines THRU, REVERB, CHORUS, DYNAMIX, RINGMOD, PHASER and FLANGER. A new machine is assigned as the unit
   assigns one from its list: the SYN knobs take the machine's defaults, and AMP, FILT, EFX and the three LFOs go
   back to theirs; LEVEL, KIT ASSIGN and the patterns stay. The track keeps running: its filter, envelope, SRR and
@@ -178,10 +189,28 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
   KIT ASSIGN (the joystick's rows with MIRR, VEL, KEY), PORTAMENTO and the LEGATO trigs, TRIG POS, MULTI MODE with
   the split, and MULTI ENV. What Mono Super has no parameter for (the kit's name, the MIDI tracks' page, TIMING)
   stays as it came and goes back out with the kit: saving writes only what a parameter says otherwise.
-- **A track whose machine is not built here** (GND GND, SID 6581, the four DigiPRO ones) loads empty: GND SIN at
-  level 0, with the kit's other pages. Saved untouched, it goes out as the machine it was; with its level raised,
-  it is the GND SIN that plays.
+- Every machine of the unit loads as itself (since 0.15.0; before, GND GND, SID 6581 and the four DigiPRO ones
+  loaded as a GND SIN at level 0). A kit naming a machine number the unit does not have loads that track empty.
 - The channels, ROUTING, POLY, the mutes and everything of the patterns are not the kit's, on the unit or here.
+
+### SID 6581, the DigiPRO machines, GND GND
+
+Added in 0.15.0 from Mono Extra, whose cores they are, file for file.
+
+- **GND GND** makes no sound and has no knobs of its own.
+- **SID 6581** runs twelve times oversampled: triangle, saw, pulse (PW, with PWAD's sweep), the chip's combined
+  waveform or noise, with ring modulation and sync by MFRQ's oscillator or by the pitch of the track before (MSRC
+  at PRCH).
+- **DPRO WAVE** plays one of 32 waveforms; WP slides its window on into the next one and WPM sweeps it; SYNC
+  restarts it at SFRQ or at the pitch of the track before.
+- **DPRO BBOX** plays one of 24 drum samples, picked by the note, with STRT, a pitch of its own (PTCH and the
+  pitch's modulation; it ignores PORT and TUNE) and RTRG's retriggers.
+- **DPRO DDRW** has two voices on Digibank waves, WAV1 and WAV2, detuned by WID and mixed by MIX; a newly picked
+  wave fades in over TIME, and BR1 and BR2 clip the waves.
+- **DPRO DENS** has four voices of one Digibank wave at PCH2-4's intervals, with ENS's chorus.
+
+The knobs that are lists on the unit (SID's WAVE, MOD and MSRC, WAVE's WAVE and SYNC, the Digibank's waves by
+name) read as those entries; typed, an entry's name sets it.
 
 ### VO-6
 
@@ -278,10 +307,13 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   and stop its sequencer, at a step and with a loop of their choosing. The plug-in's sequencers are placed by the
   host's transport and have no transport of their own to start. The DSP's part of them is in: the second pitch
   glide, to the transpose those modes send, at MULTI ENV's PORT speed. Nothing sends that transpose yet.
-- **SID 6581 is not in it.** Its MIXED waveform reads a table of 4096 values sampled from a real chip, which no
-  formula gives, and this repository copies no table from the firmware beyond the oscillators' impulse.
 - Not built yet: songs, kits, the MIDI sequencer and sysex.
-  The four DigiPRO machines (WAVE, BBOX, DDRW, DENS) are not planned.
+- **User DigiPRO waveforms** are not taken: DDRW and DENS play the factory Digibank (Mono Extra imports them).
+- **A SID or WAVE on track 1** follows track 6's pitch and on track 4 track 3's (PRCH), which the main CPU fetches
+  from the other DSP. That is modelled a block late; the OS's own timing of it was read, not traced.
+- **A machine assigned while the track runs starts at once** here, and an FX track passes sound from the start; on
+  the unit (and in Mono Extra) a machine starts at its track's next note. GND GND on a track that has had no
+  other machine is the kernel's power-on state; after another machine the filter and the delay's echoes ring out under it.
 - The step timing is the host's transport, not the unit's clock.
 - The analog stages after the DACs are not modelled.
 
@@ -312,6 +344,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | VO-6's tables as the formulas build them: the four formant gain curves and the level follower's logarithm | the firmware's tables | 6,528 entries | 0 differ |
 | VO-6 as a single track of the plug-in's own code, with random knobs, LFOs, notes, bends, tempo | the firmware through the host model | 240,000 blocks, 7.7 M samples | 0 differ¹ |
 | VO-6 among the six tracks, and two VO-6 tracks on one DSP | both kernels | 120,000 and 160,000 blocks | 0 differ¹ but one run of six, which met the delay's difference² on another track |
+| SID, WAVE, BBOX, DDRW, DENS and GND GND, each as a single track of the plug-in's own code, with random knobs, LFOs, notes, bends, tempo (0.15.0) | the firmware through the host model | 95,000 blocks each (GND GND 30,000) | 0 differ |
+| The six tracks with those machines among them, SID and WAVE following the track before; GND GND among them | both kernels | 196,000 and 84,000 blocks | 0 differ |
 | Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine | pass |
 
 ¹ With the scratch words SRR reads after a knob drop set to 0 in the firmware too. In a group of three tracks those
@@ -391,6 +425,11 @@ on them did at each move; in Mono Extra that stalled Bitwig's editor). Not opene
 in POLY; the unit sends them also to a track whose arpeggiator the pattern has on (its step routine 0x234062), so a
 chord entered on a step is what the arpeggiator plays. Found with Mono Extra, whose MIDI out was compared with the
 emulated unit's: the same notes in the same order. Not opened in a host.
+
+0.15.0: SID 6581, DPRO WAVE, BBOX, DDRW and DENS and GND GND, the machines Mono Extra had and Mono Super lacked, with
+their tables (above). A kit's track with one of them loads as that machine. Their cores are Mono Extra's, where each
+was compared alone with the firmware; here the tracks were (the table below). The editor's list has 22 machines, each
+with an icon. Not opened in a host.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
