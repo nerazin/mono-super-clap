@@ -69,6 +69,7 @@ typedef struct {
    _Atomic uint32_t meter[SU_TRACKS][2];   /* each track's largest output sample since the editor last looked */
    /* main thread */
    int shown;                         /* the track whose editor is open */
+   int scale_page;                    /* last SCALE page chosen in this window, shared by all tracks */
    bool gui, hidden;                  /* hidden: the host hid the editor and has not shown it since */
    void *parent;
    /* audio thread */
@@ -1639,6 +1640,7 @@ static bool su_gui_create(const clap_plugin_t *p, const char *api, bool floating
    Super *u = p->plugin_data;
    if (u->gui) return false;
    u->shown = (int)lrint(su_value(u, SU_EDIT));
+   u->scale_page = 0;
    u->gui = gui_create(su_shown(p), api, floating);
    return u->gui;
 }
@@ -1664,6 +1666,16 @@ static const clap_plugin_gui_t su_gui_ext = {
    su_gui_adjust, su_gui_set_size, su_gui_set_parent, gui_set_transient, gui_suggest_title, su_gui_show, su_gui_hide,
 };
 int mt_ui_track(const clap_plugin_t *p) { const Plugin *s = p->plugin_data; return s->super ? s->base / SU_STRIDE : -1; }
+int mt_ui_scale_page(const clap_plugin_t *p) {
+   const Plugin *s = p->plugin_data;
+   const Super *u = s->super;
+   return u ? u->scale_page : 0;
+}
+void mt_ui_set_scale_page(const clap_plugin_t *p, int page) {
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   if (u) u->scale_page = page;
+}
 const char *mt_ui_machine_name(int m) { return m >= 0 && m < MT_MACHINES ? machines[m].name + strlen("Mono Track ") : NULL; }
 void mt_ui_show_track(const clap_plugin_t *p, int t) {
    const Plugin *s = p->plugin_data;

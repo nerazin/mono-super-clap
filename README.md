@@ -206,6 +206,11 @@ or Left or Right to move it an octave. Tap another pad to place a trig at that p
 together, the last one in pattern order sets the pitch. Each track starts at C4 and remembers its own pitch until
 you use the arrows again or play a MIDI note on that track. This setting lasts for the life of the plug-in instance.
 
+**Switching tracks keeps the current SCALE page.** If you're on page 2 of 4 on track 2, switching to track 1
+keeps steps 17–32 on the pads. In **PER TRACK**, a pattern too short for that page opens on page 1. Super
+remembers your place for the next track that has that page, unless you choose another page first.
+Each new editor window starts on page 1.
+
 **Extending a pattern.** Increase **LEN** or click a page past the end in **SCALE**. With **PATTERNS** set to
 **ALL TRACKS**, each of the six tracks copies its own steps into new 16-step pages. Pages 2 and 3 copy page 1.
 Page 4 copies page 2. Trigs, pitches, chords, parameter locks, swing and slide go with the steps.
@@ -540,6 +545,12 @@ picks before a host flush, imported LFO values, the mouse and both Enter keys. A
 parameters after each of 44 changes with a note held in a host without CLAP undo. The firmware audio check
 matched for 240,000 blocks with fixed machines. The live transition limits above still apply. The new editor
 and undo behavior have not been tested in Bitwig.
+
+In 0.18.3, offscreen editor tests checked all four SCALE pages across all six tracks, including track changes
+through ARP and the host's EDIT TRACK parameter. They checked that the first pad on page 2 edits step 17,
+that a partial page stays visible and that visiting a shorter track preserves the page choice. Page navigation
+left the saved state and undo history unchanged. The firmware audio comparison matched for 240,000 blocks
+with fixed machines. The editor change has not been tested in Bitwig.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

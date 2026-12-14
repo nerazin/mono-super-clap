@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_18_2
+#define MTEditorView MonoSuperEditorView_0_18_3
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -403,6 +403,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
    _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _list = _gridHover = _ownDrag = _ownScroll = -1;
    _track = mt_ui_track(plugin);
+   const int page = mt_ui_scale_page(plugin);
+   _page = page <= [self lastPage] ? page : 0;   /* a shorter track leaves the window's choice intact */
    if (_track >= 0 && keepSetup >= 0 && CACurrentMediaTime() - keepAt < 2) _setup = keepSetup;
    keepSetup = -1;
    _keys = !mt_ui_keys_off(plugin);   /* on, unless DEFAULT kept it off in this instance */
@@ -1905,6 +1907,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
 }
 /* The pads show another page: what was held on this one is let go. */
 - (void)showPage:(int)k {
+   mt_ui_set_scale_page(_p, k);   /* even a click on the first page of a shorter track counts */
    if (k == _page) return;
    _page = k;
    _heldKey = _heldLatch = 0;

@@ -2932,18 +2932,78 @@ int main(int argc, char **argv) {
                   CHECK(image[mult + 8 * l] == (full ? 1 : 7 + l), "LFO %d raw MULT after %s", l + 1, full ? "Return" : "Shift+Return");
             }
          }
+         {  /* SCALE follows the editor across tracks, including ARP and host selections. */
+            void (^arrive)(int, int, int) = ^(int track, int page, int len) {
+               P->on_main_thread(P);
+               V = W.contentView.subviews.firstObject;
+               pump();
+               CHECK(V && [[V valueForKey:@"_track"] intValue] == track - 1, "expected track %d", track);
+               CHECK([[V valueForKey:@"_page"] intValue] == page - 1, "track %d expected page %d, got %d",
+                     track, page, [[V valueForKey:@"_page"] intValue] + 1);
+               CHECK(atomic_load(&ui_of()->pat[0].length) == len && ![[V valueForKey:@"_pageSel"] boolValue],
+                     "track %d length or page selection changed", track);
+            };
+            click(1041 + 24, SCALEY);
+            click(sx(1) + 70, sy + 17);
+            arrive(2, 2, 24);   /* a partial second page still counts */
+            click(1041 + 3 * 24, SCALEY);
+            click(1041 + 24, SCALEY);
+            click(sx(0) + 70, sy + 17);
+            arrive(1, 2, 64);
+            const uint64_t trigs = atomic_load(&ui_of()->pat[0].mask[UI_AMP]);
+            click(padx(0), PADY);
+            CHECK(atomic_load(&ui_of()->pat[0].mask[UI_AMP]) == (trigs ^ (1ull << 16)), "first pad on page 2 must edit step 17");
+            const int edits = undoSteps;
+            NSData *saved = nil;
+            for (int page = 1; page <= 4; ++page) {
+               click(1041 + (page - 1) * 24, SCALEY);
+               for (int t = SU_TRACKS; t >= 1; --t) {
+                  click(sx(t - 1) + 70, sy + 17);
+                  arrive(t, page, 64);
+               }
+               if (page == 1) saved = saveSuper();   /* each track has now seen the resized window */
+            }
+            CHECK([saved isEqualToData:saveSuper()] && undoSteps == edits, "page navigation changed the project or undo history");
+            right(1041 + 2 * 24, SCALEY);
+            click(sx(3) + 158, sy + 47);
+            arrive(4, 3, 64);
+            CHECK([[V valueForKey:@"_setup"] intValue] == 6, "ARP window closed");
+            setp(EDIT, 1);
+            arrive(2, 3, 64);
+            setp(OWN + SU_PAT_LINK, 0);
+            dbl(1041, SCALEY);   /* only track 2 now has one page */
+            setp(EDIT, 0);
+            arrive(1, 1, 64);
+            click(1041 + 3 * 24, SCALEY);
+            const int shorter = undoSteps;
+            setp(EDIT, 1);
+            arrive(2, 1, 16);
+            setp(EDIT, 0);
+            arrive(1, 4, 64);
+            setp(EDIT, 1);
+            arrive(2, 1, 16);
+            click(1041, SCALEY);   /* explicitly choosing page 1 replaces the remembered page */
+            setp(EDIT, 0);
+            arrive(1, 1, 64);
+            CHECK(undoSteps == shorter, "visiting a short track made an edit");
+            click(1041 + 2 * 24, SCALEY);
+         }
          superState = false;
       }
       g->hide(P);
       setp(EDIT, 5);
       P->on_main_thread(P);
       CHECK(W.contentView.subviews.count == 1 && W.contentView.subviews.firstObject.hidden, "a hidden editor's successor is hidden");
+      CHECK([[W.contentView.subviews.firstObject valueForKey:@"_page"] intValue] == 2, "hidden track switch lost page 3");
       V = nil;
       g->destroy(P);
       CHECK(W.contentView.subviews.count == 0, "SUPER's editor removed");
       setp(EDIT, 0);
       P->on_main_thread(P);
       CHECK(W.contentView.subviews.count == 0, "no editor comes back by itself");
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "reopen SUPER");
+      CHECK([[W.contentView.subviews.firstObject valueForKey:@"_page"] intValue] == 0, "a new window starts on page 1");
+      g->destroy(P);
       [W close];
       P->destroy(P);
    }

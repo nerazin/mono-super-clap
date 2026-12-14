@@ -130,6 +130,8 @@ int mt_ui_machine(const clap_plugin_t *p);   /* MT_SIN.. of mono_track.h */
 const char *mt_ui_machine_name(int machine);   /* "SWAVE SAW"; NULL past the last */
 /* Mono Track SUPER: an editor is one track's. */
 int mt_ui_track(const clap_plugin_t *p);                   /* which, 0-5; -1 for a plug-in of one track */
+int mt_ui_scale_page(const clap_plugin_t *p);             /* the window's SCALE page, 0-3 */
+void mt_ui_set_scale_page(const clap_plugin_t *p, int page);
 void mt_ui_show_track(const clap_plugin_t *p, int track);  /* asks for that track's editor in this one's place: this one is destroyed soon after */
 void mt_ui_set_machine(const clap_plugin_t *p, int machine, bool syn_only);   /* reset SYN only, or all seven data pages */
 #define MT_UI_SYSEX 16384   /* room for a kit's or a pattern's dump */
