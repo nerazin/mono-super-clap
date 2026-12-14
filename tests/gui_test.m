@@ -2397,6 +2397,12 @@ int main(int argc, char **argv) {
          static uint8_t pat[MX_PATTERN_SIZE];
          __block int version = 0, number = 0;
          BOOL (^image)(void) = ^BOOL { NSData *d = [V valueForKey:@"patternSysex"]; return d && mx_open(d.bytes, (int)d.length, &version, &number, pat, MX_PATTERN_SIZE) == MX_PATTERN_SIZE; };
+         BOOL (^putPattern)(int) = ^BOOL(int k) {
+            static uint8_t msg[MX_MESSAGE(MX_PATTERN_SIZE)], runs[2 * MX_PATTERN_SIZE];
+            BOOL (*import)(id, SEL, NSData *) = (BOOL (*)(id, SEL, NSData *))objc_msgSend;
+            const int n = mx_dump(MX_PATTERN, MX_PATTERN_VERSION, k, pat, MX_PATTERN_SIZE, msg, runs);
+            return import(V, sel_registerName("importSysexData:"), [NSData dataWithBytes:msg length:(NSUInteger)n]);
+         };
          V = W.contentView.subviews.firstObject;   /* track 3's */
          const MtUi *ui = ui_of();
          const uint64_t amp = atomic_load(&ui->pat[0].mask[UI_AMP]), lanes = rectHash(NSMakeRect(19, 281, 888, 42));
@@ -2424,11 +2430,9 @@ int main(int argc, char **argv) {
          CGFloat (^cy)(int) = ^CGFloat(int k) { return 12 + 38 + k / 16 * 22 + 11; };
          const CGFloat cpyX = 1214 - 484 + 32 + 15, pstX = cpyX + 34, bY = 12 + 254 - 30 + 9;
          {  /* a trig on track 1, which this editor does not show, put there by a dump */
-            static uint8_t msg[MX_MESSAGE(MX_PATTERN_SIZE)], runs[2 * MX_PATTERN_SIZE];
-            BOOL (*import)(id, SEL, NSData *) = (BOOL (*)(id, SEL, NSData *))objc_msgSend;
             CHECK(image(), "the pattern");
             pat[XP_AMP + 7] = 0x21;
-            CHECK(import(V, sel_registerName("importSysexData:"), [NSData dataWithBytes:msg length:(NSUInteger)mx_dump(MX_PATTERN, MX_PATTERN_VERSION, 0, pat, MX_PATTERN_SIZE, msg, runs)]), "taken");
+            CHECK(putPattern(0), "taken");
          }
          click(1288, PATTERN_Y);
          right(cx(0), cy(0));
@@ -2443,6 +2447,63 @@ int main(int argc, char **argv) {
          P->on_main_thread(P);
          CHECK(image() && number == 36 && pat[XP_SLIDE + 8 * 2 + 7] == 0x04 && pat[XP_SWING + 8 * 2 + 7] == (0xaa & ~0x20) && pat[XP_AMP + 8 * 2 + 7] == (uint8_t)(amp ^ 4) && pat[XP_AMP + 7] == 0x21,
                "with the pattern's slide and swing tracks and track 1's trigs: pattern %d, %02x %02x %02x", number, pat[XP_SLIDE + 8 * 2 + 7], pat[XP_SWING + 8 * 2 + 7], pat[XP_AMP + 7]);
+         {  /* SCALE on track 3. Step 6's swing was switched off above: page 3 should copy that too. */
+            click(1288, PATTERN_Y);
+            click(1041 + 2 * 24, SCALEY);
+            flush();
+            CHECK(image() && pat[XP_SWING + 8 * 2 + 3] == (0xaa & ~0x20) && pat[XP_SWING + 8 * 3 + 3] == 0xaa,
+                  "page 3 follows each track's swing edits on page 1");
+            /* Give each track its own first bar in C05. */
+            mx_pattern_clear(pat);
+            for (int t = 0; t < SU_TRACKS; ++t) {
+               mx_put_mask(pat + XP_AMP + 8 * t, 1ull << t);
+               mx_put_mask(pat + XP_SLIDE + 8 * t, 2ull << t);
+               mx_put_mask(pat + XP_SWING + 8 * t, 4ull << t);
+               pat[XP_PITCH + 64 * t + t] = 50 + t;
+               pat[XP_SLOTS + 8 * t] = 1;
+               pat[XP_LOCKS + 64 * t + t] = 90 + t;
+            }
+            CHECK(putPattern(36), "six tracks in C05");
+            setp(OWN + SU_PAT_LINK, 0);
+            click(1041 + 24, SCALEY);
+            flush();
+            CHECK(image() && pat[XP_LENGTH] == 16 && atomic_load(&ui->pat[36].length) == 32, "PER TRACK keeps separate lengths");
+            for (int t = 0; t < SU_TRACKS; ++t)
+               CHECK(mx_mask(pat + XP_AMP + 8 * t) == (t == 2 ? 0x10001ull : 1ull) << t, "PER TRACK filled the wrong bar on track %d", t + 1);
+            dbl(1041, SCALEY);
+            setp(OWN + SU_PAT_LINK, 1);
+            undoSteps = 0;
+            click(1041 + 3 * 24, SCALEY);   /* page 4, before the next audio block */
+            CHECK(undoSteps == 1 && !strcmp(undoName, "Length"), "one length edit for all tracks");
+            CHECK(image() && number == 36 && pat[XP_LENGTH] == 64, "C05 grew to 64 steps on track 1");
+            for (int t = 0; t < SU_TRACKS; ++t) {
+               const uint64_t trigs = 0x0001000100010001ull << t;
+               CHECK(mx_mask(pat + XP_AMP + 8 * t) == trigs && mx_mask(pat + XP_SLIDE + 8 * t) == trigs << 1 &&
+                     mx_mask(pat + XP_SWING + 8 * t) == trigs << 2, "track %d trigs, slide and swing", t + 1);
+               for (int i = t; i < 64; i += 16)
+                  CHECK(pat[XP_PITCH + 64 * t + i] == 50 + t && pat[XP_LOCKS + 64 * t + i] == 90 + t, "track %d step %d pitch and lock", t + 1, i + 1);
+            }
+            /* Keep a trig on track 1 and a lone lock on track 6. The other tracks still grow. */
+            mx_pattern_clear(pat);
+            for (int t = 0; t < SU_TRACKS; ++t) mx_put_mask(pat + XP_AMP + 8 * t, 1ull << t);
+            mx_put_mask(pat + XP_AMP, 1 | 1ull << 23);
+            pat[XP_SLOTS + 8 * 5] = 1;
+            pat[XP_LOCKS + 27] = 77;
+            CHECK(putPattern(36), "two occupied second bars");
+            flush();
+            undoSteps = 0;
+            drag(960, SCALEY, -200);
+            flush();
+            CHECK(undoSteps == 1 && image() && pat[XP_LENGTH] == 64, "one LEN drag to 64 steps");
+            CHECK(mx_mask(pat + XP_AMP) == 0x0080000100800001ull, "track 1 keeps bar 2 and copies it into bar 4");
+            CHECK(mx_mask(pat + XP_AMP + 8) == 0x0002000200020002ull, "track 2 still fills all three bars");
+            CHECK(mx_mask(pat + XP_AMP + 8 * 5) == 0x0000002000000020ull && pat[XP_LOCKS + 27] == 77 &&
+                  pat[XP_LOCKS + 59] == 77, "track 6 keeps the lone lock and copies it into bar 4");
+            dbl(1041, SCALEY);
+            flush();
+            CHECK(image() && pat[XP_LENGTH] == 16 && pat[XP_LOCKS + 59] == 77, "shortening keeps the hidden bars");
+            click(1288, PATTERN_Y);
+         }
          click(cx(0), cy(0));
          flush();
          P->on_main_thread(P);

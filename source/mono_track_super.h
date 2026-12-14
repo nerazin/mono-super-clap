@@ -638,6 +638,7 @@ static void su_pattern_sync(Super *u) {
             const int v = f ? pat_speed(q) : pat_length(q);
             if (v != g) { g = v; break; }
          }
+         if (g == u->scale[f][k]) continue;   /* all agreed: don't write back over a new editor change */
          u->scale[f][k] = (uint8_t)g;
          for (int t = 0; t < SU_TRACKS; ++t) {
             MtPattern *q = &u->track[t]->ui.pat[k];
@@ -1076,14 +1077,6 @@ static int su_seq_pitch(void *super, const Plugin *s, int note) { return m6_move
 static bool su_muted(void *super, const Plugin *s) { return ((Super *)super)->cpu.mute[s->base / SU_STRIDE] != 0; }
 /* Keys from outside are down on the track (0x2c02aa): its sequencer's notes and trigs wait (seq_step). */
 static bool su_keys_held(void *super, const Plugin *s) { return ((Super *)super)->cpu.keys[s->base / SU_STRIDE] != 0; }
-/* A track's page was filled from a lower one as the pattern grew (0x23cb3a): the page's steps of its swing and slide
- * tracks are ORed in too (seen on the unit). */
-static void su_page_filled(void *super, const Plugin *s, int src, int dst) {
-   Super *u = super;
-   const int k = atomic_load_explicit(&s->ui.cur, memory_order_relaxed), t = s->base / SU_STRIDE;
-   atomic_fetch_or(&u->swing[k][t], (atomic_load(&u->swing[k][t]) >> (16 * src) & 0xffff) << (16 * dst));
-   atomic_fetch_or(&u->slide[k][t], (atomic_load(&u->slide[k][t]) >> (16 * src) & 0xffff) << (16 * dst));
-}
 static bool su_arp_set(void *super, const Plugin *s) { const MonoSixHost *c = &((Super *)super)->cpu; return c->arp_set[c->pattern][s->base / SU_STRIDE].mode != 0; }
 
 /* A parameter event goes to its track with the track's own id; a note where the unit's handler sends it. */
@@ -1756,6 +1749,36 @@ int mt_ui_sysex_kit(const clap_plugin_t *p, uint8_t *out) {
    su_state_changed(u, "Save Kit");
    return mx_dump(MX_KIT, MX_KIT_VERSION, u->kit_at, u->kit[u->kit_at], MX_KIT_SIZE, out, runs);
 }
+/* SCALE: take the pattern and old length once, even if playback moves on during the edit. Fill every page reached
+ * in order (page 4 needs page 2), checking each track separately. Publish the lengths only after all copies are
+ * done, since su_pattern_sync can spread a changed length to the other tracks on the next audio frame. */
+void mt_ui_set_length(const clap_plugin_t *p, int length) {
+   Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   const int k = atomic_load_explicit(&s->ui.cur, memory_order_relaxed), old = pat_length(&s->ui.pat[k]);
+   length = length < 2 ? 2 : length > MT_STEPS ? MT_STEPS : length;
+   if (old == length) return;
+   const bool all = u && su_value(u, SU_PAT_LINK) >= 0.5;
+   Plugin *const *tracks = all ? u->track : &s;
+   const int count = all ? SU_TRACKS : 1;
+   for (int at = old; at < length; ++at) {
+      int src;
+      const int dst = mt_grow_page(at, at + 1, &src);
+      if (dst < 0) continue;
+      for (int i = 0; i < count; ++i) {
+         MtPattern *q = &tracks[i]->ui.pat[k];
+         if (!page_empty(q, dst)) continue;
+         pat_fill_page(q, src, dst);
+         if (u) {
+            const int t = tracks[i]->base / SU_STRIDE;
+            atomic_fetch_or(&u->swing[k][t], (atomic_load(&u->swing[k][t]) >> (16 * src) & 0xffff) << (16 * dst));
+            atomic_fetch_or(&u->slide[k][t], (atomic_load(&u->slide[k][t]) >> (16 * src) & 0xffff) << (16 * dst));
+         }
+      }
+   }
+   for (int i = 0; i < count; ++i) atomic_store_explicit(&tracks[i]->ui.pat[k].length, (int8_t)length, memory_order_relaxed);
+   mt_ui_pattern_changed(p, "Length");
+}
 /* The editor's pattern CPY and PST at PATTERNS = ALL TRACKS, where a pattern is one for the six: all six tracks' steps
  * and the pattern's own settings, swing and slide tracks, arpeggiators, kit and what it was received as, as the unit's
  * PATTERN COPY has it. False at PER TRACK: there the track shown's alone is copied, as before. Main thread. */
@@ -1938,7 +1961,8 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    atomic_init(&u->scene_fresh, false);
    for (int k = 0; k < UI_PATTERNS; ++k) for (int i = 0; i < SU_SCENE; ++i) atomic_init(&u->scene[k][i], i < SU_SCENE_V10 ? 0 : (int8_t)su_def(su_scene_param(i)));
    for (int k = 0; k < UI_PATTERNS; ++k) for (int t = 0; t < SU_TRACKS; ++t) for (int i = 0; i < 16; ++i) atomic_init(&u->rhythm[k][t][i], 64);
-   for (int k = 0; k < UI_PATTERNS; ++k) for (int t = 0; t < SU_TRACKS; ++t) { atomic_init(&u->swing[k][t], 0xaaaaaaaaaaaaaaaaull); atomic_init(&u->slide[k][t], 0); }
+   /* As in mx_pattern_clear, pages 3 and 4 get their swing when SCALE fills them. */
+   for (int k = 0; k < UI_PATTERNS; ++k) for (int t = 0; t < SU_TRACKS; ++t) { atomic_init(&u->swing[k][t], 0xaaaaaaaaull); atomic_init(&u->slide[k][t], 0); }
    u->scene_at = -1;
    for (int t = 0; t < SU_TRACKS; ++t) for (int j = 0; j < SU_JOY_PER; ++j) u->joy_set[t][j] = (int8_t)su_joy_def[j];
    atomic_init(&u->joy_fresh, false);

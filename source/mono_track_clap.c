@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.18.0"
+#define MT_VERSION "0.18.1"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -619,7 +619,6 @@ static int su_voice_off(void *super, const Plugin *s, const Voice *v, int key, i
 static bool su_muted(void *super, const Plugin *s);
 static bool su_arp_set(void *super, const Plugin *s);   /* the pattern has the track's arpeggiator on */
 static bool su_keys_held(void *super, const Plugin *s);
-static void su_page_filled(void *super, const Plugin *s, int src, int dst);   /* the track's swing and slide tracks go with a filled page */
 static int su_seq_pitch(void *super, const Plugin *s, int note);
 static double su_swing(void *super, const Plugin *s, int step);   /* how late the step runs, in steps */
 /* A note-on also sets KIT ASSIGN's KEY and VEL (0x246060). trigs: MIDI TRIGS' for a host's note, all three for the sequencer's. */
@@ -2093,9 +2092,6 @@ void mt_ui_rec_hold(const clap_plugin_t *p, int id, double x) {
    Plugin *s = p->plugin_data;
    atomic_store_explicit(&s->ui.rec_hold, id < 0 ? -1 : id << 8 | rec_value(id, x), memory_order_relaxed);
 }
-/* SCALE SETUP's length, moved one step at a time as the unit's arrow keys move it, so
- * each page it reaches is filled as the unit fills it (mt_grow_page). The playhead
- * takes a new length when the pattern next wraps. */
 static bool page_empty(const MtPattern *q, int page) {
    for (int m = 0; m < UI_MASKS; ++m) if (m != UI_OFF && pat_mask(q, m) >> (16 * page) & 0xffff) return false;   /* 0x230be8: not NOTE OFF */
    for (int t = 16 * page; t < 16 * page + 16; ++t)
@@ -2103,30 +2099,16 @@ static bool page_empty(const MtPattern *q, int page) {
          if (atomic_load_explicit(&q->lock[t][i], memory_order_relaxed) >= 0) return false;
    return true;
 }
-void mt_ui_set_length(const clap_plugin_t *p, int length) {
-   Plugin *s = p->plugin_data;
-   MtPattern *q = pat_shown(s);
-   length = length < 2 ? 2 : length > MT_STEPS ? MT_STEPS : length;
-   if (pat_length(q) == length) return;
-   for (int old = pat_length(q); old != length;) {
-      const int to = old + (length > old ? 1 : -1);
-      int src;
-      const int dst = mt_grow_page(old, to, &src);
-      if (dst >= 0 && page_empty(q, dst)) {   /* 0x23cb3a: the trigs are ORed in, the notes (a pitch, then its chord) and locks copied */
-         for (int m = 0; m < UI_MASKS; ++m) atomic_fetch_or_explicit(&q->mask[m], (pat_mask(q, m) >> (16 * src) & 0xffff) << (16 * dst), memory_order_relaxed);
-         for (int t = 0; t < 16; ++t) {
-            uint8_t notes[1 + UI_CHORD];
-            step_notes(q, 16 * src + t, notes);
-            set_notes(q, 16 * dst + t, notes);
-            for (int i = 0; i < MT_LOCKS; ++i)
-               atomic_store_explicit(&q->lock[16 * dst + t][i], atomic_load_explicit(&q->lock[16 * src + t][i], memory_order_relaxed), memory_order_relaxed);
-         }
-         if (s->super) su_page_filled(s->super, s, src, dst);
-      }
-      atomic_store_explicit(&q->length, (int8_t)to, memory_order_relaxed);
-      old = to;
+/* A page filled from a lower one (0x23cb3a): the trigs are ORed in, the notes (a pitch, then its chord) and locks copied. */
+static void pat_fill_page(MtPattern *q, int src, int dst) {
+   for (int m = 0; m < UI_MASKS; ++m) atomic_fetch_or_explicit(&q->mask[m], (pat_mask(q, m) >> (16 * src) & 0xffff) << (16 * dst), memory_order_relaxed);
+   for (int t = 0; t < 16; ++t) {
+      uint8_t notes[1 + UI_CHORD];
+      step_notes(q, 16 * src + t, notes);
+      set_notes(q, 16 * dst + t, notes);
+      for (int i = 0; i < MT_LOCKS; ++i)
+         atomic_store_explicit(&q->lock[16 * dst + t][i], atomic_load_explicit(&q->lock[16 * src + t][i], memory_order_relaxed), memory_order_relaxed);
    }
-   mt_ui_pattern_changed(p, "Length");
 }
 /* TRACK PAGE COPY and its paste (0x236672, 0x23b892): all sixteen steps of a page, past the length too, with their trigs,
  * notes and every lock, a trigless step's too. The paste clears the page first, so nothing of what was there stays. Only the locks

@@ -103,12 +103,12 @@ here.
     with no trig; a note moved out of the MIDI range is not played. TRIG POS passes a note on as it came, and each track it reaches transposes it its own way.
   - A change waits until the track has no key held, so a held note is let go as the note it began as.
 - **SWING** (50% to 80%; the pattern's, as TRANSPOSE's settings are): the steps in a track's swing track run
-  later by that much of the way to the next step: at 80%, 0.6 of a step. The swing track of every track is the
-  unit's cleared one, every second step from step 2, until the editor can set it.
+  later by that much of the way to the next step: at 80%, 0.6 of a step. Fresh patterns start with swing on
+  every second step through step 32. Pages 3 and 4 take their swing from pages 1 and 2 when you extend the pattern.
 - **Slide** (the unit's slide track): a parameter locked on a step of a track's slide track moves from there to
   the value it is next locked to, a step each MIDI clock, and arrives when that step does. What moves is the knob's
-  target, which the sound follows as it follows a knob. The slide tracks are stored with each pattern, but
-  nothing can set one yet: a slide track comes only from a saved state until the editor has it.
+  target, which the sound follows as it follows a knob. Use **SLIDE SWING** under LANES to edit both tracks
+  above the pads. Their steps are saved with the pattern.
 - **The arpeggiators**, one a track, their settings the pattern's (the parameters show the pattern playing's):
   - **n ARP MODE**: OFF; **KEY**, the keys held, a key let go leaves the cycle, the last one stops it; **SID**, a
     chord goes on playing after its keys are let go, until a new key (one key alone does not arpeggiate); **ADD**,
@@ -202,6 +202,13 @@ recorded as automation. These own controls take no locks, no modulation and no t
 or Left or Right to move it an octave. Tap another pad to place a trig at that pitch. If you edit several trigs
 together, the last one in pattern order sets the pitch. Each track starts at C4 and remembers its own pitch until
 you use the arrows again or play a MIDI note on that track. This setting lasts for the life of the plug-in instance.
+
+**Extending a pattern.** Increase **LEN** or click a page past the end in **SCALE**. With **PATTERNS** set to
+**ALL TRACKS**, each of the six tracks copies its own steps into new 16-step pages. Pages 2 and 3 copy page 1.
+Page 4 copies page 2. Trigs, pitches, chords, parameter locks, swing and slide go with the steps.
+Super checks each track separately and keeps any page that already has a trig or a lock. A NOTE OFF alone
+allows the copy and stays in place. Shortening a pattern keeps the steps beyond the new end. One undo reverses
+the whole length edit. In **PER TRACK**, only the selected track changes.
 
 **Every list works as a menu does**: a click opens it and a click on a line picks, or the press is held, dragged to
 a line and let go there; let go elsewhere, nothing is picked. The machine's name does so since 0.17.0; the boxes'
@@ -325,11 +332,6 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 - **A pattern's dump has 62 lock slots for all six tracks**, as the unit's pattern has. Here each track can lock
   all 56 parameters; of more than 62 locked parameters in a pattern the last (by track, page, parameter) are left
   out of its dump. The dump's length and speed are track 1's (at PATTERNS = ALL TRACKS all six have the same).
-- **A cleared pattern's swing track.** The unit's has every second step of the first 32 only (the rest comes with
-  its page copy at a longer LEN); here all 64 steps have it. A received pattern has what its dump says.
-- **The new parameters have no controls in the editor yet**: MULTI TRIG, MULTI ENV, TRIG POS, POLY, PORTAMENTO,
-  the LEGATO trigs, the mutes, PATTERNS, TRANSPOSE and the joystick's rows are host parameters. The editor's
-  pattern grid picks the pattern.
 - **A row of JOY R or JOY U edited with its MIRR on and the stick off centre** leaves the direction across with the
   stick's value until the stick next crosses to that side, so the two rows cancel each other meanwhile. The unit
   does this (its setter hands the first direction's value to the second), and so does the plug-in.
@@ -348,10 +350,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 - **Swing follows the host's clock to the sample**, as the unit's own clock does; the unit on an external MIDI
   clock rounds it to clocks.
 - **The song's transposes** (a song row's, which the unit adds) are not built: there are no songs yet.
-- **One pattern for all six is six sequencers given the same**, not the unit's one. They cannot drift: each runs
-  the unit's clock routine from the same clock. But what the unit does to all tracks at once is still done to the
-  track shown only: lengthening a pattern fills the new pages on that track, and the grid's CPY and PST copy that
-  track's part of the pattern.
+- **One pattern for all six** uses six sequencers running from the same clock. In **ALL TRACKS**, extending the
+  pattern and using the pattern grid's CPY and PST affect all six tracks.
 - **AUTO TRACK's note 127 can lose its note-off**, as on the unit: the OS keeps where that note came from in a byte
   that track 1's list of held keys also writes, so after a key played alone on track 1 (note 32 or higher) the
   note-off of a G9 held on the AUTO TRACK channel goes nowhere, until that note is played again. (With a note
@@ -496,7 +496,8 @@ track, its sequencer sends none of its steps' notes and trigs (the unit's clock 
 count of its lock slots (+0x556), which the unit's own lock routines count by: without it a pattern sent to a unit could
 lose locks at its next edit there. An arpeggiator's OJMP goes to 15 (it has four bits; a dump's value above 7 was cut).
 A page filled from a lower one as a pattern grows takes the track's swing and slide steps with it. The pattern dumps
-were compared with the main OS again (900 patterns, 0 differ); the page fill has no test of its own. Not opened in a host.
+were compared with the main OS again (900 patterns, 0 differ). The page fill got its own test in 0.18.1.
+Not opened in a host.
 
 0.16.0: the editor has everything. Under the pads, the six tracks' band: each track's machine, MUTE, outputs,
 input and level meter, a click bringing its editor, and the unit's ROUTING, PATTERNS, POLY and AUTO CH. Five new
@@ -523,6 +524,13 @@ In 0.18.0, the machine list adds KEEP PARAMS. Offscreen tests cover clicks, drag
 the ordinary reset and the gesture sent to the host. A separate test switched through all 22 machines with a
 note held and checked all 798 parameters after each change. Only MACHINE changed. The firmware comparison
 covered audio with fixed machines. KEEP PARAMS is an editor feature and has not been tested in Bitwig.
+
+In 0.18.1, extending a linked pattern fills new pages on all six tracks. Offscreen tests cover the page buttons,
+LEN drags, existing trigs and locks, swing, slide, undo grouping and PER TRACK. A separate comparison with
+Mono Extra 0.20.3 covered all 23,814 combinations of starting length, ending length and selected track twice,
+once with random swing steps and once with edits to the first bar of the default swing pattern. The six tracks
+matched byte for byte in every case. The audio comparison with the firmware found no differences in 240,000
+blocks. The editor change has not been tested in Bitwig or against the hardware.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
