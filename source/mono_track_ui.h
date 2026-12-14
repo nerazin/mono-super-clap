@@ -41,6 +41,7 @@ typedef struct {
    _Atomic uint32_t notes[UI_STEPS];          /* MIDI notes that landed on each step, counted */
    _Atomic uint32_t keys_in[8];               /* the last host notes, the newest at keys_count - 1 (mod 8): the key | the host's keys */
    _Atomic uint32_t keys_count;               /* held before it << 8, so a key played while another is down is a chord's */
+   _Atomic uint8_t trig_pitch;                /* next trig on this track: last host note or arrow edit, initially C4 */
    /* each LFO as it runs, on the track (POLY: the newest voice) */
    _Atomic int32_t lfo_pos[3];                /* place in the cycle, 0..0x800000 */
    _Atomic int32_t lfo_inc[3];                /* the step it moves by, 384 samples apart */

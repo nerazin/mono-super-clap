@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.17.1"
+#define MT_VERSION "0.17.2"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -679,6 +679,7 @@ static void note_play(Plugin *s, int key, int vel, unsigned trigs) {
 /* A host's note; the editor learns it, with how many keys were down already, for a held step's pitch or chord. */
 static void note_on(Plugin *s, int key, int vel) {
    seq_note(s);
+   atomic_store_explicit(&s->ui.trig_pitch, (uint8_t)key, memory_order_relaxed);
    const uint32_t n = atomic_load_explicit(&s->ui.keys_count, memory_order_relaxed);
    atomic_store_explicit(&s->ui.keys_in[n % 8], (uint32_t)key | (uint32_t)s->host_ndown << 8, memory_order_relaxed);
    atomic_store_explicit(&s->ui.keys_count, n + 1, memory_order_release);
@@ -2299,6 +2300,7 @@ static Plugin *plugin_new(const clap_host_t *host, int m) {
    atomic_init(&s->ui.cur, 0);
    atomic_init(&s->ui.next, 0);
    atomic_init(&s->ui.step, -1);
+   atomic_init(&s->ui.trig_pitch, 60);
    atomic_init(&s->ui.rec, false);
    atomic_init(&s->ui.erase, false);
    atomic_init(&s->ui.rec_step, 0);

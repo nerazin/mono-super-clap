@@ -194,6 +194,11 @@ number (dragged up and down, or scrolled; a double-click is its default). A dial
 track's knob; a double-click is its default. Each change is told to the host as a knob's, so it can be undone and
 recorded as automation. These own controls take no locks, no modulation and no typed values.
 
+**New trigs remember the pitch you set with the arrows.** Hold a trig and press Up or Down to move it a semitone,
+or Left or Right to move it an octave. Tap another pad to place a trig at that pitch. If you edit several trigs
+together, the last one in pattern order sets the pitch. Each track starts at C4 and remembers its own pitch until
+you use the arrows again or play a MIDI note on that track. This setting lasts for the life of the plug-in instance.
+
 **Every list works as a menu does**: a click opens it and a click on a line picks, or the press is held, dragged to
 a line and let go there; let go elsewhere, nothing is picked. The machine's name does so since 0.17.0; the boxes'
 lists (IN, ROUTING, AUTO CH, an arpeggiator's MODE and PLAY, TRIG POS, SCALE, KEY and the rest) and the LFOs' TRIG
@@ -504,6 +509,10 @@ not opened in a host.
 
 0.17.1: the other lists work by one press too, as the machines' does: the boxes' lists and the LFOs' TRIG and WAVE.
 Tested off screen; not opened in a host.
+
+In 0.17.2, arrow edits set the pitch for new trigs. Offscreen editor tests cover repeated edits, several held
+steps, switching tracks and playing a new MIDI note. This change has not been tested in Bitwig or compared
+with the hardware's editor.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

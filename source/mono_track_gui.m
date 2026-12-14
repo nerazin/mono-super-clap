@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_17_1
+#define MTEditorView MonoSuperEditorView_0_17_2
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -631,10 +631,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    for (int m = 0; m < UI_MASKS; ++m) if (atomic_load_explicit(&[self pat]->mask[m], memory_order_relaxed) >> step & 1) b |= bit[m];
    return b;
 }
-- (int)lastKey {
-   const uint32_t n = atomic_load_explicit(&_ui->keys_count, memory_order_acquire);
-   return n ? (int)(atomic_load_explicit(&_ui->keys_in[(n - 1) % 8], memory_order_relaxed) & 0x7f) : 60;
-}
+- (uint8_t)trigPitch { return atomic_load_explicit(&_ui->trig_pitch, memory_order_relaxed); }
 - (unsigned)stepPages:(int)step {
    unsigned pages = 0;
    for (int id = 0; id < UI_LOCKS; ++id)
@@ -2582,14 +2579,14 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    mt_ui_rec_hold(_p, ident, x);
    mt_ui_rec_turn(_p, ident, x);
 }
-/* A tap places a trig on ALL, the unit's TRIG SELECT default: the three trigs with the last note played (0x47), or takes a
+/* A tap places a trig on ALL, the unit's TRIG SELECT default: the three trigs with the last pitch played or edited (0x47), or takes a
  * step's trigs away (0x4f). With Shift it is a NOTE OFF, the unit's FUNCTION + TRIG. */
 - (void)toggleTrig:(int)pad {
    const int t = [self stepOf:pad];
    const unsigned b = [self bits:t];
    const BOOL shift = (_downShift >> pad & 1) != 0, all = !shift && (b & 7) != 7, off = shift && !(b & 8);
    [self setBits:all ? 0x47 : off ? 8 : 0 step:t];
-   if (all) atomic_store_explicit(&[self pat]->pitch[t], (uint8_t)[self lastKey], memory_order_relaxed);
+   if (all) atomic_store_explicit(&[self pat]->pitch[t], [self trigPitch], memory_order_relaxed);
    mt_ui_pattern_changed(_p, off ? "Note Off" : all ? "Trig" : "Clear Trig");
 }
 - (void)padDown:(int)step shift:(BOOL)shift {
@@ -2627,22 +2624,24 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (added) mt_ui_pattern_changed(_p, chord ? "Chord Note" : "Note");
 }
 /* The arrows while steps are held move their notes, as the unit's while a [TRIG] is held: Up and Down a semitone, Left and Right
- * an octave. A step with no pitch takes the last note played first. */
+ * an octave. Pitchless steps start together. The last edited step in pattern order sets the next trig's pitch. */
 - (BOOL)moveNotes:(int)by {
    const uint64_t steps = [self heldSteps];
+   if (!steps) return NO;
    MtPattern *q = [self pat];
-   BOOL moved = NO;
+   const uint8_t start = [self trigPitch];
+   uint8_t last = start;
    for (int t = 0; t < UI_STEPS; ++t) {
       if (!(steps >> t & 1)) continue;
       int p = atomic_load_explicit(&q->pitch[t], memory_order_relaxed);
-      if (p == UI_NO_PITCH) p = [self lastKey];
-      p = p + by < 0 ? 0 : p + by > 127 ? 127 : p + by;
-      atomic_store_explicit(&q->pitch[t], (uint8_t)p, memory_order_relaxed);
-      moved = YES;
+      if (p == UI_NO_PITCH) p = start;
+      last = (uint8_t)(p + by < 0 ? 0 : p + by > 127 ? 127 : p + by);
+      atomic_store_explicit(&q->pitch[t], last, memory_order_relaxed);
    }
+   atomic_store_explicit(&_ui->trig_pitch, last, memory_order_relaxed);
    _edited |= [self held];
-   if (moved) mt_ui_pattern_changed(_p, "Note");
-   return moved;
+   mt_ui_pattern_changed(_p, "Note");
+   return YES;
 }
 /* ERASE, until its button and its key are both up, or REC is off (see tick:). */
 - (void)erase:(BOOL)on by:(int)who {

@@ -287,6 +287,11 @@ static void key(NSEventType t, unsigned short code) {
    if (t == NSEventTypeKeyDown) [V keyDown:e]; else [V keyUp:e];
 }
 static void tap(unsigned short code) { key(NSEventTypeKeyDown, code); key(NSEventTypeKeyUp, code); pump(); }
+static NSEvent *pressArrow(unsigned short code) {
+   NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+                               characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:code];
+   return [V performSelector:NSSelectorFromString(@"escape:") withObject:e];
+}
 static CGFloat padx(int i) { return i < 8 ? 43 + 54 * i : 505 + 54 * (i - 8); }
 #define PADY 373   /* 329 before the lanes (0.23.0) */
 static CGFloat setupX(int w) { return 1224 + 31 + 66 * w; }   /* VEL's and KEY's buttons, side by side under ASSIGN */
@@ -2696,6 +2701,23 @@ int main(int argc, char **argv) {
             V = W.contentView.subviews.firstObject;
             CHECK(V && V != old && PA->get_value(P, 4 * 256 + 56, &v) && v == 33, "and played: track 5's level %g", v);
          }
+         {  /* Each track keeps its own pitch for new trigs when the editor switches tracks. */
+            click(padx(6), PADY);
+            right(padx(6), PADY);
+            pressArrow(123);
+            right(padx(6), PADY);
+            CHECK(atomic_load(&ui_of()->pat[0].pitch[6]) == 48, "track 5 down an octave");
+            setp(EDIT, 0);
+            P->on_main_thread(P);
+            V = W.contentView.subviews.firstObject;
+            click(padx(7), PADY);
+            CHECK(atomic_load(&ui_of()->pat[0].pitch[7]) == 60, "track 1 still starts at C4");
+            setp(EDIT, 4);
+            P->on_main_thread(P);
+            V = W.contentView.subviews.firstObject;
+            click(padx(7), PADY);
+            CHECK(atomic_load(&ui_of()->pat[0].pitch[7]) == 48, "track 5 forgot C3 after switching tracks");
+         }
          superState = false;
       }
       g->hide(P);
@@ -4839,7 +4861,7 @@ int main(int argc, char **argv) {
    }
 
    if (part("notes")) {
-   /* a step's notes in the editor (4.1 and 4.2, step 1): a tap places a trig on ALL with the last host note (C4 before one), or
+   /* a step's notes in the editor (4.1 and 4.2, step 1): a tap places a trig on ALL with the last pitch played or edited, or
     * takes it away; with Shift a NOTE OFF; a host note while steps are held is theirs, and letting go is then no tap; the LED is
     * the unit's colour on ALL (red: all three trigs; green: some; yellow: NOTE OFF) and the note shows on the pad */
    {
@@ -4917,29 +4939,44 @@ int main(int argc, char **argv) {
             && !strcmp(undoName, "Chord Note"), "a chord: %d %d %d, %s", atomic_load(&q->chord[6][0]), atomic_load(&q->chord[6][1]), atomic_load(&q->chord[6][2]), undoName);
       /* the arrows move a held step's note: a semitone, an octave */
       steps0 = undoSteps;
-      NSEvent *(^arrow)(unsigned short) = ^NSEvent *(unsigned short code) {
-         return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
-                               characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:code];
-      };
-      for (int k = 0; k < 4; ++k) { [V performSelector:NSSelectorFromString(@"escape:") withObject:arrow((unsigned short[]){126, 125, 124, 123}[k])]; pump(); }
+      for (int k = 0; k < 4; ++k) { pressArrow((unsigned short[]){126, 125, 124, 123}[k]); pump(); }
       CHECK(pitch(6) == 72 && undoSteps == steps0 + 4, "up, down, right, left: %d, %d steps", pitch(6), undoSteps - steps0);
-      [V performSelector:NSSelectorFromString(@"escape:") withObject:arrow(126)];
-      [V performSelector:NSSelectorFromString(@"escape:") withObject:arrow(124)];
+      pressArrow(126);
+      pressArrow(124);
       pump();
       CHECK(pitch(6) == 85 && !strcmp(noteOn(6), "C#6+2"), "a semitone and an octave up: %d, '%s'", pitch(6), noteOn(6));
       right(padx(6), PADY);
-      CHECK([V performSelector:NSSelectorFromString(@"escape:") withObject:arrow(126)] != nil && pitch(6) == 85, "an arrow with no step held is the host's");
+      CHECK(pressArrow(126) != nil && pitch(6) == 85, "an arrow with no step held is the host's");
+      click(padx(8), PADY);
+      CHECK(bits(8) == 0x47 && pitch(8) == 85 && !strcmp(noteOn(8), "C#6"), "new trig after an arrow edit: %x, %d", bits(8), pitch(8));
       mouse(NSEventTypeLeftMouseDown, padx(9), PADY, 0, 1);
-      [V performSelector:NSSelectorFromString(@"escape:") withObject:arrow(126)];
+      pressArrow(126);
       mouse(NSEventTypeLeftMouseUp, padx(9), PADY, 0, 1);
       pump();
-      CHECK(bits(9) == 0 && pitch(9) == 77, "arrows on a step the mouse held: %x, %d", bits(9), pitch(9));   /* the last note, 76, and up */
+      CHECK(bits(9) == 0 && pitch(9) == 86, "arrows on a step the mouse held: %x, %d", bits(9), pitch(9));
+      click(padx(4), PADY);
+      CHECK(pitch(4) == 86, "a second arrow edit sets the next pitch: %d", pitch(4));
       mouse(NSEventTypeLeftMouseDown, padx(7), PADY, 0, 1);
       hostNote(74);
       hostOff(74);
       mouse(NSEventTypeLeftMouseUp, padx(7), PADY, 0, 1);
       pump();
       CHECK(bits(7) == 0x47 && pitch(7) == 74, "the mouse's step: %x, %d", bits(7), pitch(7));
+      click(padx(0), PADY);
+      CHECK(pitch(0) == 74, "a later host note replaces the arrow edit: %d", pitch(0));
+      right(padx(14), PADY);
+      right(padx(15), PADY);
+      pressArrow(125);
+      right(padx(14), PADY);
+      right(padx(15), PADY);
+      CHECK(pitch(14) == 73 && pitch(15) == 73, "two empty steps move from the same pitch: %d, %d", pitch(14), pitch(15));
+      right(padx(8), PADY);
+      right(padx(0), PADY);
+      pressArrow(124);
+      right(padx(8), PADY);
+      right(padx(0), PADY);
+      click(padx(1), PADY);
+      CHECK(pitch(0) == 86 && pitch(8) == 97 && pitch(1) == 97, "the last step in pattern order sets the next pitch: %d", pitch(1));
       /* the lanes: a cell is one trig of its step, with no pitch coming with it; a NOTE OFF goes; the names and the gaps press nothing */
       CGFloat (^laneY)(int) = ^CGFloat(int k) { return 281 + 14 * k + 6; };
       steps0 = undoSteps;
