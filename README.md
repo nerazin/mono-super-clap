@@ -41,14 +41,17 @@ here.
   SID 6581, DPRO WAVE, DPRO BBOX, DPRO DDRW, DPRO DENS, GND GND (since 0.15.0, below), and
   the FX machines THRU, REVERB, CHORUS, DYNAMIX, RINGMOD, PHASER and FLANGER. Click the machine name at the top
   left to open the list. Use Up and Down to highlight a machine. Esc or a click outside closes the list.
-  - **Click a name or press Enter** to load the new machine's defaults for SYN, AMP, FILT, EFX and all three LFOs.
-    Changing MACHINE through host automation also loads these defaults.
-  - **Click KEEP PARAMS or press Shift+Enter** to keep all 56 values and any sounding locks for this change.
-    Shift+Return works too. You can also hold the mouse down on the machine name, drag to the new machine's
-    KEEP PARAMS button and release. SYN values follow knob positions, so a knob can take on a different meaning.
-    A value stays in its slot even when the new machine hides that knob.
-  - Both choices keep LEVEL, KIT ASSIGN and the patterns. The new machine starts while the track's filter,
-    envelope, SRR and delay continue running.
+  - **Click a name or press Enter** to reset SYN, AMP, FILT, EFX and all three LFOs. For an effect, AMP DEC
+    and REL both reset to 64.
+  - **Click RESET SYN or press Shift+Enter** to load the selected machine's eight SYN defaults, including
+    hidden knobs. AMP, FILT, EFX and all three LFOs keep their settings and sounding locks. Shift+Return
+    works too. You can also hold down the mouse on the machine name and release on a RESET SYN button.
+  - Both actions work on the current machine too. They leave LEVEL, KIT ASSIGN and the patterns intact,
+    including stored step locks. Only sounding locks on the reset pages are cleared. An effect with no
+    input assigned starts on NEIBOR. Switching between effects keeps the input. Leaving FX clears it.
+  - Each edit in this list is one state change in hosts with CLAP undo. Undo restores the previous machine
+    and settings together. To automate machine changes, use the host's **MACHINE** parameter directly.
+    A new value there resets all seven pages using Super's host defaults. Repeating the same value does nothing.
 - **OUT AB, OUT CD, OUT EF** (per track): the buses the track is added to. They are the plug-in's three stereo
   outputs, A/B the main one. Every sum goes through the unit's 24-bit limiter.
 - **INPUT** (per track, read by an FX machine):
@@ -311,9 +314,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 - **A new machine starts at once.** The unit starts it, and takes the new knob values, at the track's next
   note-on: its DSP looks at the machine only when a note trigs. Here the trig goes out by itself at the next
   frame (48 samples), so an effect needs no note.
-- **An effect starts with an open envelope.** The unit sets AMP's DEC and REL to 64 and an effect sounds only
-  while its envelope is trigged. Here an effect defaults to DEC and REL 127. KEEP PARAMS retains the previous
-  values, so the sound can decay.
+- **An effect starts with an open envelope.** Super's host parameter defaults for FX are DEC and REL 127.
+  The editor's ordinary assignment uses the unit's 64 for both. RESET SYN leaves both values as they were.
 - **After a machine change the first moments can differ from the unit** (see Accuracy).
 - **A loaded kit's values move at once**, through the knobs' slew (about 50 ms). The unit holds each track's back
   until that track's next note, so there a sounding note ends with the old kit's values.
@@ -520,10 +522,7 @@ In 0.17.2, arrow edits set the pitch for new trigs. Offscreen editor tests cover
 steps, switching tracks and playing a new MIDI note. This change has not been tested in Bitwig or compared
 with the hardware's editor.
 
-In 0.18.0, the machine list adds KEEP PARAMS. Offscreen tests cover clicks, dragging, both Enter keys with Shift,
-the ordinary reset and the gesture sent to the host. A separate test switched through all 22 machines with a
-note held and checked all 798 parameters after each change. Only MACHINE changed. The firmware comparison
-covered audio with fixed machines. KEEP PARAMS is an editor feature and has not been tested in Bitwig.
+Versions 0.18.0 and 0.18.1 offered KEEP PARAMS in the machine list. In 0.18.2, RESET SYN replaces it.
 
 In 0.18.1, extending a linked pattern fills new pages on all six tracks. Offscreen tests cover the page buttons,
 LEN drags, existing trigs and locks, swing, slide, undo grouping and PER TRACK. A separate comparison with
@@ -531,6 +530,16 @@ Mono Extra 0.20.3 covered all 23,814 combinations of starting length, ending len
 once with random swing steps and once with edits to the first bar of the default swing pattern. The six tracks
 matched byte for byte in every case. The audio comparison with the firmware found no differences in 240,000
 blocks. The editor change has not been tested in Bitwig or against the hardware.
+
+In 0.18.2, both machine choices follow Mono Extra 0.20.4. All 5,808 comparisons matched across 22 starting
+machines, 22 destinations, six tracks and both choices. These checks compared kit bytes, page values, sounding
+locks and input routing. In 29 assignment cases the kit from LEVEL onward also matched saved results from
+emulated OS 1.32B. Offscreen editor tests captured the plug-in state during the host's undo callback, replayed
+undo and redo and compared the full saved state byte for byte. They also checked reselecting a machine, two
+picks before a host flush, imported LFO values, the mouse and both Enter keys. A separate run checked all 798
+parameters after each of 44 changes with a note held in a host without CLAP undo. The firmware audio check
+matched for 240,000 blocks with fixed machines. The live transition limits above still apply. The new editor
+and undo behavior have not been tested in Bitwig.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

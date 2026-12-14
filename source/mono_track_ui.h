@@ -131,7 +131,7 @@ const char *mt_ui_machine_name(int machine);   /* "SWAVE SAW"; NULL past the las
 /* Mono Track SUPER: an editor is one track's. */
 int mt_ui_track(const clap_plugin_t *p);                   /* which, 0-5; -1 for a plug-in of one track */
 void mt_ui_show_track(const clap_plugin_t *p, int track);  /* asks for that track's editor in this one's place: this one is destroyed soon after */
-void mt_ui_set_machine(const clap_plugin_t *p, int machine, bool keep);   /* keep the seven pages' values for this change */
+void mt_ui_set_machine(const clap_plugin_t *p, int machine, bool syn_only);   /* reset SYN only, or all seven data pages */
 #define MT_UI_SYSEX 16384   /* room for a kit's or a pattern's dump */
 int mt_ui_sysex_import(const clap_plugin_t *p, const uint8_t *bytes, size_t n);   /* a .syx file's kits and patterns into the unit's memory; how many were taken. One kit alone is loaded too; the editor is made anew soon after */
 uint64_t mt_ui_track_mask(const clap_plugin_t *p, int which);   /* the shown pattern's slide (0) or swing (1) track of this track, a bit a step; 0 for a plug-in of one track */

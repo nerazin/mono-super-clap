@@ -109,7 +109,9 @@ static const clap_host_params_t host_params = {h_rescan, h_clear, h_flush};
 /* the host's undo: each pattern edit is a step, a drag one step; a change left open fails the test */
 static int undoOpen, undoSteps, undoCancels;
 static void saveMade(void);   /* the state as the host finds it in an undo step */
-static bool superState;   /* SUPER is under test: its state is six tracks' and more, which super_test saves and loads */
+static bool superState;   /* SUPER's six tracks need more room than a single track's Buf */
+static NSData *saveSuper(void);
+static NSData *superMade;
 static char undoName[64];
 static void u_begin(const clap_host_t *h) { (void)h; CHECK(!undoOpen, "begin_change twice"); undoOpen = 1; }
 static void u_cancel(const clap_host_t *h) { (void)h; CHECK(undoOpen, "cancel_change with none open"); undoOpen = 0; ++undoCancels; }
@@ -117,7 +119,7 @@ static void u_made(const clap_host_t *h, const char *name, const void *d, size_t
    (void)h; (void)d; (void)n; (void)can;
    CHECK(name && *name, "change_made without a name");
    snprintf(undoName, sizeof undoName, "%s", name);
-   if (!superState) saveMade();
+   if (superState) superMade = saveSuper(); else saveMade();
    undoOpen = 0;
    ++undoSteps;
 }
@@ -263,6 +265,36 @@ static void pump(void) {
    if (V) [V performSelector:NSSelectorFromString(@"tick:") withObject:nil];
 }
 static void flush(void) { PA->flush(P, &none, &out); }
+/* Capture a full machine edit during change_made, as a host using state snapshots for undo does. */
+static int64_t writeSuper(const clap_ostream_t *s, const void *p, uint64_t n) {
+   [(__bridge NSMutableData *)s->ctx appendBytes:p length:(NSUInteger)n];
+   return (int64_t)n;
+}
+static NSData *saveSuper(void) {
+   NSMutableData *data = [NSMutableData data];
+   const clap_ostream_t stream = {(__bridge void *)data, writeSuper};
+   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->save(P, &stream), "save SUPER");
+   return data;
+}
+typedef struct { const uint8_t *at; uint64_t left; } SuperReader;
+static int64_t readSuper(const clap_istream_t *s, void *p, uint64_t n) {
+   SuperReader *r = s->ctx;
+   if (n > r->left) n = r->left;
+   memcpy(p, r->at, n);
+   r->at += n;
+   r->left -= n;
+   return (int64_t)n;
+}
+static void restoreSuper(NSData *data) {
+   const int steps = undoSteps;
+   SuperReader reader = {data.bytes, data.length};
+   const clap_istream_t stream = {&reader, readSuper};
+   CHECK(((const clap_plugin_state_t *)P->get_extension(P, CLAP_EXT_STATE))->load(P, &stream), "restore SUPER");
+   flush();
+   P->on_main_thread(P);
+   V = W.contentView.subviews.firstObject;
+   CHECK(V && [data isEqualToData:saveSuper()] && undoSteps == steps && !undoOpen, "undo/redo changed state or added history");
+}
 static NSPoint at(CGFloat x, CGFloat y) { return [V convertPoint:NSMakePoint(x, y) toView:nil]; }
 static void mouse(NSEventType t, CGFloat x, CGFloat y, NSEventModifierFlags m, int clicks) {
    /* an off-screen window of a background app gets no dispatch from AppKit, so the view takes the event directly */
@@ -2297,25 +2329,23 @@ int main(int argc, char **argv) {
       CHECK(listOn() < 0 && PA->get_value(P, OWN + 2 * 5, &v) && v == 4, "closed, the machine as it was");
       click(130, 27);
       NSView *before = V;
-      begins = values = ends = flushes = callbacks = 0;
+      superState = true;
+      begins = values = ends = flushes = callbacks = undoSteps = rescans = 0;
       pickLine(13);
-      CHECK(listOn() < 0 && flushes == 1 && callbacks, "a pick: %d flush requests, %d callbacks", flushes, callbacks);
+      CHECK(listOn() < 0 && callbacks && undoSteps == 1 && !strcmp(undoName, "Change Machine"), "one machine snapshot, got %d", undoSteps);
       flush();
-      CHECK(begins == 1 && values == 1 && ends == 1, "the host is told as of a knob: %d begins, %d values, %d ends", begins, values, ends);
-      flush();
-      CHECK(begins == 1, "and once");
       P->on_main_thread(P);
       V = W.contentView.subviews.firstObject;
+      CHECK(rescans && !begins && !values && !ends, "machine pick rescans without a separate parameter undo step");
       CHECK(V && V != before && PA->get_value(P, OWN + 2 * 5, &v) && v == 13 && [[V valueForKey:@"_track"] intValue] == 2, "PHASER on track 3: machine %g", v);
       clap_param_info_t pi;
       for (uint32_t i = 0; i < PA->count(P); ++i) { CHECK(PA->get_info(P, i, &pi), "info"); if (pi.id == 2 * 256) break; }
       CHECK(!strcmp(pi.name, "3 CNTR"), "its first knob: %s", pi.name);
       shot(dir, "33_super_track3_phaser");
       click(130, 27);
-      before = V;
       callbacks = 0;
       pickLine(13);
-      CHECK(listOn() < 0 && !callbacks, "the machine it has: nothing is asked");
+      CHECK(listOn() < 0 && !callbacks && undoSteps == 1, "no extra history when the machine is already at its defaults");
       {  /* 0.17.0: the list as a menu: pressed, dragged to a line and let go there, the line is picked; let go elsewhere, nothing is */
          mouse(NSEventTypeLeftMouseDown, 130, 27, 0, 1);
          CHECK(listOn() >= 0 && listRow() == 13, "the press opens the list: on %d, lit %d", listOn(), listRow());
@@ -2333,6 +2363,7 @@ int main(int argc, char **argv) {
          P->on_main_thread(P);
          V = W.contentView.subviews.firstObject;
          CHECK(PA->get_value(P, OWN + 2 * 5, &v) && v == 9 && listOn() < 0, "let go on FX REVERB's line: machine %g", v);
+         NSData *reverbState = superMade;
          mouse(NSEventTypeLeftMouseDown, 130, 27, 0, 1);   /* and PHASER again, the same way */
          mouse(NSEventTypeLeftMouseDragged, NSMidX(listBox()), NSMinY(listBox()) + 18 * 13 + 9, 0, 1);
          mouse(NSEventTypeLeftMouseUp, NSMidX(listBox()), NSMinY(listBox()) + 18 * 13 + 9, 0, 1);
@@ -2340,20 +2371,37 @@ int main(int argc, char **argv) {
          V = W.contentView.subviews.firstObject;
          CHECK(PA->get_value(P, OWN + 2 * 5, &v) && v == 13, "PHASER again: %g", v);
          flush();
+         CHECK(undoSteps == 3 && !values && !begins && !ends, "two picks before a flush must each make a single edit");
+         NSData *phaserState = superMade;
+         restoreSuper(reverbState);
+         CHECK(val(OWN + 2 * SU_PER) == 9, "undo to REVERB");
+         restoreSuper(phaserState);
+         CHECK(val(OWN + 2 * SU_PER) == 13, "redo to PHASER");
       }
-      {  /* KEEP PARAMS changes only the machine, even across a machine with no visible SYN knobs. */
+      {  /* EDIT KIT as in Extra 0.20.4, including a reselect and a machine with no visible SYN knobs. */
          enum { BASE = 2 * 256, MACHINE = OWN + 2 * SU_PER + SU_MACHINE };
+         const int input = MACHINE + SU_INPUT;
+         CHECK(val(input) == 0, "new FX input is NEIBOR");
+         setp(input, 5);
+         setp(BASE + P_LEVEL, 87);
          double kept[P_LEVEL];
          for (int id = 0; id < P_LEVEL; ++id) {
             CHECK(PA->get_info(P, 2 * NPARAM + id, &pi) && pi.id == BASE + id, "track 3 parameter %d", id);
             kept[id] = id < P_LFO ? 10.25 + id : (int)(pi.default_value + 1) % (1 + (int)pi.max_value);
             setp(BASE + id, kept[id]);
          }
-         atomic_store(&ui_of()->active[P_FILT], 87);
-         flush();
-         begins = values = ends = 0;
-         for (int pick = 0; pick < 4; ++pick) {
-            const int machine = (int[]){21, 3, 2, 3}[pick];   /* GND GND, SWAVE PULS, SAW, PULS */
+         setp(MACHINE, 13);   /* repeating a host value must leave the edited machine alone */
+         P->on_main_thread(P);
+         V = W.contentView.subviews.firstObject;
+         CHECK(val(BASE) == kept[0] && val(BASE + P_AMP) == kept[P_AMP], "host repeat reset the pages");
+         atomic_store(&ui_of()->pat[0].lock[15][P_SYN], 73);
+         begins = values = ends = undoSteps = 0;
+         for (int pick = 0; pick < 6; ++pick) {
+            const int machine = (int[]){21, 3, 2, 3, 3, 13}[pick];   /* GND GND, PULS, SAW, PULS twice, PHASER */
+            setp(BASE, 101.25);
+            atomic_store(&ui_of()->active[P_SYN], 42);
+            atomic_store(&ui_of()->active[P_FILT], 87);
+            NSData *was = saveSuper();
             if (pick < 2) {
                mouse(NSEventTypeLeftMouseDown, 130, 27, 0, 1);
                const NSRect b = listBox();
@@ -2365,33 +2413,66 @@ int main(int argc, char **argv) {
                   mouse(NSEventTypeLeftMouseDragged, NSMidX(b), y, 0, 1);
                   const uint64_t name = rectHash(b);
                   mouse(NSEventTypeLeftMouseDragged, x, y, 0, 1);
-                  CHECK(listRow() == machine && rectHash(b) != name, "KEEP PARAMS and the machine name light up alike");
-                  shot(dir, "32_super_keep");
+                  CHECK(listRow() == machine && rectHash(b) != name, "RESET SYN and the machine name light up alike");
+                  shot(dir, "32_super_syn_only");
                   mouse(NSEventTypeLeftMouseUp, x, y, 0, 1);
                }
             } else {
                click(130, 27);
-               CHECK(!pressArrow(pick == 2 ? 126 : 125) && listRow() == machine, "move to machine %d", machine);
+               const int by = machine - listRow();
+               for (int step = 0; step < abs(by); ++step) CHECK(!pressArrow(by > 0 ? 125 : 126), "arrow passed through");
+               CHECK(listRow() == machine, "move to machine %d", machine);
                CHECK(editorKey(36, NSEventModifierFlagShift | NSEventModifierFlagCommand) && listOn() >= 0, "Cmd-Shift-Return picked");
-               CHECK(!editorKey(pick == 2 ? 36 : 76, NSEventModifierFlagShift), "Shift-Return or Shift-Enter passed through");
+               CHECK(!editorKey(pick % 2 ? 76 : 36, NSEventModifierFlagShift), "Shift-Return or Shift-Enter passed through");
             }
             flush();
             P->on_main_thread(P);
             V = W.contentView.subviews.firstObject;
-            CHECK(listOn() < 0 && val(MACHINE) == machine && begins == pick + 1 && values == begins && ends == begins, "machine %g, gestures %d/%d/%d", val(MACHINE), begins, values, ends);
-            for (int id = 0; id < P_LEVEL; ++id)
-               CHECK(val(BASE + id) == kept[id], "machine %d reset parameter %d from %g to %g", machine, id, kept[id], val(BASE + id));
-            CHECK(atomic_load(&ui_of()->active[P_FILT]) == 87, "machine %d lost the sounding lock", machine);
+            CHECK(listOn() < 0 && val(MACHINE) == machine && undoSteps == pick + 1 && !strcmp(undoName, "Change Machine (SYN Only)") &&
+                  !begins && !values && !ends, "machine %g, history %d", val(MACHINE), undoSteps);
+            for (int id = 0; id < P_LEVEL; ++id) {
+               CHECK(PA->get_info(P, 2 * NPARAM + id, &pi), "parameter %d", id);
+               CHECK(val(BASE + id) == (id < P_AMP ? pi.default_value : kept[id]), "SYN ONLY machine %d parameter %d at %g", machine, id, val(BASE + id));
+            }
+            CHECK(val(BASE + P_LEVEL) == 87 && val(input) == 0 && atomic_load(&ui_of()->active[P_SYN]) == -1 &&
+                  atomic_load(&ui_of()->active[P_FILT]) == 87, "SYN ONLY should clear only the sounding SYN locks");
+            NSData *now = superMade;
+            CHECK([now isEqualToData:saveSuper()], "incomplete SYN ONLY snapshot");
+            restoreSuper(was);
+            CHECK(val(BASE) == 101.25 && val(input) == (pick ? 0 : 5), "undo restores SYN and the previous input");
+            restoreSuper(now);
+            CHECK(val(MACHINE) == machine && val(BASE + P_AMP) == kept[P_AMP], "redo SYN ONLY");
          }
-         click(130, 27);
-         for (int k = 3; k < 13; ++k) pressArrow(125);
-         CHECK(!editorKey(36, 0), "plain Return");
-         flush();
-         P->on_main_thread(P);
-         V = W.contentView.subviews.firstObject;
-         CHECK(val(MACHINE) == 13 && atomic_load(&ui_of()->active[P_FILT]) == -1, "plain Return assigns PHASER and clears the sounding lock");
-         for (int id = 0; id < P_LEVEL; ++id)
-            CHECK(PA->get_info(P, 2 * NPARAM + id, &pi) && val(BASE + id) == pi.default_value, "plain Return left parameter %d at %g", id, val(BASE + id));
+         /* Plain Return, first on the current FX machine and then a different one. */
+         for (int pick = 0; pick < 3; ++pick) {
+            const int machine = pick == 1 ? 12 : 13;
+            setp(input, 3);
+            setp(BASE, 22.25);
+            setp(BASE + P_FILT, 100);
+            atomic_store(&ui_of()->active[P_FILT], 87);
+            NSData *was = saveSuper();
+            click(130, 27);
+            if (pick) pressArrow(pick == 1 ? 126 : 125);
+            CHECK(!editorKey(36, 0), "plain Return");
+            flush();
+            P->on_main_thread(P);
+            V = W.contentView.subviews.firstObject;
+            CHECK(undoSteps == 7 + pick && val(MACHINE) == machine && val(input) == 3 && val(BASE + P_LEVEL) == 87 &&
+                  atomic_load(&ui_of()->active[P_FILT]) == -1, "plain assignment, routing and history");
+            for (int id = 0; id < P_LEVEL; ++id) {
+               CHECK(PA->get_info(P, 2 * NPARAM + id, &pi), "parameter %d", id);
+               const double want = id == P_AMP + 2 || id == P_AMP + 3 ? 64 : pi.default_value;
+               CHECK(val(BASE + id) == want, "plain assignment left parameter %d at %g, expected %g", id, val(BASE + id), want);
+            }
+            NSData *now = superMade;
+            restoreSuper(was);
+            CHECK(val(BASE) == 22.25 && val(BASE + P_FILT) == 100, "undo restores the edited pages");
+            restoreSuper(now);
+            CHECK(val(MACHINE) == machine && val(BASE + P_FILT) == 0, "redo full reset");
+         }
+         CHECK(!begins && !values && !ends && !undoOpen, "unexpected gestures after undo/redo");
+         CHECK(heard(15, P_SYN) == 73, "the stored SYN lock must survive both resets and undo/redo");
+         atomic_store(&ui_of()->pat[0].lock[15][P_SYN], -1);
       }
       {  /* the lanes over the pads as the track's slide and swing tracks; the pattern grid's CPY and PST take all six tracks */
          static uint8_t pat[MX_PATTERN_SIZE];
@@ -2830,6 +2911,26 @@ int main(int argc, char **argv) {
             V = W.contentView.subviews.firstObject;
             click(padx(7), PADY);
             CHECK(atomic_load(&ui_of()->pat[0].pitch[7]) == 48, "track 5 forgot C3 after switching tracks");
+         }
+         {  /* Noncanonical LFO MULT bytes can select the default entry. Only a full reset replaces them. */
+            kit = [V valueForKey:@"kitSysex"];
+            CHECK(mx_open(kit.bytes, (int)kit.length, &version, &number, image, MX_KIT_SIZE) == MX_KIT_SIZE, "kit before LFO reset");
+            const int mult = XK_PAGES + XK_PER * 4 + P_LFO + 4;
+            for (int l = 0; l < 3; ++l) image[mult + 8 * l] = 7 + l;
+            file = [NSData dataWithBytes:msg length:(NSUInteger)mx_dump(MX_KIT, MX_KIT_VERSION, number, image, MX_KIT_SIZE, msg, runs)];
+            CHECK(import(V, sel_registerName("importSysexData:"), file), "kit with raw LFO values");
+            P->on_main_thread(P);
+            V = W.contentView.subviews.firstObject;
+            for (int full = 0; full <= 1; ++full) {
+               click(130, 27);
+               CHECK(!editorKey(36, full ? 0 : NSEventModifierFlagShift), "reselect current machine");
+               P->on_main_thread(P);
+               V = W.contentView.subviews.firstObject;
+               kit = [V valueForKey:@"kitSysex"];
+               CHECK(mx_open(kit.bytes, (int)kit.length, &version, &number, image, MX_KIT_SIZE) == MX_KIT_SIZE, "kit after reselect");
+               for (int l = 0; l < 3; ++l)
+                  CHECK(image[mult + 8 * l] == (full ? 1 : 7 + l), "LFO %d raw MULT after %s", l + 1, full ? "Return" : "Shift+Return");
+            }
          }
          superState = false;
       }

@@ -63,7 +63,6 @@ typedef struct {
    Plugin *track[SU_TRACKS];
    _Atomic uint64_t value[SU_PARAMS];
    _Atomic bool changed;              /* a machine or EDIT TRACK changed: the host rescans, the editor follows */
-   _Atomic uint8_t told;              /* tracks whose MACHINE the editor set: the host is told as of a knob, begin, value, end */
    _Atomic uint8_t own_flag[SU_PARAMS];   /* the editor's moves of SUPER's own parameters, as a track's ui_flag */
    _Atomic bool own_any;              /* one of them is set */
    bool own_open[SU_PARAMS];          /* its gesture is open at the host (the thread that flushes) */
@@ -146,37 +145,50 @@ static double su_def(int k) {
    return k % SU_PER == SU_MACHINE ? su_first[k / SU_PER] : k % SU_PER == SU_OUT_AB ? 1 : k % SU_PER == SU_INPUT ? 3 : 0;
 }
 
-/* A track takes a machine, as the unit's assign routine does it from the machine list (0x24144e, mode 1): the kit's SYN page
- * at the machine's defaults, AMP, FILT, EFX and the three LFOs at theirs, the other pages and the level left. The machine
- * itself starts at the track's next frame (control_frame), the track going on. An effect's DEC and REL are the plug-in's
- * 127, where the unit puts 64: here it is held open with no trig. The editor's KEEP PARAMS skips the page reset
- * entirely: SYN values stay in their slots, including hidden ones, and sounding locks stay active. */
-static void set_machine(Plugin *s, int m, bool keep) {
-   if (m == s->machine) return;
-   s->machine = m;
-   s->plugin.desc = &descriptors[m];
-   if (!keep) for (int id = 0; id < P_LEVEL; ++id) {
-      set_value(s, id, def_of(m, id));
+/* EDIT KIT (0x21499e, 0x24144e): plain confirmation resets all seven pages, FUNCTION resets SYN alone.
+ * The editor can reset the machine already selected. Repeated host values leave it alone. */
+typedef enum { MACHINE_HOST, MACHINE_ALL, MACHINE_SYN } MachineInit;
+static bool assign_machine(Plugin *s, int m, MachineInit init) {
+   const bool changed = m != s->machine;
+   if (!changed && init == MACHINE_HOST) return false;
+   if (changed) {
+      s->machine = m;
+      s->plugin.desc = &descriptors[m];
+   }
+   bool edited = changed;
+   const int end = init == MACHINE_SYN ? P_AMP : P_LEVEL;
+   for (int id = 0; id < end; ++id) {
+      /* A full editor reset gives FX the unit's envelope. Host automation retains Super's open FX defaults. */
+      const double v = init == MACHINE_ALL && id >= P_AMP && id < P_FILT ? knob_def[0][id - P_AMP] : def_of(m, id);
+      edited = edited || value(s, id) != v;
+      set_value(s, id, v);
       atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);
    }
-   atomic_store_explicit(&s->start_note, start_of(m, 7), memory_order_relaxed);
-   for (int i = 0; i < MT_VOICES; ++i) s->voice[i].assign = true;
+   if (changed) {
+      atomic_store_explicit(&s->start_note, start_of(m, 7), memory_order_relaxed);
+      for (int i = 0; i < MT_VOICES; ++i) s->voice[i].assign = true;
+   }
+   return edited;
 }
 
 static void su_refresh_editor(Super *u) {
    atomic_store(&u->changed, true);   /* rescan the parameters and rebuild the editor on the next main-thread callback */
    if (u->host->request_callback) u->host->request_callback(u->host);
 }
-static void su_pick_machine(Super *u, int t, double x, bool keep) {
-   atomic_store_explicit(&u->value[SU_PER * t + SU_MACHINE], to_bits(x), memory_order_relaxed);
-   set_machine(u->track[t], (int)lrint(x), keep);
-   su_refresh_editor(u);
+static bool su_pick_machine(Super *u, int t, double x, MachineInit init) {
+   const int k = SU_PER * t + SU_MACHINE;
+   const bool moved = su_value(u, k) != x;
+   atomic_store_explicit(&u->value[k], to_bits(x), memory_order_relaxed);
+   return assign_machine(u->track[t], (int)lrint(x), init) || moved;
 }
 static void su_pattern_sync(Super *u);
 static void su_scene_sync(Super *u);
 static void su_set(Super *u, int k, double x) {
    x = clamp(x, 0, su_hi(k));
-   if (k < SU_ROUTING && k % SU_PER == SU_MACHINE) { su_pick_machine(u, k / SU_PER, x, false); return; }
+   if (k < SU_ROUTING && k % SU_PER == SU_MACHINE) {
+      if (su_pick_machine(u, k / SU_PER, x, MACHINE_HOST)) su_refresh_editor(u);
+      return;
+   }
    if (k >= SU_TR) su_scene_sync(u);   /* first what a load or another pattern put there: the move is of that */
    atomic_store_explicit(&u->value[k], to_bits(x), memory_order_relaxed);
    if (k >= SU_PAT_BANK && k < SU_TR) su_pattern_sync(u);
@@ -208,15 +220,15 @@ static uint32_t su_route(const Super *u, int t) {
  * back until its next note; MULTI ENV is one for the six (track 1's is taken, all six written). */
 static const uint8_t su_unit_machine[MT_MACHINES] = {1, 2, 4, 5, 14, 8, 9, 10, 12, 13, 15, 16, 17, 18, 19, 11, 3, 6, 7, 32, 33, 0};   /* the unit's numbers */
 /* A new kit, as the unit makes it (0x24333a). */
-static void su_kit_new(uint8_t *b) {
-   static const uint8_t page[9][8] = {{0, 0, 0, 0, 0, 0, 0, 64}, {0, 0, 64, 64, 64, 64, 64, 0}, {0, 127, 0, 0, 0, 32, 64, 64}, {64, 64, 0, 64, 64, 28, 0, 127},
+static const uint8_t su_kit_pages[9][8] = {{0, 0, 0, 0, 0, 0, 0, 64}, {0, 0, 64, 64, 64, 64, 64, 0}, {0, 127, 0, 0, 0, 32, 64, 64}, {64, 64, 0, 64, 64, 28, 0, 127},
       {0, 64, 0, 0, 1, 64, 0, 0}, {0, 64, 0, 0, 1, 64, 0, 0}, {0, 64, 0, 0, 1, 64, 0, 0}, {6, 100, 64, 0, 0, 0, 0, 0}, {0, 0, 127, 127, 0, 0, 0, 0}};
+static void su_kit_new(uint8_t *b) {
    static const int8_t row[6][2][3] = {{{0, 1, 63}}, {{0, 1, -63}}, {{3, 1, -63}}, {{3, 0, 63}}, {{2, 5, 0}}, {{1, 0, 0}}};
    memset(b, 0, MX_KIT_SIZE);
    b[XK_NAME] = 0xff;
    for (int t = 0; t < SU_TRACKS; ++t) {
       b[XK_LEVEL + t] = 90;
-      memcpy(b + XK_PAGES + XK_PER * t, page, sizeof page);
+      memcpy(b + XK_PAGES + XK_PER * t, su_kit_pages, sizeof su_kit_pages);
       b[XK_MACHINE + t] = b[XK_ROUTE + t] = 1;
       b[XK_TRIG_POS + t] = 0xff;
       for (int i = 0; i < 12; ++i) {
@@ -267,7 +279,7 @@ static void su_kit_walk(Super *u, uint8_t *b, bool load) {
       const bool none = m < 0;   /* a machine not built here: the track empty */
       if (load) {
          atomic_store_explicit(&u->value[SU_PER * t + SU_MACHINE], to_bits(none ? MT_SIN : m), memory_order_relaxed);
-         set_machine(s, none ? MT_SIN : m, false);   /* the same machine goes on as it is (the kernel starts one only when word 36 names another) */
+         assign_machine(s, none ? MT_SIN : m, MACHINE_HOST);   /* the same machine goes on as it is (the kernel starts one only when word 36 names another) */
          for (int id = 0; none && id < P_AMP; ++id) set_value(s, id, def_of(MT_SIN, id));
       } else if (s->machine != (none ? MT_SIN : m)) b[XK_MACHINE + t] = su_unit_machine[m = s->machine];
       const bool kept = none && m < 0 && (load || value(s, P_LEVEL) == 0);   /* empty and left so: its machine's page and level stay the kit's */
@@ -892,17 +904,9 @@ static void su_frame(Super *u, const double in[2], double out[3][2]) {
    }
 }
 
-/* The editor's machine picks to the host: a whole gesture each, so they are edits it can undo. */
+/* Editor gestures for SUPER's own controls and linked pattern changes. */
 static void su_ui_flush(Super *u, const clap_output_events_t *out) {
    if (!out || !out->try_push) return;
-   for (int t = 0; t < SU_TRACKS; ++t) {
-      if (!(atomic_load_explicit(&u->told, memory_order_acquire) >> t & 1)) continue;
-      const clap_id id = (clap_id)(SU_OWN + SU_PER * t + SU_MACHINE);
-      const clap_event_param_value_t e = {{sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, id, NULL, -1, -1, -1, -1, su_value(u, SU_PER * t + SU_MACHINE)};
-      if (!push_gesture(out, CLAP_EVENT_PARAM_GESTURE_BEGIN, (int)id) || !out->try_push(out, &e.header)
-          || !push_gesture(out, CLAP_EVENT_PARAM_GESTURE_END, (int)id)) return;   /* a full queue: again at the next flush */
-      atomic_fetch_and_explicit(&u->told, (uint8_t)~(1u << t), memory_order_acq_rel);
-   }
    if (atomic_exchange_explicit(&u->own_any, false, memory_order_acq_rel))   /* the editor's moves of SUPER's own parameters, as ui_flush has a track's */
       for (int k = 0; k < SU_PARAMS; ++k) {
          const unsigned seen = atomic_load_explicit(&u->own_flag[k], memory_order_acquire);
@@ -1586,7 +1590,7 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
             for (int i = 0; i < 16; ++i) atomic_store_explicit(&u->rhythm[k][t][i], rhythm[k][t][i], memory_order_relaxed);
          }
       for (int t = 0; t < SU_TRACKS; ++t) {
-         set_machine(u->track[t], (int)lrint(own[SU_PER * t + SU_MACHINE]), false);
+         assign_machine(u->track[t], (int)lrint(own[SU_PER * t + SU_MACHINE]), MACHINE_HOST);
          ok = state_take(u->track[t], buf + at + 4, size[t], context) && ok;
          at += 4 + size[t];
          if (buf[7] >= 8) continue;   /* before 0.8.0: the bend had the track's BEND as its range, the controllers did nothing */
@@ -1665,14 +1669,38 @@ void mt_ui_show_track(const clap_plugin_t *p, int t) {
    const Plugin *s = p->plugin_data;
    if (s->super && t >= 0 && t < SU_TRACKS) su_set(s->super, SU_EDIT, t);
 }
-void mt_ui_set_machine(const clap_plugin_t *p, int m, bool keep) {
+void mt_ui_set_machine(const clap_plugin_t *p, int m, bool syn_only) {
    const Plugin *s = p->plugin_data;
    Super *u = s->super;
    if (!u || m < 0 || m >= MT_MACHINES) return;
-   const int t = s->base / SU_STRIDE;
-   su_pick_machine(u, t, m, keep);
-   atomic_fetch_or_explicit(&u->told, (uint8_t)(1u << t), memory_order_acq_rel);
-   ui_request_flush(s);
+   const int t = s->base / SU_STRIDE, input = SU_PER * t + SU_INPUT;
+   const bool was_fx = MT_FX(s->machine);
+   bool edited = su_pick_machine(u, t, m, syn_only ? MACHINE_SYN : MACHINE_ALL);
+   if (!syn_only) {
+      /* Several raw kit bytes select the same LFO list entry. Restore the exact defaults too. */
+      uint8_t *raw = u->kit_now + XK_PAGES + XK_PER * t + P_LFO;
+      const uint8_t *defaults = (const uint8_t *)&su_kit_pages + P_LFO;
+      edited = edited || memcmp(raw, defaults, P_LEVEL - P_LFO);
+      memcpy(raw, defaults, P_LEVEL - P_LFO);
+   }
+   /* EDIT KIT starts an unrouted effect on NEIBOR. Leaving FX drops the old input. */
+   uint8_t *route = &u->kit_now[XK_ROUTE + t];
+   if (MT_FX(m) && !(*route & (MK_AUX_IN | MK_BUS_IN))) {
+      *route |= MK_AUX_IN;
+      u->kit_now[XK_BUS_SEL + (t < 4)] &= (uint8_t)~(3u << (2 * t & 7));
+      if (!was_fx) su_set(u, input, 0);
+      edited = true;
+   } else if (!MT_FX(m) && (was_fx || (*route & ~7))) {
+      *route &= 7;
+      su_set(u, input, 0);
+      edited = true;
+   }
+   /* A MACHINE gesture alone would reset the pages again on undo. Let the host restore the whole
+    * assignment as one state change. su_main rescans values and names without a second gesture. */
+   if (edited) {
+      su_refresh_editor(u);
+      su_state_changed(u, syn_only ? "Change Machine (SYN Only)" : "Change Machine");
+   }
 }
 /* SUPER's own parameters from a track's editor. A joystick row's DEST reads as the parameter it is, by its PAGE, as VEL's and KEY's do. */
 int mt_ui_own_hi(const clap_plugin_t *p, int k) { const Plugin *s = p->plugin_data; return s->super && k >= 0 && k < SU_PARAMS ? (int)su_hi(k) : 0; }
@@ -1970,7 +1998,6 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    memset(u->scale, 0xff, sizeof u->scale);
    for (int i = 0; i < 3; ++i) u->pat_seen[i] = su_def(SU_PAT_BANK + i);   /* as the tracks have them: a track's own moved first is taken as the move, with no block run yet */
    u->linked = true;
-   atomic_init(&u->told, 0);
    atomic_init(&u->sx_head, 0);
    atomic_init(&u->sx_tail, 0);
    atomic_init(&u->sx_out_size, 0);

@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_18_1
+#define MTEditorView MonoSuperEditorView_0_18_2
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -375,7 +375,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSPoint _ownLast;
    int _winSeen;        /* what an open window's headings were drawn by (JOY: its two MIRR) */
    BOOL _listPress;     /* the press that opened the list is still down: let go on a line, it picks it, as a menu */
-   BOOL _listKeep;      /* pointer over a machine's KEEP PARAMS button */
+   BOOL _listSynOnly;   /* pointer over a machine's RESET SYN button */
    NSRect _listFrom;    /* what was pressed to open it: let go there, the list stays open, for a click on a line */
    NSPoint _listAt;     /* and where: let go without a move, it stays open too, though a line may lie under the pointer (an LFO's list opens over its value) */
    BOOL _rhythmDrag;    /* a drag draws offsets in the rhythm and offset track */
@@ -1424,7 +1424,7 @@ static BOOL ownSigned(int k) {
 
 /* The LFOs' TRIG and WAVE: a double-click on the value lists every one, the one shown ticked and where the value was. Drawn here,
  * not a menu: a menu jumps to the line a key starts, and the trigs' keys are letters. */
-static const CGFloat kListRow = 18, kKeepWidth = 94;
+static const CGFloat kListRow = 18, kSynOnlyWidth = 94;
 - (BOOL)listed:(int)ident { return ident >= P_LFO && ident < P_LEVEL && ((ident - P_LFO) % 8 == 2 || (ident - P_LFO) % 8 == 3); }
 - (void)openList:(int)i {
    const Ctl *c = &_c[i];
@@ -1463,33 +1463,33 @@ static const CGFloat kListRow = 18, kKeepWidth = 94;
    if (_list < 0) return;
    [self setNeedsDisplayInRect:NSInsetRect(_c[_list].r, -3, -3)];
    _list = -1;
-   _listKeep = NO;
+   _listSynOnly = NO;
    [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
 }
 /* The lit line one up or down, from the value shown when none is; it stops at the ends. */
 - (void)listBy:(int)by {
    const int last = (int)(_listBox.size.height / kListRow) - 1;
-   _listKeep = NO;
+   _listSynOnly = NO;
    _listRow = _listRow < 0 ? _listNow : _listRow + by < 0 ? 0 : _listRow + by > last ? last : _listRow + by;
    [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
 }
 - (int)listRowAt:(NSPoint)pt { return NSPointInRect(pt, _listBox) ? (int)((pt.y - _listBox.origin.y) / kListRow) : -1; }
-- (BOOL)keepAt:(NSPoint)pt row:(int)k {
-   return _listId == -1 && k >= 0 && k != _listNow && pt.x >= NSMaxX(_listBox) - kKeepWidth;
+- (BOOL)synOnlyAt:(NSPoint)pt row:(int)k {
+   return _listId == -1 && k >= 0 && pt.x >= NSMaxX(_listBox) - kSynOnlyWidth;
 }
 - (void)hoverList:(NSPoint)pt {
    const int k = [self listRowAt:pt];
-   const BOOL keep = [self keepAt:pt row:k];
-   if (k == _listRow && keep == _listKeep) return;
+   const BOOL synOnly = [self synOnlyAt:pt row:k];
+   if (k == _listRow && synOnly == _listSynOnly) return;
    _listRow = k;
-   _listKeep = keep;
+   _listSynOnly = synOnly;
    [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)];
 }
-/* Only a machine offers KEEP PARAMS. Other lists edit a parameter or its locks as before. */
-- (void)pick:(int)k keep:(BOOL)keep {
+/* Only a machine offers RESET SYN. Other lists edit a parameter or its locks as before. */
+- (void)pick:(int)k synOnly:(BOOL)synOnly {
    [self closeList];
    if (_listId <= -2) { mt_ui_own_set(_p, -2 - _listId, k); return; }   /* SUPER's own parameter */
-   if (_listId < 0) { if (k != _listNow) mt_ui_set_machine(_p, k, keep); return; }   /* the host brings the editor of the new machine */
+   if (_listId < 0) { mt_ui_set_machine(_p, k, synOnly); return; }   /* the host brings the editor of the new machine */
    if (_listSteps) [self lock:_listId steps:_listSteps value:k];
    else if ([self turns:_listId]) mt_ui_rec_turn(_p, _listId, k);
    else mt_ui_set(_p, _listId, k);
@@ -1503,15 +1503,15 @@ static const CGFloat kListRow = 18, kKeepWidth = 94;
    for (int k = 0; k * kListRow < _listBox.size.height; ++k) {
       NSRect row = NSMakeRect(_listBox.origin.x, _listBox.origin.y + k * kListRow, _listBox.size.width, kListRow);
       const BOOL machine = _listId == -1, hot = k == _listRow;
-      if (machine && k != _listNow) {
+      if (machine) {
          NSRect button;
-         NSDivideRect(row, &button, &row, kKeepWidth, NSMaxXEdge);
-         const BOOL keep = hot && _listKeep;
-         fillRound(NSInsetRect(button, 1, 1), 4, keep ? C(VALUE, 1) : C(LINE, 0.75));
-         drawText(hot ? "KEEP PARAMS \u21e7 \u21a9" : "KEEP PARAMS", NSInsetRect(button, 1, 3), 9, NSFontWeightSemibold,
-                  keep ? C(DARK, 1) : C(TEXT, hot ? 1 : 0.7), NSTextAlignmentCenter);
+         NSDivideRect(row, &button, &row, kSynOnlyWidth, NSMaxXEdge);
+         const BOOL synOnly = hot && _listSynOnly;
+         fillRound(NSInsetRect(button, 1, 1), 4, synOnly ? C(VALUE, 1) : C(LINE, 0.75));
+         drawText(hot ? "RESET SYN \u21e7 \u21a9" : "RESET SYN", NSInsetRect(button, 1, 3), 9, NSFontWeightSemibold,
+                  synOnly ? C(DARK, 1) : C(TEXT, hot ? 1 : 0.7), NSTextAlignmentCenter);
       }
-      const BOOL lit = hot && !_listKeep;
+      const BOOL lit = hot && !_listSynOnly;
       if (lit) fillRound(NSInsetRect(row, 1, 1), 4, C(VALUE, 1));
       NSColor *color = lit ? C(DARK, 1) : C(TEXT, hot || k == _listNow ? 1 : machine ? 0.85 : 0.7);
       char t[CLAP_NAME_SIZE];
@@ -2256,13 +2256,13 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (NSEvent *)escape:(NSEvent *)e {
    const NSEventModifierFlags mods = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift;
    const BOOL enter = e.keyCode == 36 || e.keyCode == 76;
-   const BOOL keep = _listId == -1 && enter && (e.modifierFlags & mods) == NSEventModifierFlagShift;
-   if (_list >= 0 && (!(e.modifierFlags & mods) || keep) && self.window && e.window == self.window) {
+   const BOOL synOnly = _listId == -1 && enter && (e.modifierFlags & mods) == NSEventModifierFlagShift;
+   if (_list >= 0 && (!(e.modifierFlags & mods) || synOnly) && self.window && e.window == self.window) {
       const int by = e.keyCode == 126 ? -1 : e.keyCode == 125 ? 1 : 0;
       if (by) { [self listBy:by]; return nil; }
       if (enter) {
          if (e.isARepeat) return nil;
-         if (_listRow >= 0) [self pick:_listRow keep:keep]; else [self closeList];
+         if (_listRow >= 0) [self pick:_listRow synOnly:synOnly]; else [self closeList];
          return nil;
       }
    }
@@ -2738,7 +2738,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
    if (_list >= 0) {   /* a click on a line picks it, anywhere else closes the list */
       const int k = [self listRowAt:pt];
-      if (k >= 0) [self pick:k keep:[self keepAt:pt row:k]]; else [self closeList];
+      if (k >= 0) [self pick:k synOnly:[self synOnlyAt:pt row:k]]; else [self closeList];
       return;
    }
    if (e.clickCount > 1 && _pinPressed) return;
@@ -2962,9 +2962,9 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       const BOOL still = hypot(at.x - _listAt.x, at.y - _listAt.y) < 3;   /* a click: the list stays, whatever lies under the pointer */
       const int k = _list >= 0 && !still ? [self listRowAt:at] : -1;
       _listPress = NO;
-      if (k >= 0) { [self pick:k keep:[self keepAt:at row:k]]; return; }   /* the editor may be made anew */
+      if (k >= 0) { [self pick:k synOnly:[self synOnlyAt:at row:k]]; return; }   /* the editor may be made anew */
       if (_list >= 0 && !still && !NSPointInRect(at, _listFrom)) [self closeList];
-      else if (_list >= 0) { _listRow = _listNow; _listKeep = NO; [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)]; }
+      else if (_list >= 0) { _listRow = _listNow; _listSynOnly = NO; [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)]; }
       [self tick:nil];
       return;
    }
