@@ -287,11 +287,12 @@ static void key(NSEventType t, unsigned short code) {
    if (t == NSEventTypeKeyDown) [V keyDown:e]; else [V keyUp:e];
 }
 static void tap(unsigned short code) { key(NSEventTypeKeyDown, code); key(NSEventTypeKeyUp, code); pump(); }
-static NSEvent *pressArrow(unsigned short code) {
-   NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
+static NSEvent *editorKey(unsigned short code, NSEventModifierFlags flags) {
+   NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags timestamp:0 windowNumber:W.windowNumber context:nil
                                characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:code];
    return [V performSelector:NSSelectorFromString(@"escape:") withObject:e];
 }
+static NSEvent *pressArrow(unsigned short code) { return editorKey(code, 0); }
 static CGFloat padx(int i) { return i < 8 ? 43 + 54 * i : 505 + 54 * (i - 8); }
 #define PADY 373   /* 329 before the lanes (0.23.0) */
 static CGFloat setupX(int w) { return 1224 + 31 + 66 * w; }   /* VEL's and KEY's buttons, side by side under ASSIGN */
@@ -1531,9 +1532,7 @@ int main(int argc, char **argv) {
       CHECK(val(P_LFO + 2) == 2, "TRIG picked HOLD: %g", val(P_LFO + 2));
       /* Up and Down move the lit line, from the value shown and no further than the ends; Return or Enter picks it; other keys pass by */
       NSEvent *(^keyIn)(unsigned short, NSEventModifierFlags) = ^NSEvent *(unsigned short code, NSEventModifierFlags m) {
-         NSEvent *k = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:m timestamp:0 windowNumber:W.windowNumber context:nil
-                                     characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:code];
-         NSEvent *back = [V performSelector:NSSelectorFromString(@"escape:") withObject:k];
+         NSEvent *back = editorKey(code, m);
          pump();
          return back;
       };
@@ -1541,6 +1540,7 @@ int main(int argc, char **argv) {
       CHECK(!keyIn(125, 0) && listRow() == 3 && !keyIn(125, 0) && listRow() == 4 && !keyIn(125, 0) && listRow() == 4, "Down: %d", listRow());
       CHECK(!keyIn(126, 0) && listRow() == 3 && val(P_LFO + 2) == 2 && listOn() >= 0, "Up: %d", listRow());
       CHECK(keyIn(125, NSEventModifierFlagCommand) && keyIn(14, 0) && listRow() == 3 && listOn() >= 0, "Cmd-Down or E moved it: %d", listRow());
+      CHECK(keyIn(36, NSEventModifierFlagShift) && listOn() >= 0, "Shift-Return picked an LFO entry");
       CHECK(!keyIn(36, 0) && listOn() == -1 && val(P_LFO + 2) == 3, "Return: %d, TRIG %g", listOn(), val(P_LFO + 2));
       CHECK(keyIn(125, 0) && keyIn(36, 0) && val(P_LFO + 2) == 3, "Down or Return with no list was taken");
       dbl(kx(4, 2), vy(2));
@@ -2340,6 +2340,58 @@ int main(int argc, char **argv) {
          V = W.contentView.subviews.firstObject;
          CHECK(PA->get_value(P, OWN + 2 * 5, &v) && v == 13, "PHASER again: %g", v);
          flush();
+      }
+      {  /* KEEP PARAMS changes only the machine, even across a machine with no visible SYN knobs. */
+         enum { BASE = 2 * 256, MACHINE = OWN + 2 * SU_PER + SU_MACHINE };
+         double kept[P_LEVEL];
+         for (int id = 0; id < P_LEVEL; ++id) {
+            CHECK(PA->get_info(P, 2 * NPARAM + id, &pi) && pi.id == BASE + id, "track 3 parameter %d", id);
+            kept[id] = id < P_LFO ? 10.25 + id : (int)(pi.default_value + 1) % (1 + (int)pi.max_value);
+            setp(BASE + id, kept[id]);
+         }
+         atomic_store(&ui_of()->active[P_FILT], 87);
+         flush();
+         begins = values = ends = 0;
+         for (int pick = 0; pick < 4; ++pick) {
+            const int machine = (int[]){21, 3, 2, 3}[pick];   /* GND GND, SWAVE PULS, SAW, PULS */
+            if (pick < 2) {
+               mouse(NSEventTypeLeftMouseDown, 130, 27, 0, 1);
+               const NSRect b = listBox();
+               const CGFloat x = NSMaxX(b) - 30, y = NSMinY(b) + 18 * machine + 9;
+               if (!pick) {
+                  mouse(NSEventTypeLeftMouseUp, 130, 27, 0, 1);
+                  click(x, y);
+               } else {
+                  mouse(NSEventTypeLeftMouseDragged, NSMidX(b), y, 0, 1);
+                  const uint64_t name = rectHash(b);
+                  mouse(NSEventTypeLeftMouseDragged, x, y, 0, 1);
+                  CHECK(listRow() == machine && rectHash(b) != name, "KEEP PARAMS and the machine name light up alike");
+                  shot(dir, "32_super_keep");
+                  mouse(NSEventTypeLeftMouseUp, x, y, 0, 1);
+               }
+            } else {
+               click(130, 27);
+               CHECK(!pressArrow(pick == 2 ? 126 : 125) && listRow() == machine, "move to machine %d", machine);
+               CHECK(editorKey(36, NSEventModifierFlagShift | NSEventModifierFlagCommand) && listOn() >= 0, "Cmd-Shift-Return picked");
+               CHECK(!editorKey(pick == 2 ? 36 : 76, NSEventModifierFlagShift), "Shift-Return or Shift-Enter passed through");
+            }
+            flush();
+            P->on_main_thread(P);
+            V = W.contentView.subviews.firstObject;
+            CHECK(listOn() < 0 && val(MACHINE) == machine && begins == pick + 1 && values == begins && ends == begins, "machine %g, gestures %d/%d/%d", val(MACHINE), begins, values, ends);
+            for (int id = 0; id < P_LEVEL; ++id)
+               CHECK(val(BASE + id) == kept[id], "machine %d reset parameter %d from %g to %g", machine, id, kept[id], val(BASE + id));
+            CHECK(atomic_load(&ui_of()->active[P_FILT]) == 87, "machine %d lost the sounding lock", machine);
+         }
+         click(130, 27);
+         for (int k = 3; k < 13; ++k) pressArrow(125);
+         CHECK(!editorKey(36, 0), "plain Return");
+         flush();
+         P->on_main_thread(P);
+         V = W.contentView.subviews.firstObject;
+         CHECK(val(MACHINE) == 13 && atomic_load(&ui_of()->active[P_FILT]) == -1, "plain Return assigns PHASER and clears the sounding lock");
+         for (int id = 0; id < P_LEVEL; ++id)
+            CHECK(PA->get_info(P, 2 * NPARAM + id, &pi) && val(BASE + id) == pi.default_value, "plain Return left parameter %d at %g", id, val(BASE + id));
       }
       {  /* the lanes over the pads as the track's slide and swing tracks; the pattern grid's CPY and PST take all six tracks */
          static uint8_t pat[MX_PATTERN_SIZE];

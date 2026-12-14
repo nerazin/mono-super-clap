@@ -39,12 +39,16 @@ here.
 - **Tracks 1-3 and 4-6 are two groups**, as the unit has two DSPs of three tracks.
 - **MACHINE** (per track): GND SIN, GND NOIS, SWAVE SAW, SWAVE PULS, SWAVE ENS, FM+ STAT, FM+ PAR, FM+ DYN, VO-6,
   SID 6581, DPRO WAVE, DPRO BBOX, DPRO DDRW, DPRO DENS, GND GND (since 0.15.0, below), and
-  the FX machines THRU, REVERB, CHORUS, DYNAMIX, RINGMOD, PHASER and FLANGER. A new machine is assigned as the unit
-  assigns one from its list: the SYN knobs take the machine's defaults, and AMP, FILT, EFX and the three LFOs go
-  back to theirs; LEVEL, KIT ASSIGN and the patterns stay. The track keeps running: its filter, envelope, SRR and
-  delay go on, and only the machine starts anew. In the editor the machine's name at the top left is a button: a
-  click lists the machines, a click on one takes it, Up, Down and Return work as in the LFOs' lists, and a click
-  elsewhere or Esc closes it.
+  the FX machines THRU, REVERB, CHORUS, DYNAMIX, RINGMOD, PHASER and FLANGER. Click the machine name at the top
+  left to open the list. Use Up and Down to highlight a machine. Esc or a click outside closes the list.
+  - **Click a name or press Enter** to load the new machine's defaults for SYN, AMP, FILT, EFX and all three LFOs.
+    Changing MACHINE through host automation also loads these defaults.
+  - **Click KEEP PARAMS or press Shift+Enter** to keep all 56 values and any sounding locks for this change.
+    Shift+Return works too. You can also hold the mouse down on the machine name, drag to the new machine's
+    KEEP PARAMS button and release. SYN values follow knob positions, so a knob can take on a different meaning.
+    A value stays in its slot even when the new machine hides that knob.
+  - Both choices keep LEVEL, KIT ASSIGN and the patterns. The new machine starts while the track's filter,
+    envelope, SRR and delay continue running.
 - **OUT AB, OUT CD, OUT EF** (per track): the buses the track is added to. They are the plug-in's three stereo
   outputs, A/B the main one. Every sum goes through the unit's 24-bit limiter.
 - **INPUT** (per track, read by an FX machine):
@@ -300,8 +304,9 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 - **A new machine starts at once.** The unit starts it, and takes the new knob values, at the track's next
   note-on: its DSP looks at the machine only when a note trigs. Here the trig goes out by itself at the next
   frame (48 samples), so an effect needs no note.
-- **An effect is held open.** At an assign the unit puts AMP's DEC and REL at 64 for every machine, and an effect
-  sounds only while its envelope is trigged. Here an effect gets DEC and REL 127 and an open envelope.
+- **An effect starts with an open envelope.** The unit sets AMP's DEC and REL to 64 and an effect sounds only
+  while its envelope is trigged. Here an effect defaults to DEC and REL 127. KEEP PARAMS retains the previous
+  values, so the sound can decay.
 - **After a machine change the first moments can differ from the unit** (see Accuracy).
 - **A loaded kit's values move at once**, through the knobs' slew (about 50 ms). The unit holds each track's back
   until that track's next note, so there a sounding note ends with the old kit's values.
@@ -513,6 +518,11 @@ Tested off screen; not opened in a host.
 In 0.17.2, arrow edits set the pitch for new trigs. Offscreen editor tests cover repeated edits, several held
 steps, switching tracks and playing a new MIDI note. This change has not been tested in Bitwig or compared
 with the hardware's editor.
+
+In 0.18.0, the machine list adds KEEP PARAMS. Offscreen tests cover clicks, dragging, both Enter keys with Shift,
+the ordinary reset and the gesture sent to the host. A separate test switched through all 22 machines with a
+note held and checked all 798 parameters after each change. Only MACHINE changed. The firmware comparison
+covered audio with fixed machines. KEEP PARAMS is an editor feature and has not been tested in Bitwig.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
