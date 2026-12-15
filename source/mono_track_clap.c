@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.18.3"
+#define MT_VERSION "0.18.4"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -320,33 +320,55 @@ static int32_t pitch_word(const Plugin *s, const Voice *v) {
    return ((v->note < 0 ? atomic_load_explicit(&s->start_note, memory_order_relaxed) : v->note) << 11) / 12;
 }
 
+/* Keep the machine change with its control words. At non-native rates a
+ * later note or kit change can arrive before this block reaches the DSP. */
+typedef struct {
+   bool start, quick, assign;
+   int machine;
+   int32_t pitch, pan, dtim, tick;
+} VoiceInit;
+
 /* The machine's own start, which on the unit is long over by the first note:
  * an FX machine's mute or gain ramp, run on silence. */
-static void machine_start(Plugin *s, Voice *v) {
+static void machine_start(MonoTrack *t, const VoiceInit *init, const int32_t *syn) {
 #ifndef MT_NO_START
-   MonoTrack *t = &v->track;
-   const int32_t *syn = v->cpu.block + W_SYN;
    int32_t x[2][MT_FRAMES] = {{0}};
-   if (MT_FX(s->machine)) {
+   if (MT_FX(init->machine)) {
       static const short start[MT_MACHINES - MT_THRU] = {0, MR_START, MH_GATE, MX_SETTLE, RINGMOD_START, 0, MFL_GATE};
       const int32_t in[2][MT_FRAMES] = {{0}}, ext[2][MT_FRAMES] = {{0}};
       memcpy(t->in, in, sizeof in);
       memcpy(t->ext, ext, sizeof ext);
       mt_machine_init(t, syn);
-      for (int n = 0; n < start[s->machine - MT_THRU]; ++n) mt_fx(t, syn, pitch_word(s, v) + 340, x);
-   } else if (s->machine == MT_NOIS)
+      for (int n = 0; n < start[init->machine - MT_THRU]; ++n) mt_fx(t, syn, init->pitch + 340, x);
+   } else if (init->machine == MT_NOIS)
       for (int n = 0; n < NOIS_START; ++n) mg_block(&t->gnd, syn, 0, x);
-   else if (s->machine == MT_ENS) {
+   else if (init->machine == MT_ENS) {
       int32_t pan[2];
-      ms_pan(v->cpu.word[W_PAN], pan);
+      ms_pan(init->pan, pan);
       for (int n = 0; n < ENS_START; ++n) {
          memset(x, 0, sizeof x);
          ms_chorus(&t->sw, syn, pan, x);
       }
    }
 #else
-   (void)s; (void)v;
+   (void)t; (void)init; (void)syn;
 #endif
+}
+
+static void apply_init(Plugin *s, Voice *v, const VoiceInit *init, const int32_t *w) {
+   MonoTrack *t = &v->track;
+   const int m = init->machine;
+   (void)s;
+   if (init->start) {
+      mt_reset(t, m, init->pitch);
+      if (m == MT_GND) t->none = 1;   /* the kernel's machine 0, never assigned */
+      if (MT_FX(m) && !init->quick) t->amp.stage = 0;   /* an effect open from the start */
+      md_settle(&t->delay, init->dtim, (uint32_t)init->tick);
+      if (!init->quick) machine_start(t, init, w + W_SYN);
+   } else if (init->assign) {
+      mt_assign(t, m, init->pitch);
+      if (MT_FX(m)) t->amp.stage = 0;
+   }
 }
 
 static double active_or(const Plugin *s, int id) {
@@ -384,7 +406,7 @@ static void publish_lfos(Plugin *s) {
 
 static void su_assign(void *super, const Plugin *s, const Voice *v, MtHost *h);   /* in Mono Super: KIT ASSIGN's twelve rows, the joystick's from SUPER */
 /* Start of a control frame (three blocks): the words the main CPU sends. */
-static void control_frame(Plugin *s, Voice *v) {
+static void control_frame(Plugin *s, Voice *v, VoiceInit *init) {
    MtHost *h = &v->cpu;
    int32_t mod[MT_KNOBS + 24];
    bool any = false;
@@ -411,6 +433,8 @@ static void control_frame(Plugin *s, Voice *v) {
    h->word[W_PITCH] = pitch_word(s, v);
    h->word[W_MTUNE] = mf_master_tune((int)lrint(clamp(value(s, P_MTUNE) * 10, 4000, 4999)));
    h->word[W_ROUTE] = 1 | (MT_FX(s->machine) ? MT_INP_AB : 0) | (value(s, P_LPKEY) >= 0.5 ? MT_LP_KEY : 0) | (value(s, P_HPKEY) >= 0.5 ? MT_HP_KEY : 0);
+   *init = (VoiceInit){.start = start, .quick = v->quick, .machine = s->machine,
+                      .pitch = h->word[W_PITCH], .dtim = h->knob[24 + 3], .tick = tick};
    const unsigned news = v->pending;
    h->word[W_NOTE] = news & PEND_ON ? 0x81 : news & PEND_OFF ? 0x02 : 0;
    h->word[W_FTRIG] = (news & PEND_FILT) != 0;
@@ -425,20 +449,13 @@ static void control_frame(Plugin *s, Voice *v) {
       /* Another machine on the running track (the kernel's P:$e5, the OS's reload 0x242590): the machine's init and trig
          routines, the words straight at the kit's values. The unit does this at the track's next note-on; here the
          trig word's bit 7 goes out at once, so an effect needs no note, and it is opened as at the start. */
-      mt_assign(&v->track, s->machine, h->word[W_PITCH]);
+      init->assign = true;
       for (int k = 0; k < MT_KNOBS; ++k) h->word[k < 8 ? W_SYN + k : k - 8] = h->knob[k];
       h->word[W_LEVEL] = h->level;
-      if (MT_FX(s->machine)) v->track.amp.stage = 0;
       h->word[W_NOTE] |= 0x80;
    }
    v->assign = false;
-   if (start) {   /* the machine's assignment: its init and trig routines, the glide at the note, the AMP idle */
-      mt_reset(&v->track, s->machine, h->word[W_PITCH]);
-      if (s->machine == MT_GND) v->track.none = 1;   /* the kernel's machine 0 from the start: never assigned */
-      if (MT_FX(s->machine) && !v->quick) v->track.amp.stage = 0;   /* an effect open from the start: the attack the AMP's RAM at 0 begins at power-on */
-      md_settle(&v->track.delay, h->knob[24 + 3], (uint32_t)tick);
-      h->word[W_NOTE] |= 0x80;
-   }
+   if (start) h->word[W_NOTE] |= 0x80;
    mt_host_begin(h);
    unsigned lfos = 0;
    if (s->queued)
@@ -450,7 +467,7 @@ static void control_frame(Plugin *s, Voice *v) {
    if (lfos) mt_host_locked_lfos(h, any ? mod : NULL, lfos);
    mt_host_frame(h, any ? mod : NULL);
    h->word[W_NOTE] = h->word[W_FTRIG] = 0;
-   if (start && !v->quick) machine_start(s, v);
+   init->pan = h->word[W_PAN];
    v->quick = false;
    v->settled = true;
 }
@@ -491,7 +508,11 @@ static void native_frame(Plugin *s, const double in[4], double out[2]) {
       s->blocks++;
       for (int n = 0; n < voices; ++n) {
          Voice *v = &s->voice[n];
-         if (frame_start) control_frame(s, v);
+         if (frame_start) {
+            VoiceInit init;
+            control_frame(s, v, &init);
+            apply_init(s, v, &init, v->cpu.block);
+         }
          if (fx) {
             memcpy(v->track.in, s->in, sizeof s->in);
             memcpy(v->track.ext, s->ext, sizeof s->ext);

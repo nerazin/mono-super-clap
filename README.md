@@ -305,14 +305,24 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 
 ## How it behaves
 
-- The plug-in runs the unit's 16-sample blocks at 44.1 kHz. At other rates it resamples; the latency it reports is
-  exact.
-- What an FX machine makes of the plug-in's input comes out one block (16 samples at 44.1 kHz) late; at other rates
-  the input is not aligned to the sample.
-- Knobs move as the main CPU sends them: every third block, with its slew.
-- The state holds every track's parameters and patterns, and the kit memory. States saved by any pushed version
-  load and sound as saved; one from before 0.12.0 loads with no kit in the memory, one from before 0.13.0 with no
-  pattern naming a kit.
+- **Input timing (0.18.4).** Audio, MIDI, automation and the sequencer share
+  the 44.1 kHz engine clock. The plug-in saves each block's control settings
+  while the input converter gathers the audio. After initialization, the
+  first regular control update covers samples 16–31, then updates come every
+  48 samples. A note or edit arriving by the last sample of an update block
+  affects that block. Older projects can sound different on sharp attacks
+  and filter sweeps.
+- **Host delay compensation.** The CLAP report covers both converters when
+  needed, a 16-sample input block and the two-block transfer from tracks 1–3
+  to the stereo outputs. The report is 48, 140 and 280 host samples at 44.1,
+  48 and 96 kHz respectively. It stays fixed when machines or routing change.
+  Filter phase and effect tails belong to the sound. With equal processing,
+  tracks 4–6 reach the stereo buses 32 engine samples earlier than tracks 1–3.
+  In 6xMONO the difference is 16. The transfer from track 3 to track 4 via
+  NEIBOR still takes two blocks.
+- The state holds every track's parameters and patterns, and the kit memory. States from earlier versions
+  load with their original settings. Before 0.12.0 the state had no kits in memory. Before 0.13.0 no pattern
+  named a kit.
 
 ## Differences from the hardware
 
@@ -597,7 +607,8 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   versions refused, the memory in the state), a pattern's SysEx (a cleared pattern, one made by hand in and out
   byte for byte with its MIDI track's part, played with its lock, its settings in the parameters, its kit brought
   when it begins and not otherwise, other versions and checksums refused, the patterns' kits and images in the
-  state, 0.12.0's state with none) and another sample rate.
+  state, 0.12.0's state with none). It also measures impulse timing through both DSPs and 6xMONO, and checks
+  notes and automation across control boundaries and resets at 44.1, 48 and 96 kHz with different host buffers.
 - `tests/gui_test.m`'s part "super" also takes the kit being played from the editor as a dump, changes it and gives
   it back: it is played, as undo steps, and the editor is made anew only after the call. The same with the pattern
   playing, which the editor then shows. The lanes as the slide and swing tracks (a cell, the third lane, a name,
