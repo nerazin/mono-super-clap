@@ -1,6 +1,6 @@
 # Mono Super
 
-![Mono Super's editor: a track's pages, the trigs, and the six tracks' band](docs/screenshot.png)
+![Mono Super with LFOs assigned to FILT BASE, EFX DFB and LFO1 SPD](docs/screenshot.png)
 
 Six tracks of the Elektron Monomachine in one CLAP instrument for Bitwig
 (macOS, universal binary), mixed as the unit's two DSPs mix them. Each track
@@ -213,6 +213,21 @@ even with pads still selected. Modified Space shortcuts also pass through.
 or Left or Right to move it an octave. Tap another pad to place a trig at that pitch. If you edit several trigs
 together, the last one in pattern order sets the pitch. Each track starts at C4 and remembers its own pitch until
 you use the arrows again or play a MIDI note on that track. This setting lasts for the life of the plug-in instance.
+
+**LFO destinations.** Each tab names its destination. For example, `LFO1 SPD` above LFO3 means
+that LFO3 controls the speed of LFO1. Click the caption to select its source tab. Hover over the
+caption or tab to see the depth and highlight the target. An underline points to a target on
+another LFO tab. Dragging from the small circle still assigns the LFO.
+
+The pink numbers below a dial identify all the LFOs assigned to it with nonzero depth.
+Hover over the dial or its numbers to see their depths together. Amber still marks parameter
+locks and violet shows host modulation. A dim caption means zero depth. A line through a
+caption marks an unused synth slot or a MIDI destination, which Super cannot drive. `PTCH`
+shows the pitch range.
+
+The captions follow playing locks and changes to PAGE, DEST and DPTH from other LFOs.
+Holding or latching trigs shows the assignments being edited. Each field uses the first held
+lock for that field, or the kit value if none of those steps locks it.
 
 **Switching tracks keeps the current SCALE page.** If you're on page 2 of 4 on track 2, switching to track 1
 keeps steps 17–32 on the pads. In **PER TRACK**, a pattern too short for that page opens on page 1. Super
@@ -575,6 +590,11 @@ They checked all four arrows after release and verified that the next Space pres
 with those pads still selected. The firmware audio comparison matched for 240,000 blocks with fixed machines.
 The keyboard tests used simulated events. Physical keyboard rollover and Bitwig's transport remain untested
 with this shortcut.
+
+In 0.19.0, offscreen AppKit tests checked the LFO captions, three badges on one dial, hover in both
+directions, pin previews, held and latched trigs, playing locks and an LFO moving another's DEST.
+The firmware audio comparison matched for 240,000 blocks with fixed machines and a separate
+12,000-block POLY run. The new display has not been tested in Bitwig.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

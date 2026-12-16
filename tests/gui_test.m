@@ -351,6 +351,7 @@ static void saveMade(void) { made = save(); }
 static double savedv(const Buf *b, int id) { uint64_t u = 0; double v; for (int k = 0; k < 8; ++k) u |= (uint64_t)b->d[8 + 8 * id + k] << (8 * k); memcpy(&v, &u, 8); return v; }
 /* the lock as the audio thread has it, a pin's hover included, which a saved state does not hold */
 static MtUi *ui_of(void) { return *(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui"))); }
+static const MtLfoRoute *routes(void) { return (const MtLfoRoute *)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_routes"))); }
 static int heard(int step, int id) { MtUi *u = ui_of(); return atomic_load(&u->pat[u->cur].lock[step][id]); }   /* the pattern shown */
 /* The shown pattern in a saved state: where its FILT trigs (the trig mask before version 11), length and locks are, or NULL for
  * an empty pattern, which a state of more than one pattern leaves out. */
@@ -2308,6 +2309,43 @@ int main(int argc, char **argv) {
       CHECK(first && W.contentView.subviews.count == 1 && [[V valueForKey:@"_track"] intValue] == 0, "track 1's editor");
       shot(dir, "30_super_track1");
       CHECK([[V valueForKey:@"overlaps"] intValue] == 0, "%d things lie over one another in the editor or in a window of it", [[V valueForKey:@"overlaps"] intValue]);
+      {   /* The three captions and the badges at the other end of the routes. */
+         const MtLfoRoute *r = routes();
+         const NSRect badges = NSMakeRect(kx(2, 0) - 20, ky(0) + 18, 40, 11);
+         const uint64_t empty = rectHash(badges);
+         CHECK(!strcmp(r[0].name, "PTCH 2OCT") && !r[0].depth, "initial caption %s", r[0].name);
+         for (int l = 0; l < 3; ++l) {
+            setp(P_LFO + 8 * l, 3); setp(P_LFO + 8 * l + 1, 0); setp(P_LFO + 8 * l + 7, 36 + l);
+         }
+         pump();
+         CHECK(!strcmp(r[0].name, "FILT BASE") && mt_lfo_sources(r, 3, 0) == 7, "shared FILT BASE");
+         for (int dx = -13; dx <= 13; dx += 13) {
+            int rgb[3];
+            pixel(kx(2, 0) + dx - 3.5, ky(0) + 23, rgb);
+            CHECK(rgb[0] > 210 && rgb[1] < 180 && rgb[2] > 150, "badge at %d: %d %d %d", dx, rgb[0], rgb[1], rgb[2]);
+         }
+         unsigned (^hover)(CGFloat, CGFloat) = ^unsigned(CGFloat x, CGFloat y) {
+            [V mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(x, y) modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]];
+            pump();
+            return [[V valueForKey:@"_routeHot"] unsignedIntValue];
+         };
+         const uint64_t shared = rectHash(badges);
+         CHECK(hover(kx(2, 0), ky(0)) == 7 && rectHash(badges) != shared && hover(kx(2, 0), ky(0) + 24) == 7, "hover from the destination");
+         CHECK(hover(1090, 7) == 2 && hover(1165, 28) == 4 && !hover(20, 6), "hover from label and tab");
+         click(1090, 7);
+         CHECK([[V valueForKey:@"_tab"] intValue] == 1, "the caption selects its tab");
+         click(1014, 7);
+         setp(P_LFO + 7, 0); setp(P_LFO + 8, 8); setp(P_LFO + 9, 5);
+         setp(P_LFO + 16, 5); setp(P_LFO + 17, 5); pump();
+         CHECK(!r[0].depth && !r[1].available && !strcmp(r[1].name, "MIDI CC 2") && !strcmp(r[2].name, "LFO1 SPD"), "inactive and cross modulation");
+         CHECK(rectHash(badges) == empty && mt_lfo_sources(r, 5, 5) == 4, "old badges stayed");
+         setp(P_LFO + 8, 1); setp(P_LFO + 9, 3); pump();
+         CHECK(!r[1].available && !strcmp(r[1].name, "SYN D") && !mt_lfo_sources(r, 1, 3), "unused SWAVE SAW slot");
+         for (int l = 0; l < 3; ++l) {
+            setp(P_LFO + 8 * l, 0); setp(P_LFO + 8 * l + 1, 4); setp(P_LFO + 8 * l + 7, 0);
+         }
+         pump();
+      }
       /* a cell's names press nothing, nor does the cell of the track shown */
       callbacks = 0;
       click(sx(0) + 20, sy + 47);    /* OUT */
@@ -4030,6 +4068,7 @@ int main(int argc, char **argv) {
       CHECK(dragging() && undoOpen == 1 && points(0, 0, 4), "grabbed");
       over(kx(1, 5), ky(5));
       CHECK(points(0, 2, 5), "over AMP VOL: %g %g", val(P_LFO), val(P_LFO + 1));
+      CHECK(!strcmp(routes()[0].name, "AMP VOL"), "pin preview caption %s", routes()[0].name);
       CHECK(callbacks > 0, "DEST reads differently on another PAGE, and the host is not told");
       shot(dir, "20_pin");
       CHECK(blue(NSMakeRect(kx(1, 5) - 26, 250, 52, 12)) > 40, "the knob is not outlined");
@@ -4182,12 +4221,14 @@ int main(int argc, char **argv) {
          CHECK(undoSteps == steps + 1 && !undoOpen && rescans == scans && !strcmp(undoName, "Lock LFO2 to AMP VOL"), "the locks' step: %d, %s", undoSteps - steps, undoName);
       }
       CHECK(lockv(2, P_LFO + 8) == 2 && lockv(5, P_LFO + 9) == 5 && points(1, 0, 4), "locks after the drop");
+      CHECK(!strcmp(routes()[1].name, "AMP VOL"), "held step caption %s", routes()[1].name);
       right(padx(5), PADY);
       /* locks of their own come back, each step's */
       grab(1);
       over(kx(3, 1), ky(1));
       CHECK(heard(2, P_LFO + 8) == 4 && heard(2, P_LFO + 9) == 1 && heard(5, P_LFO + 8) == 2, "a lock replaced");
       CHECK(esc() && lockv(2, P_LFO + 8) == 2 && lockv(2, P_LFO + 9) == 5 && [[V valueForKey:@"_heldLatch"] unsignedIntValue] == 1 << 2, "Esc puts the locks back, and only that");
+      CHECK(!strcmp(routes()[1].name, "AMP VOL"), "latched caption after Escape");
       drop(4, 300);
       {
          const int steps = undoSteps;
@@ -4309,6 +4350,8 @@ int main(int argc, char **argv) {
          process(NULL, 2.0 / 4, true);
          process(NULL, 2.0 / 4 + 0.01, true);
          CHECK(ui->active[P_LFO + 8] == 3, "step 3's lock sounds: %d", ui->active[P_LFO + 8]);
+         pump();
+         CHECK(routes()[1].page == 3, "sounding step caption %s", routes()[1].name);
          grab(1);
          over(kx(1, 5), ky(5));
          CHECK(ui->active[P_LFO + 8] == -1 && ui->active[P_LFO + 9] == -1, "the lock sounds on under the pin: %d", ui->active[P_LFO + 8]);
@@ -4339,6 +4382,18 @@ int main(int argc, char **argv) {
          const double after = swing();
          CHECK(still < 3 && heard > 10 && after < 3, "the hover is not heard: level swings %.2f, %.2f over AMP VOL, %.2f after", still, heard, after);
          drop(4, 300);
+         /* LFO1 moves LFO2's destination. Its kit stays at FILT LPQ. */
+         setp(P_LFO, 6); setp(P_LFO + 1, 1);
+         setp(P_LFO + 8, 3); setp(P_LFO + 9, 3); setp(P_LFO + 15, 30);
+         unsigned seen = 0;
+         for (int i = 0; i < 60; ++i) {
+            process(NULL, 0, false);
+            pump();
+            const MtLfoRoute *r = routes();
+            seen |= 1u << r[1].dest;
+            CHECK(r[1].page == 3 && (mt_lfo_sources(r, 3, r[1].dest) & 2), "the destination of LFO2");
+         }
+         CHECK(__builtin_popcount(seen) > 1 && val(P_LFO + 9) == 3, "LFO2 DEST did not move, mask %x", seen);
          P->stop_processing(P);
          P->deactivate(P);
       }
@@ -5551,7 +5606,7 @@ int main(int argc, char **argv) {
          NSFont *font = a[NSFontAttributeName];
          const double weight = [[font.fontDescriptor objectForKey:NSFontTraitsAttribute][NSFontWeightTrait] doubleValue];
          if (font.pointSize == 11 && [t hasSuffix:@" SETUP"]) nn = 0;   /* a setup window's title: the knobs under it are hidden */
-         if (nn < 64 && font.pointSize == 10 && fabs(weight - NSFontWeightSemibold) < 0.01) names[nn++] = at;   /* drawKnob's name */
+         if (nn < 64 && NSMinY(at) > 15 && font.pointSize == 10 && fabs(weight - NSFontWeightSemibold) < 0.01) names[nn++] = at;   /* drawKnob's name, below the LFO captions */
          real(t, @selector(drawInRect:withAttributes:), at, a);
       }));
       BOOL (^same)(const Buf *) = ^BOOL(const Buf *b) { const Buf now = save(); return now.n == b->n && !memcmp(now.d, b->d, now.n); };

@@ -11,7 +11,7 @@
  * elsewhere on the knob resets it.
  *
  * Each colour has one meaning: white value, amber lock, violet host modulation,
- * red trig, green trigless step, blue a MIDI note landing on a step.
+ * pink LFO route, red trig, green trigless step, blue a MIDI note landing on a step.
  *
  * While REC is on and the host plays, turning a knob locks the nearest step instead of moving
  * the kit value, a knob held down locks every step the playhead comes to, and ERASE held
@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_18_5
+#define MTEditorView MonoSuperEditorView_0_19_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -81,7 +81,7 @@ static NSColor *C(unsigned rgb, double a) {
 }
 enum : unsigned { BG = 0x141518, PANEL = 0x1d1f24, LINE = 0x31343c, TEXT = 0xd5d8df, MUTED = 0x858a96, VALUE = 0xeef1f6,
                   LOCK = 0xffb020, MOD = 0xb18cff, TRIG = 0xff453a, TRIGLESS = 0x32d74b, NOTE_OFF = 0xffd60a, NOTE = 0x4cc9ff, DARK = 0x101114,
-                  FAST = 0xff5fa2, PLUME = 0x8fd3ff };   /* an LFO too quick for its graph's dot to follow; the dot's plume */
+                  ROUTE = 0xff94c7, FAST = 0xff5fa2, PLUME = 0x8fd3ff };   /* an LFO too quick for its graph's dot to follow; the dot's plume */
 
 /* A file of the user's Library. */
 static FILE *libraryFile(const char *name, const char *mode) {
@@ -216,6 +216,8 @@ static void dot(CGContextRef g, CGPoint o, double r, double f, double size, NSCo
 /* An LFO's SPD: the cycle beside it can be typed, and then it sets MULT too. */
 static BOOL isSpeed(int ident) { return ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 5; }
 static NSRect pinRect(int l) { return NSMakeRect(977 + 76 * l, 16, 13, 14); }
+static NSRect routeRect(int l) { return NSMakeRect(976 + 76 * l, 1, 76, 14); }
+static const NSRect routeDetail = {{490, 1}, {470, 14}};
 static NSRect pitchRect(void) { return NSMakeRect(912, 19, 56, 22); }
 
 /* A machine's icon, 26 x 16 at o, for the machines in mono_track.h's order: GND's and SWAVE's wave,
@@ -333,6 +335,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    uint64_t _has[2];    /* the patterns with something, as last looked at, */
    NSTimeInterval _hasAt;   /* and when to look again */
    int _hover;          /* the control whose value (or the size sign) is under the mouse, or -1 */
+   MtLfoRoute _routes[3];
+   NSPoint _routePoint;
+   unsigned _routeHot;
    NSMenu *_menu;       /* the size sign's, while it is open */
    int _list, _listId, _listNow, _listRow;   /* a list open on control _list, for parameter _listId: the value shown, the line under the pointer, */
    uint64_t _listSteps; /* or the locks of these steps, held when it opened, */
@@ -497,6 +502,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    [self add:C_SWITCH id:P_HPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 70, 64, 44) label:"HPF"];
    [self add:C_SWITCH id:P_LPKEY section:S_KEY rect:NSMakeRect(key.origin.x + 180, key.origin.y + 174, 64, 44) label:"LPF"];
    if (_track >= 0) [self addUnit];
+   [self followRoutes];
    return self;
 }
 /* Mono Super's own: the six tracks' band, the unit's settings beside it, and the windows of what is not one knob. */
@@ -680,6 +686,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    if (_track >= 0) [self drawBand];
    for (int i = 0; i < _n; ++i)
       if (_c[i].section < S_VEL) [self drawCtl:i context:g];
+   [self drawRoutes];
    if (_pin >= 0) [self drawPin:g];
    if (_setup >= 0) [self drawWindow:g];
    [self drawList];   /* last: a list may open from a window */
@@ -690,8 +697,12 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (int)overlaps {
    int n = 0;
    for (int layer = -1; layer < W_COUNT; ++layer) {
-      NSRect r[C_MAX + 5];
+      NSRect r[C_MAX + 9];
       int m = 0;
+      if (layer < 0) {
+         r[m++] = routeDetail;
+         for (int l = 0; l < 3; ++l) r[m++] = routeRect(l);
+      }
       for (int i = 0; i < _n; ++i) {
          const Ctl *c = &_c[i];
          if (c->section < S_VEL ? layer >= 0 : c->section - S_VEL != layer) continue;
@@ -1192,12 +1203,82 @@ static BOOL ownSigned(int k) {
    fillRound(r, 4, C(LOCK, 1));
    drawText(t, NSMakeRect(o.x, o.y + 1, 16, 13), 10, NSFontWeightBold, C(DARK, 1), NSTextAlignmentCenter);
 }
+- (unsigned)sources:(int)ident {
+   return ident < P_LEVEL ? mt_lfo_sources(_routes, ident / 8 + 1, ident % 8) : 0;
+}
+/* A held step takes precedence over playback, just as on the knobs. Recheck
+ * the pointer even at rest: the active tab or a playing lock may have changed. */
+- (unsigned)routeUnderMouse {
+   if (_pin >= 0) return 1u << _pin;
+   if (_setup >= 0 || _list >= 0 || _field) return 0;
+   /* The entire knob, including the badge and name, responds to hover.
+    * Only the dial itself can start a turn. */
+   for (int i = 0; i < _n; ++i) {
+      const Ctl *c = &_c[i];
+      if (c->kind == C_TAB && NSPointInRect(_routePoint, NSUnionRect(routeRect(c->id), c->r))) return 1u << c->id;
+      if (c->kind == C_KNOB && c->section <= 4 && NSPointInRect(_routePoint, c->r)) return [self sources:[self paramOf:c]];
+   }
+   return 0;
+}
+- (BOOL)routeToKnob:(int)ident {
+   return ident < P_LEVEL && mt_lfo_highlight(_routes, _routeHot, ident / 8 + 1, ident % 8);
+}
+- (void)followRoutes {
+   BOOL changed = NO;
+   for (int l = 0; l < 3; ++l) {
+      const int id = P_LFO + 8 * l;
+      const BOOL preview = _pin == l && _pinPage >= 0;
+      int edit[3] = {preview ? _pinPage : [self heldLock:id], preview ? _pinDest : [self heldLock:id + 1], [self heldLock:id + 7]};
+      const MtLfoRoute r = mt_ui_lfo_route(_p, l, preview || [self held] ? edit : NULL);
+      if (memcmp(&_routes[l], &r, sizeof r)) { _routes[l] = r; changed = YES; }
+   }
+   const unsigned hot = [self routeUnderMouse];
+   if (changed || hot != _routeHot) {
+      _routeHot = hot;
+      [self setNeedsDisplayInRect:routeDetail];
+      [self setNeedsDisplayInRect:NSUnionRect(routeRect(0), routeRect(2))];
+   }
+}
+- (void)drawRoutes {
+   char detail[96] = "";
+   for (int l = 0; l < 3; ++l) {
+      const MtLfoRoute *r = &_routes[l];
+      const BOOL hot = (_routeHot >> l) & 1;
+      const NSRect label = routeRect(l);
+      if ([self needsToDrawRect:label]) {
+         if (hot) fillRound(NSInsetRect(label, 1, 0), 4, C(ROUTE, 0.18));
+         drawText(r->name, label, 10, NSFontWeightSemibold,
+                  hot ? C(TEXT, 1) : r->available && r->depth ? C(ROUTE, 1) : C(MUTED, 0.8), NSTextAlignmentCenter);
+         if (!r->available) {
+            const CGFloat width = 6 * strlen(r->name);
+            [C(MUTED, 1) setFill];
+            NSRectFill(NSMakeRect(NSMidX(label) - width / 2, NSMidY(label), width, 1));
+         }
+      }
+      if (hot) {
+         const size_t n = strlen(detail);
+         snprintf(detail + n, sizeof detail - n, "%sLFO%d  D %d%s", n ? "    " : "", l + 1, r->depth, r->available ? "" : "  INACTIVE");
+         if (!(_routeHot >> (l + 1))) {
+            const size_t end = strlen(detail);
+            snprintf(detail + end, sizeof detail - end, "   →   %s", r->name);
+         }
+      }
+   }
+   if (*detail && [self needsToDrawRect:routeDetail])
+      drawText(detail, routeDetail, 10, NSFontWeightSemibold, C(ROUTE, 1), NSTextAlignmentRight);
+}
+- (BOOL)routeToTab:(int)l {
+   for (int i = 0; i < 3; ++i)
+      if ((_routeHot >> i & 1) && _routes[i].page == 5 + l) return YES;
+   return NO;
+}
 - (void)drawTab:(const Ctl *)c {
    const BOOL on = c->id == _tab;
    const int n = [self held] ? [self heldLocksInSection:4 lfo:c->id] : 0;
    const NSRect r = NSInsetRect(c->r, 1, 0);
    fillRound(r, 5, on ? C(PANEL, 1) : C(BG, 1));
-   strokeRound(r, 5, 1, on ? C(MUTED, 1) : C(LINE, 1));
+   strokeRound(r, 5, 1, (_routeHot >> c->id & 1) ? C(ROUTE, 1) : on ? C(MUTED, 1) : C(LINE, 1));
+   if ([self routeToTab:c->id]) fillRound(NSMakeRect(NSMidX(r) - 21, NSMaxY(r) - 1, 42, 2), 1, C(ROUTE, 1));
    drawText(c->label, NSMakeRect(r.origin.x + 4, r.origin.y + (mt_ui_precise_hidden() ? 6 : 2), 40, 16), 12, NSFontWeightSemibold,
             n ? C(LOCK, 1) : on ? C(TEXT, 1) : C(MUTED, 1), NSTextAlignmentCenter);
    char cycle[32];
@@ -1262,6 +1343,16 @@ static BOOL ownSigned(int k) {
    CGContextAddLineToPoint(g, o.x + (r - 3) * cos(a), o.y + (r - 3) * sin(a));
    CGContextStrokePath(g);
    CGContextSetAlpha(g, 1);
+
+   const unsigned sources = [self sources:ident];
+   if ([self routeToKnob:ident]) strokeRound(NSInsetRect(c->r, 1, 0), 5, 1, C(ROUTE, 0.9));
+   CGFloat cx = o.x - 6.5 * (__builtin_popcount(sources) - 1);
+   for (int l = 0; l < 3; ++l) if (sources >> l & 1) {
+      NSRect badge = NSMakeRect(cx - 5.5, o.y + 18, 11, 11);
+      fillRound(badge, 5.5, C((_routeHot >> l & 1) ? TEXT : ROUTE, 1));
+      drawText((char[]){'1' + l, 0}, NSInsetRect(badge, 0, -0.5), 9, NSFontWeightBold, C(DARK, 1), NSTextAlignmentCenter);
+      cx += 13;
+   }
 
    char text[CLAP_NAME_SIZE];
    [self valueOf:c text:text];
@@ -1360,6 +1451,7 @@ static BOOL ownSigned(int k) {
 }
 - (void)hoverAt:(NSEvent *)e {
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+   _routePoint = pt;
    const int i = [self hit:pt];
    [self setHover:i >= 0 && _c[i].kind == C_SIZE ? i : [self valueHit:pt]];
 }
@@ -1373,6 +1465,7 @@ static BOOL ownSigned(int k) {
 }
 - (void)mouseExited:(NSEvent *)e {
    (void)e;
+   _routePoint = NSZeroPoint;
    [self setHover:-1];
    _gridHover = -1;
    if (!_pinLoose) return;
@@ -2124,16 +2217,19 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_TRACK: return mix(h, c->id == _track);
    case C_TAB: {
       char t[32];
+      h = mix(mix(h, _routeHot >> c->id & 1), [self routeToTab:c->id]);
       [self cycle:c->id text:t];
       return mixText(mix(mix(mix(h, c->id == _tab), [self held] ? [self heldLocksInSection:4 lfo:c->id] : 0), [self lfoSignature:c->id]), t);
    }
    case C_KNOB: case C_SLIDER: {
       const int ident = [self paramOf:c];
+      const unsigned sources = [self sources:ident];
+      h = mix(mix(mix(h, sources), sources & _routeHot), [self routeToKnob:ident]);
       const double b = [self shown:ident];
       h = mix(mix(mix(mix(h, ident), b), [self base:ident]), [self effective:ident shown:b]);
       h = mix(mix(h, [self heldLock:ident]), [self activeLock:ident]);
       if ((ident >= P_LFO && ident < P_LEVEL && (ident - P_LFO) % 8 == 1) || (ident >= P_ASSIGN && (ident - P_ASSIGN) % 3 == 1))
-         h = mix(h, [self base:ident - 1]);   /* DEST's name comes from its PAGE */
+         h = mix(h, [self written:ident - 1]);   /* DEST's name comes from its PAGE */
       if (mt_ui_precise(_p, ident)) {   /* it also comes from the host's tempo and bar, SPD's from its MULT, DEP's from DEL, WDTH's from BASE and a switch, DPTH's from DEST and so on; or it is hidden */
          char t[CLAP_NAME_SIZE];
          [self valueOf:c text:t];
@@ -2217,6 +2313,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       if (n != _noteSeen[t]) { _noteSeen[t] = n; _noteAt[t] = CACurrentMediaTime(); }
    }
    [self followLfos];
+   [self followRoutes];
    [self followPatterns];
    [self followMeters];
    if (_ownScroll >= 0 && CACurrentMediaTime() > _ownScrollUntil) [self endOwnScroll];
@@ -2560,6 +2657,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 - (int)hit:(NSPoint)pt {
    for (int i = 0; i < _n; ++i) {
       if (![self reaches:&_c[i]]) continue;
+      if (_c[i].kind == C_TAB && NSPointInRect(pt, routeRect(_c[i].id))) return i;
       if (_c[i].kind == C_PAD) {
          const NSPoint o = NSMakePoint(NSMidX(_c[i].r), _c[i].r.origin.y + 49);
          if (pt.x >= _c[i].r.origin.x && pt.x < NSMaxX(_c[i].r) && pt.y >= _c[i].r.origin.y && hypot(pt.x - o.x, fmax(0, pt.y - o.y)) <= 24) return i;

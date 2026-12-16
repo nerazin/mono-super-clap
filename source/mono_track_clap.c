@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.18.5"
+#define MT_VERSION "0.19.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -380,6 +380,12 @@ static int32_t lock_word(int id, double v) {
    return id >= P_LFO ? lfo_raw((id - P_LFO) % 8, v) * 65536 : (int32_t)lrint(clamp(v, 0, 127) * 65536.0);
 }
 
+/* Two 14-bit triples in one atomic read. The upper half identifies the kit/lock
+ * values that produced this reading, so edits work even with audio suspended. */
+static uint32_t route_bits(unsigned page, unsigned dest, unsigned depth) {
+   return (page << 10) | (dest << 7) | depth;
+}
+
 /* What the editor draws by each LFO tab: the newest voice's LFOs, and where each voice's held value was sampled. */
 static void publish_lfos(Plugin *s) {
    _Static_assert(UI_VOICES == MT_VOICES, "one held value per voice");
@@ -466,6 +472,17 @@ static void control_frame(Plugin *s, Voice *v, VoiceInit *init) {
       }
    if (lfos) mt_host_locked_lfos(h, any ? mod : NULL, lfos);
    mt_host_frame(h, any ? mod : NULL);
+   /* Pair a destination with the settings that produced it only when the LFO
+    * actually ran, once per eight frames or when a step locked its controls. */
+   if ((h->frame & 7) == 1) lfos = 7;
+   if (lfos && v == &s->voice[s->poly ? s->alloc.voice[0] : 0]) {
+      for (int l = 0; l < 3; ++l) if ((lfos >> l) & 1) {
+         const int32_t *raw = h->raw[l];
+         const uint32_t base = route_bits(raw[L_PAGE] * 9 / 128, raw[L_DEST] / 16, raw[L_DPTH]);
+         const uint32_t heard = route_bits(h->lfo[l].page, h->lfo[l].dest, mt_hi16(h->shadow[l][L_DPTH]));
+         atomic_store_explicit(&s->ui.lfo_route[l], ((base + 1) << 16) | heard, memory_order_relaxed);
+      }
+   }
    h->word[W_NOTE] = h->word[W_FTRIG] = 0;
    init->pan = h->word[W_PAN];
    v->quick = false;
@@ -592,6 +609,7 @@ static void seq_clear(Plugin *s) {
 }
 
 static void reset(Plugin *s) {
+   for (int l = 0; l < 3; ++l) atomic_store_explicit(&s->ui.lfo_route[l], 0, memory_order_relaxed);
    for (int i = 0; i < MT_VOICES; ++i) {
       Voice *v = &s->voice[i];
       v->settled = v->quick = v->reload = v->gate = v->assign = false;
@@ -1292,6 +1310,29 @@ static const char *dest_name(int m, int page, int dest) {
    if (page <= 7) return lfo_label[dest];
    return midi_label[dest];
 }
+MtLfoRoute mt_ui_lfo_route(const clap_plugin_t *p, int l, const int edit[3]) {
+   const Plugin *s = p->plugin_data;
+   const int id = P_LFO + 8 * l;
+   int v[3];
+   for (int i = 0; i < 3; ++i) {
+      const int k = id + (i == 2 ? L_DPTH : i);
+      const double x = !edit ? active_or(s, k) : edit[i] >= 0 ? edit[i] : value(s, k);
+      v[i] = (int)lrint(clamp(x, 0, hi_of(k)));
+   }
+   const uint32_t live = atomic_load_explicit(&s->ui.lfo_route[l], memory_order_relaxed);
+   if (!edit && (live >> 16) == route_bits(v[0], v[1], v[2]) + 1 && ((live >> 10) & 15) <= 8) {
+      v[0] = (live >> 10) & 15;
+      v[1] = (live >> 7) & 7;
+      v[2] = live & 127;
+   }
+   const int page = v[0], dest = v[1];
+   const char *group = page >= 1 && page <= 4 ? page_name[page - 1] : lfo_page[page];
+   MtLfoRoute r = {.page = page, .dest = dest, .depth = v[2],
+                   .available = page != 8 && !(page == 1 && hidden(s->machine, dest))};
+   if (page == 1 && !r.available) snprintf(r.name, sizeof r.name, "SYN %c", 'A' + dest);
+   else snprintf(r.name, sizeof r.name, "%s %s", group, dest_name(s->machine, page, dest));
+   return r;
+}
 static bool bipolar(int m, int id) {
    if (id < P_AMP) return machines[m].bipolar >> id & 1;
    if (id >= P_ASSIGN) return is_assign(id) && (id - P_ASSIGN) % 3 == 2;   /* ADD: knob - 64 */
@@ -1471,6 +1512,7 @@ static _Atomic bool precise_hidden;   /* a setting of the editor's: none of them
 /* The parameter such a text also comes from: MULT for an SPD, DEL for DEP, DPTH's and ADD's DEST. -1: none. */
 static int beside(int m, int id) {
    const MuKind kind = mu_kind(m, id);
+   if (list_field(id) == L_DEST) return id - 1;
    if (list_field(id) == L_SPD) return id - L_SPD + L_MULT;
    return kind == MU_DPTH ? id - L_DPTH + L_DEST : kind == MU_ADD ? id - 1 : mu_beside(kind);
 }
@@ -1516,7 +1558,7 @@ static void text_of(const Plugin *s, int id, double v, double by, char *out, uin
       const int k = (int)lrint(clamp(v, 0, hi_of(id)));
       switch (list_field(id)) {
       case L_PAGE: snprintf(out, cap, "%s", lfo_page[k]); break;
-      case L_DEST: snprintf(out, cap, "%s", dest_name(m, (int)lrint(value(s, id - 1)), k)); break;
+      case L_DEST: snprintf(out, cap, "%s", dest_name(m, (int)lrint(clamp(by, 0, 8)), k)); break;
       case L_TRIG: snprintf(out, cap, "%s", lfo_trig[k]); break;
       case L_WAVE: snprintf(out, cap, "%s", lfo_wave[k]); break;
       case L_MULT: snprintf(out, cap, "%s", lfo_mult[k]); break;
@@ -1593,7 +1635,7 @@ static bool value_of(const Plugin *s, int id, const char *text, double by, doubl
          const int i = match(text, list[f], lfo_size[f]);
          if (i >= 0) { *v = i; return true; }
       } else if (f == L_DEST) {
-         const int page = (int)lrint(value(s, id - 1));
+         const int page = (int)lrint(clamp(by, 0, 8));
          for (int d = 0; d < 8; ++d)
             if (!strcasecmp(text, dest_name(s->machine, page, d))) { *v = d; return true; }
       }
@@ -2315,6 +2357,7 @@ static Plugin *plugin_new(const clap_host_t *host, int m) {
    atomic_init(&s->ui.bar, 1);
    for (int l = 0; l < 3; ++l) {
       atomic_init(&s->ui.lfo_pos[l], 0);
+      atomic_init(&s->ui.lfo_route[l], 0);
       atomic_init(&s->ui.lfo_inc[l], 0);
       atomic_init(&s->ui.lfo_wave[l], 0);
       atomic_init(&s->ui.lfo_depth[l], 0);
