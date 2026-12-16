@@ -201,6 +201,14 @@ number (dragged up and down, or scrolled; a double-click is its default). A dial
 track's knob; a double-click is its default. Each change is told to the host as a knob's, so it can be undone and
 recorded as automation. These own controls take no locks, no modulation and no typed values.
 
+**Keep trigs selected with Space.** With KEYBOARD CAPTURE on, hold one or more trig keys (`1–8` or `Q W E R T Y U I`),
+tap **Space**, then release the keys. A dashed ring marks each selected pad. Use the arrows to transpose the
+group or turn a knob to set parameter locks. **Esc** clears the selection. Right-click a pad to add or remove it.
+
+If your keyboard misses some combinations, add one trig at a time. Hold `6`, tap Space and let go, then repeat
+with `7` and `8`. Each press adds to the selection. **Space goes to the DAW whenever no trig key is down**,
+even with pads still selected. Modified Space shortcuts also pass through.
+
 **New trigs remember the pitch you set with the arrows.** Hold a trig and press Up or Down to move it a semitone,
 or Left or Right to move it an octave. Tap another pad to place a trig at that pitch. If you edit several trigs
 together, the last one in pattern order sets the pitch. Each track starts at C4 and remembers its own pitch until
@@ -561,6 +569,12 @@ through ARP and the host's EDIT TRACK parameter. They checked that the first pad
 that a partial page stays visible and that visiting a shorter track preserves the page choice. Page navigation
 left the saved state and undo history unchanged. The firmware audio comparison matched for 240,000 blocks
 with fixed machines. The editor change has not been tested in Bitwig.
+
+In 0.18.5, offscreen AppKit tests checked the Space latch with all 696 groups of one, two or three trig keys.
+They checked all four arrows after release and verified that the next Space press and release reached the host
+with those pads still selected. The firmware audio comparison matched for 240,000 blocks with fixed machines.
+The keyboard tests used simulated events. Physical keyboard rollover and Bitwig's transport remain untested
+with this shortcut.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

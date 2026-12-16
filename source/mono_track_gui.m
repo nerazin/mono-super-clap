@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_18_3
+#define MTEditorView MonoSuperEditorView_0_18_5
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -64,6 +64,7 @@ static const char *const kPadKey[16] = {"1", "2", "3", "4", "5", "6", "7", "8", 
 /* Physical keys, so Shift and non-Latin layouts do not change them. */
 enum { K_REC = 16, K_ERASE, K_CLEAR, K_COUNT };   /* after the trigs: A, S and D, the row under them */
 static const unsigned short kKeyCode[K_COUNT] = {18, 19, 20, 21, 23, 22, 26, 28, 12, 13, 14, 15, 17, 16, 32, 34, 0, 1, 2};
+static const unsigned short kSpace = 49;
 static const double kTapSeconds = 0.25;   /* shorter is a tap (toggles the trig), longer only shows the step */
 static const double kNoteFade = 0.7;      /* seconds a MIDI note's line takes to fade */
 static const double kScrollPause = 0.25;  /* a wheel idle this long has finished its scroll */
@@ -315,7 +316,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    Ctl _c[C_MAX];
    int _n, _tab;
    uint64_t _sig[C_MAX];
-   BOOL _keys;
+   BOOL _keys, _tookSpace;
    BOOL _focus;         /* the window had the keys when last drawn */
    unsigned _heldMouse, _heldKey, _heldLatch, _edited, _downShift;   /* step masks; _downShift: pressed with Shift */
    uint32_t _keySeen;                    /* the host notes seen (MtUi.keys_count) */
@@ -2329,6 +2330,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    [self closeField:2];
    [self endPin:NO];
    _heldMouse = _heldKey = _heldLatch = 0;
+   _tookSpace = NO;
    _pageSel = NO;
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
@@ -2691,6 +2693,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 - (void)letKeysGo {
    _heldKey = 0;
+   _tookSpace = NO;
    [self erase:NO by:2];
    [self rec:NO by:2];
 }
@@ -3090,7 +3093,21 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    return -1;
 }
 - (void)keyDown:(NSEvent *)e {
-   const int k = e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption) ? -1 : [self padForKey:e];
+   const NSEventModifierFlags mods = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
+   if (e.keyCode == kSpace) {
+      /* Only physical trig keys take Space. Repeats and key-up belong to whoever got the press. */
+      if (!e.isARepeat) {
+         _tookSpace = _keys && _heldKey && !(e.modifierFlags & (mods | NSEventModifierFlagShift));
+         if (_tookSpace) {
+            _heldLatch |= _heldKey;
+            _edited |= _heldKey;   /* even a quick release is no tap */
+            [self tick:nil];
+         }
+      }
+      if (!_tookSpace) [super keyDown:e];
+      return;
+   }
+   const int k = e.modifierFlags & mods ? -1 : [self padForKey:e];
    if (k < 0) { [super keyDown:e]; return; }   /* every other key stays the host's */
    if (e.isARepeat) return;
    if (k < UI_PAGE) {
@@ -3105,6 +3122,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
 }
 /* A release is taken with any modifier, or a hold would not end. */
 - (void)keyUp:(NSEvent *)e {
+   if (e.keyCode == kSpace && _tookSpace) { _tookSpace = NO; return; }
    const int k = [self padForKey:e];
    if (k < 0 || (k < UI_PAGE && !(_heldKey >> k & 1))) { [super keyUp:e]; return; }
    if (k < UI_PAGE) {

@@ -7,7 +7,7 @@
  *  - clicking a knob while holding locks / unlocks it; CLR LOCKS clears the step
  *  - VEL and KEY SETUP open KIT ASSIGN's rows in windows that take the mouse while open
  *  - KEYBOARD CAPTURE is on in a new editor, or as DEFAULT kept it, and survives a hide: 12345678qwertyui hold
- *    trigs, by physical key; other keys stay the host's; off, the keyboard is ignored
+ *    trigs, by physical key. Space latches those keys. Without one down, Space stays the host's.
  *  - holds end when the window hides, closes, or (for keys) loses focus
  *  - a drag is one gesture; a drag cut short by closing still ends its gesture
  *  - a modulated knob keeps its needle at the base; turning a stepped knob shows no modulation
@@ -6332,13 +6332,14 @@ int main(int argc, char **argv) {
       CHECK(g->set_parent(P, &pw) && g->show(P) && P->activate(P, 44100, 1, 512) && P->start_processing(P), "keys parent/show");
       V = W.contentView.subviews.firstObject;
       MtUi *ui = *(MtUi **)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_ui")));
-      enum { A = 0, SS = 1, D = 2, KEY1 = 18, KEY2 = 19 };
+      enum { A = 0, SS = 1, D = 2, KEY1 = 18, KEY2 = 19, SPACE = 49 };
       const NSEventType DOWN = NSEventTypeLeftMouseDown, DRAG = NSEventTypeLeftMouseDragged, UP = NSEventTypeLeftMouseUp;
       const NSEventModifierFlags cmd = NSEventModifierFlagCommand, ctrl = NSEventModifierFlagControl, opt = NSEventModifierFlagOption, shift = NSEventModifierFlagShift;
       const CGFloat rx = 1152, ex = 1191.5, ry = 333, cx = 1174, cy = 359, bx = kx(2, 0), by = ky(0), ky0 = 12 + 53 * 6 + 29;
       void (^send)(NSEventType, int, NSEventModifierFlags, BOOL) = ^(NSEventType t, int code, NSEventModifierFlags m, BOOL again) {
+         NSString *ch = code == SPACE ? @" " : @"x";
          [W sendEvent:[NSEvent keyEventWithType:t location:NSZeroPoint modifierFlags:m timestamp:0 windowNumber:W.windowNumber context:nil   /* an inactive app passes none on */
-                                         characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:again keyCode:(unsigned short)code]];
+                                         characters:ch charactersIgnoringModifiers:ch isARepeat:again keyCode:(unsigned short)code]];
       };
       void (^down)(int) = ^(int code) { send(NSEventTypeKeyDown, code, 0, NO); pump(); };
       void (^up)(int) = ^(int code) { send(NSEventTypeKeyUp, code, 0, NO); pump(); };
@@ -6368,8 +6369,52 @@ int main(int argc, char **argv) {
             CHECK(!armed() && !erasing() && !undoSteps && (!m || kw.downs == 1), "key %d with modifier %d: %d passed on", k, m, kw.downs);
          }
       clean();
-      press(49);
+      press(SPACE);
       CHECK(kw.downs == 1 && kw.ups == 1 && !armed(), "Space is the host's: %d %d", kw.downs, kw.ups);
+
+      /* Space takes the physical trig keys once. A quick release must not toggle the trigs.
+       * Test both release orders, and count both halves of each Space the host receives. */
+      {
+         enum { SIX = 22, SEVEN = 26, EIGHT = 28, group = 0xe0 };
+         unsigned (^latched)(void) = ^unsigned { return [[V valueForKey:@"_heldLatch"] unsignedIntValue]; };
+         press(SIX); press(SEVEN); press(EIGHT);
+         clean();
+         down(SIX); down(SEVEN); down(EIGHT);
+         press(SPACE);
+         up(SIX); up(EIGHT); up(SEVEN);
+         CHECK(latched() == group && trigs() == group && !undoSteps && !kw.downs && !kw.ups, "Space on 6, 7, 8: %x, host %d/%d", latched(), kw.downs, kw.ups);
+         press(SPACE);
+         CHECK(latched() == group && kw.downs == 1 && kw.ups == 1, "latched pads alone took Space");
+         CHECK(!pressArrow(123) && undoSteps == 1, "Left after latching");
+         for (int i = 5; i <= 7; ++i) CHECK(atomic_load(&ui->pat[0].pitch[i]) == 48, "step %d did not move", i + 1);
+         const double kit = val(P_FILT);
+         click(bx, by);
+         for (int i = 0; i < UI_PAGE; ++i)
+            CHECK(lockv(i, P_FILT) == (group >> i & 1 ? kit : -1), "wrong lock after Space on step %d", i + 1);
+         CHECK(val(P_FILT) == kit, "a latched edit changed the kit");
+         press(D);
+         CHECK(!editorKey(53, 0) && !latched() && pressArrow(124), "Esc releases the group and the arrows");
+
+         /* A keyboard with limited rollover can add one pad at a time. */
+         clean();
+         right(padx(5), PADY);
+         down(SEVEN); down(SPACE); up(SEVEN);
+         send(NSEventTypeKeyDown, SPACE, 0, YES);
+         up(SPACE);
+         down(EIGHT); press(SPACE); up(EIGHT);
+         CHECK(latched() == group && trigs() == group && !undoSteps && !kw.downs && !kw.ups, "adding to a latch, repeat or release reached the host");
+         CHECK(!editorKey(53, 0) && !latched(), "release mixed selection");
+         down(SPACE); down(KEY1);
+         send(NSEventTypeKeyDown, SPACE, 0, YES);
+         up(SPACE);
+         send(NSEventTypeKeyDown, SPACE, shift, NO);
+         send(NSEventTypeKeyUp, SPACE, shift, NO);
+         later(0.3);
+         up(KEY1);
+         CHECK(!latched() && kw.downs == 3 && kw.ups == 2 && !undoSteps, "Space already held or with Shift became a latch");
+         press(SIX); press(SEVEN); press(EIGHT);
+         CHECK(!trigs(), "clear test trigs");
+      }
 
       /* S is ERASE while held, with REC on */
       clean();
@@ -6637,14 +6682,14 @@ int main(int argc, char **argv) {
       /* off, or with a pin on its way, or a value being typed, they are not these keys */
       click(1288, ky0);
       clean();
-      press(A); press(D);
-      CHECK(!armed() && kw.downs == 2 && kw.ups == 2, "with capture off: %d %d passed on", kw.downs, kw.ups);
+      press(A); press(D); press(SPACE);
+      CHECK(!armed() && kw.downs == 3 && kw.ups == 3, "with capture off: %d %d passed on", kw.downs, kw.ups);
       for (int k = 0; k < 2; ++k) {   /* even if it is given them */
          NSEvent *e = [NSEvent keyEventWithType:k ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil
                                      characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:A];
          if (k) [V keyUp:e]; else [V keyDown:e];
       }
-      CHECK(!armed() && kw.downs == 3 && kw.ups == 3, "with capture off, given the keys");
+      CHECK(!armed() && kw.downs == 4 && kw.ups == 4, "with capture off, given the keys");
       click(1288, ky0);
       right(983, 22);
       CHECK([[V valueForKey:@"_pin"] intValue] == 0, "a pin");
