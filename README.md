@@ -1,6 +1,6 @@
 # Mono Super
 
-![Mono Super with a lock, host modulation and LFO1 on FILT BASE, LFO2 on EFX DFB and LFO3 on LFO1 SPD](docs/screenshot.png)
+![Mono Super with six track level sliders above the stereo meters and three LFO destinations](docs/screenshot.png)
 
 Six tracks of the Elektron Monomachine in one CLAP instrument for Bitwig
 (macOS, universal binary), mixed as the unit's two DSPs mix them. Each track
@@ -174,6 +174,14 @@ pages, as before, and under the pads **the six tracks' band**:
   - **ARP**: bright while the track's arpeggiator is on; a click opens that track's ARP window.
   - **IN**: an FX machine's input, a list (NEIBOR, INP A, INP B, INP A+B, BUS AB, CD, EF). A machine that makes its
     own sound has none.
+  - **LV** controls the same final output level as **TRK LV** in the upper right. Mix all six tracks
+    without changing the track you're editing, even with a setup window open. The AMP VOL knob and
+    its locks stay where you left them. In POLY, the selected track's level applies to all six voices.
+    - Drag left or right, or scroll. Hold **Shift** for fine adjustment.
+    - Double-click the slider to reset to 127. Double-click the number to type a level or a value in dB,
+      such as `-12 dB`.
+    - The white handle shows the stored level. Violet shows host modulation. The number shows the
+      resulting level and switches to the value you're setting while you drag.
   - **The meter**: the track's level after LEVEL, left over right, over 54 dB; amber from 6 dB under full scale,
     red at it.
 - **The unit's own cell**, right of them: **ROUTING**, **PATTERNS** (ALL TRACKS / PER TRACK), **POLY** and **AUTO
@@ -613,6 +621,12 @@ limits and the return to the kit value. Core tests cover clipping between additi
 cancellation, gates and one LFO changing another's speed. The firmware comparison matched
 for 240,000 blocks with fixed machines and two more runs of 12,000 blocks, one in POLY.
 The host events came from the test harness. The new arcs have not been tested in Bitwig.
+
+In 0.21.0 the offscreen AppKit test moved each of the six LV sliders and checked the track number
+on the host's LEVEL gesture, the main TRK LV slider, and the unchanged AMP VOL and other levels.
+It also checked fine adjustments, typed dB values, reset, host modulation, trackpad momentum between
+strips, mixing with ARP open and closing mid-drag. The firmware comparison matched for 240,000 blocks
+with fixed machines and two 12,000-block runs, one in POLY. The sliders have not been tried in Bitwig.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

@@ -35,11 +35,12 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_20_0
+#define MTEditorView MonoSuperEditorView_0_21_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
        C_RHYTHM,   /* the arpeggiator's rhythm and offset track (0.17.0) */
+       C_FADER,    /* the LEVEL slider on each track strip */
        C_MAX = 420 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
 enum { S_VEL = 5, S_KEY = 6, S_PAT = 7, S_JOY, S_MULTI, S_TRIG, S_ARP, S_TRN };
@@ -348,6 +349,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    uint64_t _fieldSteps;   /* or the locks of these steps, held when it opened */
    double _lenValue;    /* LEN's drag or scroll, between whole steps */
    int _dragCtl, _dragId;
+   const clap_plugin_t *_dragTarget, *_scrollTarget;   /* the strip being mixed can be a different track */
    BOOL _dragMoved, _dragGesture, _dragRec, _scrollIsLock, _scrollRec, _scrollDead, _scrollTouch, _scrollFlip;
    int _recValue;                        /* what a knob turned while recording locked last */
    unsigned _dragHeld, _scrollHeld;      /* the trigs held when this twist began */
@@ -511,12 +513,13 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    static const char *const bus[3] = {"AB", "CD", "EF"}, *const three[3] = {"PAGE", "DEST", "ADD"}, *const trig[3] = {"AMP", "FILT", "LFO"};
    for (int t = 0; t < SU_TRACKS; ++t) {
       const CGFloat x = 16 + kStrip * t, y = kBandY;
-      [self add:C_STRIP id:t section:0 rect:NSMakeRect(x + 2, y + 2, 136, 30) label:NULL];
-      [self add:C_OSW id:SU_MUTE + t section:0 rect:NSMakeRect(x + 142, y + 8, 32, 18) label:"MUTE"];
-      for (int b = 0; b < 3; ++b) [self add:C_OSW id:SU_PER * t + SU_OUT_AB + b section:0 rect:NSMakeRect(x + 40 + 33 * b, y + 38, 30, 18) label:bus[b]];
-      [self add:C_ARP id:t section:0 rect:NSMakeRect(x + 142, y + 38, 32, 18) label:"ARP"];
-      [self add:C_OBOX id:SU_PER * t + SU_INPUT section:0 rect:NSMakeRect(x + 40, y + 60, 96, 18) label:NULL];
-      [self add:C_METER id:t section:0 rect:NSMakeRect(x + 8, y + 86, 166, 10) label:NULL];
+      [self add:C_STRIP id:t section:0 rect:NSMakeRect(x + 2, y + 1, 136, 26) label:NULL];
+      [self add:C_OSW id:SU_MUTE + t section:0 rect:NSMakeRect(x + 142, y + 5, 32, 18) label:"MUTE"];
+      for (int b = 0; b < 3; ++b) [self add:C_OSW id:SU_PER * t + SU_OUT_AB + b section:0 rect:NSMakeRect(x + 40 + 33 * b, y + 28, 30, 18) label:bus[b]];
+      [self add:C_ARP id:t section:0 rect:NSMakeRect(x + 142, y + 28, 32, 18) label:"ARP"];
+      [self add:C_OBOX id:SU_PER * t + SU_INPUT section:0 rect:NSMakeRect(x + 40, y + 49, 96, 18) label:NULL];
+      [self add:C_FADER id:t section:0 rect:NSMakeRect(x + 36, y + 68, 140, 20) label:NULL];
+      [self add:C_METER id:t section:0 rect:NSMakeRect(x + 8, y + 89, 166, 10) label:NULL];
    }
    const CGFloat gx = 16 + kStrip * SU_TRACKS, gy = kBandY;   /* the unit's own cell: 208 wide */
    static const int unit[4] = {SU_ROUTING, SU_PAT_LINK, SU_POLY, SU_AUTO};
@@ -586,7 +589,16 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 - (int)length { return atomic_load_explicit(&[self pat]->length, memory_order_relaxed); }
 - (int)lastPage { return ([self length] - 1) / UI_PAGE; }
 - (int)playing { return atomic_load_explicit(&_ui->step, memory_order_relaxed); }
-- (int)paramOf:(const Ctl *)c { return c->kind == C_KNOB && c->section == 4 ? P_LFO + _tab * 8 + c->id : c->id; }
+- (int)paramOf:(const Ctl *)c {
+   if (c->kind == C_FADER) return P_LEVEL;
+   return c->kind == C_KNOB && c->section == 4 ? P_LFO + _tab * 8 + c->id : c->id;
+}
+- (const clap_plugin_t *)targetOf:(const Ctl *)c { return c->kind == C_FADER ? mt_ui_channel(_p, c->id) : _p; }
+- (double)levelOf:(const Ctl *)c {
+   double v = 0;
+   _params->get_value([self targetOf:c], P_LEVEL, &v);
+   return v;
+}
 - (double)base:(int)ident { double v = 0; _params->get_value(_p, (clap_id)ident, &v); return v; }
 /* A setup window, over the LFO page, its right edge by the track column. */
 - (NSRect)setupRect:(int)w {
@@ -613,7 +625,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    return a >= 0 ? a : [self base:ident];
 }
 /* A knob dragged, or scrolled while recording, which is the same. */
-- (BOOL)turning:(int)ident { return ident == _dragId || (_scrollRec && ident == _scrollId); }
+- (BOOL)turning:(int)ident { return (ident == _dragId && _dragTarget == _p) || (_scrollRec && ident == _scrollId); }
 - (double)mod:(int)ident { return ident <= P_LEVEL ? atomic_load_explicit(&_ui->mod[ident], memory_order_relaxed) : 0; }
 /* Needle: the base, or while a step is held, what that step locks. A drag owns only this value. */
 - (double)shown:(int)ident {
@@ -728,8 +740,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       fillRound(r, 6, C(PANEL, 1));
       strokeRound(r, 6, t == _track ? 1.5 : 1, t == _track ? C(VALUE, 0.85) : C(LINE, 1));   /* the track this editor is of */
       if (t < SU_TRACKS) {
-         drawText("OUT", NSMakeRect(r.origin.x + 10, r.origin.y + 41, 28, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
-         drawText("IN", NSMakeRect(r.origin.x + 10, r.origin.y + 63, 28, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+         drawText("OUT", NSMakeRect(r.origin.x + 10, r.origin.y + 31, 28, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+         drawText("IN", NSMakeRect(r.origin.x + 10, r.origin.y + 52, 28, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+         drawText("LV", NSMakeRect(r.origin.x + 10, r.origin.y + 72, 24, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
       } else {
          static const char *const name[4] = {"ROUTING", "PATTERNS", "POLY", "AUTO CH"};
          for (int k = 0; k < 4; ++k)
@@ -840,6 +853,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
          break;
       }
       case C_STRIP: [self drawStrip:c]; break;
+      case C_FADER: [self drawFader:c]; break;
       case C_OSW: [self drawOwnSwitch:c]; break;
       case C_OBOX: [self drawOwnBox:c index:i]; break;
       case C_OKNOB: [self drawOwnKnob:c context:g]; break;
@@ -922,7 +936,7 @@ static BOOL ownSigned(int k) {
 - (void)drawStrip:(const Ctl *)c {
    const int t = c->id, m = mt_ui_own(_p, SU_PER * t + SU_MACHINE);
    const BOOL on = t == _track, muted = mt_ui_own(_p, SU_MUTE + t) != 0;
-   const CGFloat x = c->r.origin.x - 2, y = c->r.origin.y - 2;
+   const CGFloat x = c->r.origin.x - 2, y = NSMidY(c->r) - 17;
    const NSRect chip = NSMakeRect(x + 8, y + 8, 18, 18);
    const char n[2] = {(char)('1' + t), 0};
    const char *name = mt_ui_machine_name(m);
@@ -938,6 +952,28 @@ static BOOL ownSigned(int k) {
    if (open) fillRound(c->r, 4, C(VALUE, 1)); else strokeRound(c->r, 4, 1, C(on ? VALUE : MUTED, on ? 0.9 : 0.5));
    drawText(c->label, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 6.5, c->r.size.width, 13), 9.5, NSFontWeightSemibold,
             open ? C(DARK, 1) : on ? C(VALUE, 1) : C(TEXT, 0.5), NSTextAlignmentCenter);
+}
+/* Use the track's own LEVEL. The white thumb stays on the kit value, the
+ * violet line follows the host, and the number shows what a drag edits. */
+static NSRect faderRail(const Ctl *c) {
+   return NSMakeRect(c->r.origin.x + 4, NSMidY(c->r) - 3, 96, 5);
+}
+- (void)drawFader:(const Ctl *)c {
+   const BOOL hot = _hover == c - _c, dragging = _dragCtl == c - _c;
+   const double base = [self levelOf:c];
+   const double eff = [self clampTo:P_LEVEL value:base + mt_ui_level_mod([self targetOf:c])];
+   const NSRect rail = faderRail(c);
+   const CGFloat x = rail.origin.x + rail.size.width * [self fraction:P_LEVEL value:base];
+   const CGFloat end = rail.origin.x + rail.size.width * [self fraction:P_LEVEL value:eff];
+   fillRound(rail, 2.5, C(LINE, 1));
+   if (x > rail.origin.x) fillRound(NSMakeRect(rail.origin.x, rail.origin.y, x - rail.origin.x, 5), 2.5, C(VALUE, 0.75));
+   fillRound(NSMakeRect(x - 2.5, NSMidY(rail) - 6, 5, 12), 1.5, C(VALUE, 1));
+   if (fabs(end - x) > 0.3) fillRound(NSMakeRect(fmin(x, end), NSMidY(c->r) + 6, fabs(end - x), 2), 1, C(MOD, 1));
+   const NSRect box = [self valueBox:c];
+   if (hot) fillRound(box, 3, C(MUTED, 0.3));
+   char text[16];
+   snprintf(text, sizeof text, "%.1f", dragging ? base : eff);
+   drawText(text, NSInsetRect(box, 2, 1), 10, NSFontWeightRegular, C(hot || dragging ? VALUE : TEXT, 1), NSTextAlignmentRight);
 }
 /* A track's level, left over right: green, amber from 6 dB under full scale, red at it. */
 - (void)drawMeter:(const Ctl *)c {
@@ -1431,6 +1467,7 @@ static BOOL ownSigned(int k) {
 }
 /* The value's text, hugged: lit under the mouse. */
 - (NSRect)valueBox:(const Ctl *)c {
+   if (c->kind == C_FADER) return NSMakeRect(NSMaxX(c->r) - 35, NSMidY(c->r) - 8, 35, 16);
    static CGFloat cw;   /* the monospaced font's advance */
    if (!cw) {
       NSFont *font = mono(10, NSFontWeightRegular);
@@ -1452,11 +1489,11 @@ static BOOL ownSigned(int k) {
  * line, so a value that just got shorter is still under a second click. */
 - (NSRect)valueArea:(const Ctl *)c {
    const NSRect b = [self valueBox:c];
-   return c->kind == C_SLIDER ? b : NSMakeRect(c->r.origin.x, b.origin.y, c->r.size.width, b.size.height);
+   return c->kind == C_SLIDER || c->kind == C_FADER ? b : NSMakeRect(c->r.origin.x, b.origin.y, c->r.size.width, b.size.height);
 }
 - (int)valueHit:(NSPoint)pt {
    for (int i = 0; i < _n; ++i)
-      if ((_c[i].kind == C_KNOB || _c[i].kind == C_SLIDER) && [self reaches:&_c[i]] && !mt_ui_unused(_p, [self paramOf:&_c[i]])
+      if ((_c[i].kind == C_KNOB || _c[i].kind == C_SLIDER || _c[i].kind == C_FADER) && [self reaches:&_c[i]] && !mt_ui_unused(_p, [self paramOf:&_c[i]])
           && NSPointInRect(pt, [self valueArea:&_c[i]])) return i;
    return -1;
 }
@@ -1500,7 +1537,8 @@ static BOOL ownSigned(int k) {
    const Ctl *c = &_c[i];
    const int ident = [self paramOf:c];
    char t[CLAP_NAME_SIZE] = "";
-   _params->value_to_text(_p, (clap_id)ident, [self turns:ident] ? [self sounding:ident] : [self shown:ident], t, sizeof t);
+   const double v = c->kind == C_FADER ? [self levelOf:c] : [self turns:ident] ? [self sounding:ident] : [self shown:ident];
+   _params->value_to_text([self targetOf:c], (clap_id)ident, v, t, sizeof t);
    char *unit = mt_ui_precise(_p, ident) ? strstr(t, " (") : NULL;
    if (unit) *unit = 0;   /* a precise value typed replaces it, so it has none */
    [self endScroll];
@@ -1671,7 +1709,7 @@ static const CGFloat kListRow = 18, kSynOnlyWidth = 94;
       mt_ui_try(_p, _fieldId, v);
       mt_ui_tried(_p);
       mt_ui_pattern_changed(_p, name);
-   } else if (ok) mt_ui_set(_p, _fieldId, v);
+   } else if (ok) mt_ui_set([self targetOf:&_c[_fieldCtl]], _fieldId, v);
    [self.window makeFirstResponder:_keys ? self : nil];
    [f removeFromSuperview];
    [self setNeedsDisplayInRect:NSInsetRect(NSUnionRect(f.frame, _c[_fieldCtl].r), -3, -3)];
@@ -2271,6 +2309,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_LANE: return mix(mix(mix(mix(h, (double)((_laneSet ? mt_ui_track_mask(_p, c->id) : atomic_load_explicit(&[self pat]->mask[c->id], memory_order_relaxed)) >> (16 * _page) & 0xffff)), _page), [self length]), _laneSet);
    case C_LANES: return mix(h, _laneSet == c->id);
    case C_STRIP: return mix(mix(h, mt_ui_own(_p, SU_PER * c->id + SU_MACHINE)), mt_ui_own(_p, SU_MUTE + c->id));
+   case C_FADER: return mix(mix(mix(h, [self levelOf:c]), mt_ui_level_mod([self targetOf:c])), _dragCtl == c - _c);
    case C_OSW: return mix(h, mt_ui_own(_p, c->id));
    case C_OBOX: case C_OKNOB: {
       char t[CLAP_NAME_SIZE] = "";
@@ -2512,14 +2551,14 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    _resizedAt = 0;
 }
 - (void)endDrag {
-   if (_dragGesture) mt_ui_end(_p, _dragId);
+   if (_dragGesture) mt_ui_end(_dragTarget, _dragId);
    if (_dragRec) mt_ui_rec_hold(_p, -1, 0);
    _dragGesture = _dragRec = NO;
    _dragCtl = _dragId = -1;
    mt_ui_change_end(_p);
 }
 - (void)endScroll {
-   if (_scrollId >= 0 && !_scrollIsLock && !_scrollRec) mt_ui_end(_p, _scrollId);
+   if (_scrollId >= 0 && !_scrollIsLock && !_scrollRec) mt_ui_end(_scrollTarget, _scrollId);
    if (_scrollId >= 0 && _scrollIsLock) mt_ui_change_end(_p);
    if (_scrollId >= 0 && _scrollRec) mt_ui_rec_hold(_p, -1, 0);
    _scrollId = -1;
@@ -3004,19 +3043,22 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       }
       break;
    case C_CLEAR: [self clearLocks]; break;
-   case C_KNOB: case C_SLIDER: {
+   case C_KNOB: case C_SLIDER: case C_FADER: {
       const int ident = [self paramOf:c];
-      if (mt_ui_unused(_p, ident)) return;
+      const clap_plugin_t *target = [self targetOf:c];
+      if (mt_ui_unused(target, ident)) return;
       [self endScroll];
       const BOOL lockEdit = [self held] && ident < UI_LOCKS, rec = [self turns:ident];
       if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:c])) { if ([self listed:ident]) { [self openList:i]; _listPress = YES; _listAt = pt; } else [self openField:i]; return; }   /* the editor may be gone; a list's press, held and let go on a line, picks it */
       if (!NSPointInRect(pt, [self boxOf:c])) return;
+      if (c->kind == C_FADER && NSPointInRect(pt, [self valueArea:c])) return;   /* the number is for typing */
       if (e.clickCount == 2 && !lockEdit) {
          if (rec) mt_ui_rec_turn(_p, ident, _info[ident].default_value);
-         else mt_ui_set(_p, ident, _info[ident].default_value);
+         else mt_ui_set(target, ident, _info[ident].default_value);
          return;
       }
-      _dragValue = rec ? [self take:ident] : [self shown:ident];
+      _dragValue = c->kind == C_FADER ? [self levelOf:c] : rec ? [self take:ident] : [self shown:ident];
+      _dragTarget = target;
       _dragCtl = i;
       _dragId = ident;
       _dragHeld = [self held];
@@ -3025,7 +3067,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _dragGesture = !lockEdit && !rec;
       _dragRec = rec;
       if (lockEdit) mt_ui_change_begin(_p);   /* ended by mouseUp or endDrag */
-      else if (!rec) mt_ui_begin(_p, ident);
+      else if (!rec) mt_ui_begin(target, ident);
       break;
    }
    }
@@ -3074,13 +3116,14 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    if (_dragId < 0) return;
    const clap_param_info_t *info = &_info[_dragId];
    const double range = info->max_value - info->min_value, fine = e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1;
-   const double delta = _c[_dragCtl].kind == C_SLIDER ? (pt.x - _dragLast.x) * range / _c[_dragCtl].r.size.width
-                                                      : (_dragLast.y - pt.y) * range / 200;
+   const Ctl *c = &_c[_dragCtl];
+   const double width = c->kind == C_FADER ? faderRail(c).size.width : c->r.size.width;
+   const double delta = c->kind == C_KNOB ? (_dragLast.y - pt.y) * range / 200 : (pt.x - _dragLast.x) * range / width;
    _dragLast = pt;
    if (delta == 0) return;
    _dragMoved = YES;
    _dragValue = fmin(fmax(_dragValue + delta * fine, info->min_value), info->max_value);   /* the float keeps slow drags moving through steps */
-   if (_dragGesture) mt_ui_set(_p, _dragId, _dragValue);
+   if (_dragGesture) mt_ui_set(_dragTarget, _dragId, _dragValue);
    else if (_dragRec) [self turn:_dragId value:_dragValue];
    else [self writeLock:_dragId value:_dragValue];
    [self tick:nil];
@@ -3117,7 +3160,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       _heldMouse &= ~(1u << step);
       [self padUp:step];
    } else if (_dragId >= 0) {
-      if (_dragGesture) mt_ui_end(_p, _dragId);
+      if (_dragGesture) mt_ui_end(_dragTarget, _dragId);
       else if (_dragRec) mt_ui_rec_hold(_p, -1, 0);
       else if (!_dragMoved) {   /* click a knob while holding a trig: the unit's lock / unlock */
          const int x = [self heldLock:_dragId] >= 0 ? -1 : (int)lrint([self clampTo:_dragId value:[self base:_dragId]]);
@@ -3184,27 +3227,30 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       return;
    }
    if (_scrollDead || _dragRec) return;   /* one knob is held at a time */
-   if (i < 0 || (_c[i].kind != C_KNOB && _c[i].kind != C_SLIDER)) return;
+   if (i < 0 || (_c[i].kind != C_KNOB && _c[i].kind != C_SLIDER && _c[i].kind != C_FADER)) return;
    const int ident = [self paramOf:&_c[i]];
-   if (mt_ui_unused(_p, ident)) return;
+   const clap_plugin_t *target = [self targetOf:&_c[i]];
+   if (mt_ui_unused(target, ident)) return;
+   if (ident == P_LEVEL && (_dragId == P_LEVEL || (e.momentumPhase && (_scrollId != ident || _scrollTarget != target)))) return;
    const clap_param_info_t *info = &_info[ident];
    const double delta = px * (info->max_value - info->min_value) / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1);
    if (delta == 0) return;         /* a gesture's begin and end events carry none */
    const BOOL lockEdit = [self held] && ident < UI_LOCKS;
-   if (_scrollId != ident) {       /* one scroll is one gesture, ended in tick: after a pause */
+   if (_scrollId != ident || _scrollTarget != target) {       /* one scroll is one gesture, ended in tick: after a pause */
       [self endScroll];
       _scrollId = ident;
+      _scrollTarget = target;
       _scrollIsLock = lockEdit;
       _scrollRec = [self turns:ident];
-      _scrollValue = _scrollRec ? [self take:ident] : [self shown:ident];
+      _scrollValue = _c[i].kind == C_FADER ? [self levelOf:&_c[i]] : _scrollRec ? [self take:ident] : [self shown:ident];
       if (lockEdit) mt_ui_change_begin(_p);   /* ended by endScroll */
-      else if (!_scrollRec) mt_ui_begin(_p, ident);
+      else if (!_scrollRec) mt_ui_begin(target, ident);
    }
    _scrollUntil = now + kScrollPause;
    _scrollValue = fmin(fmax(_scrollValue + delta, info->min_value), info->max_value);   /* the float keeps small trackpad moves adding up */
    if (lockEdit) [self writeLock:ident value:_scrollValue];
    else if (_scrollRec) [self turn:ident value:_scrollValue];
-   else mt_ui_set(_p, ident, _scrollValue);
+   else mt_ui_set(target, ident, _scrollValue);
    [self tick:nil];
 }
 

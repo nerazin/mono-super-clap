@@ -202,8 +202,12 @@ static BOOL keyed;
 }
 @end
 
+static clap_id gestureStart, gestureEnd, editedParam;
 static bool out_push(const clap_output_events_t *o, const clap_event_header_t *e) {
    (void)o;
+   if (e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN) gestureStart = ((const clap_event_param_gesture_t *)e)->param_id;
+   if (e->type == CLAP_EVENT_PARAM_GESTURE_END) gestureEnd = ((const clap_event_param_gesture_t *)e)->param_id;
+   if (e->type == CLAP_EVENT_PARAM_VALUE) editedParam = ((const clap_event_param_value_t *)e)->param_id;
    begins += e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN;
    ends += e->type == CLAP_EVENT_PARAM_GESTURE_END;
    values += e->type == CLAP_EVENT_PARAM_VALUE;
@@ -2346,10 +2350,85 @@ int main(int argc, char **argv) {
          }
          pump();
       }
+      {  /* 0.21.0: the six faders work from the same editor. */
+         const CGFloat y = sy + 78;
+         const NSRect top = NSMakeRect(1224, 12, 132, 38);
+         double level[SU_TRACKS], vol[SU_TRACKS];
+         for (int t = 0; t < SU_TRACKS; ++t) {
+            setp(t * 256 + P_LEVEL, level[t] = 45 + t * 10);
+            vol[t] = val(t * 256 + P_AMP + 5);
+         }
+         pump(); flush();
+         for (int t = 0; t < SU_TRACKS; ++t) {
+            const int id = t * 256 + P_LEVEL;
+            const CGFloat x = sx(t) + 82;
+            const uint64_t before = rectHash(top);
+            begins = values = ends = 0;
+            mouse(NSEventTypeLeftMouseDown, x, y, 0, 1);
+            mouse(NSEventTypeLeftMouseDragged, x + 12, y, 0, 1);
+            flush(); pump();
+            CHECK(begins == 1 && ends == 0 && values == 1 && gestureStart == id && editedParam == id, "strip %d drag addressed %u", t, editedParam);
+            CHECK((rectHash(top) != before) == (t == 0), "strip %d changed the wrong detail slider", t);
+            mouse(NSEventTypeLeftMouseDragged, x + 24, y, 0, 1);
+            mouse(NSEventTypeLeftMouseUp, x + 24, y, 0, 1);
+            flush(); pump();
+            level[t] += 127 * 0.25;
+            CHECK(begins == 1 && ends == 1 && gestureEnd == id && values == 2, "one gesture on strip %d", t);
+            CHECK(val(EDIT) == 0 && W.contentView.subviews.firstObject == first, "mixing selected another track");
+            for (int j = 0; j < SU_TRACKS; ++j)
+               CHECK(fabs(val(j * 256 + P_LEVEL) - level[j]) < 0.001 && val(j * 256 + P_AMP + 5) == vol[j], "mixing %d, track %d's level or AMP VOL", t, j);
+         }
+         const int id = 5 * 256 + P_LEVEL;
+         const CGFloat x = sx(5) + 88;
+         mouse(NSEventTypeLeftMouseDown, x, y, 0, 1);
+         mouse(NSEventTypeLeftMouseDragged, x - 48, y, NSEventModifierFlagShift, 1);
+         mouse(NSEventTypeLeftMouseUp, x - 48, y, 0, 1);
+         CHECK(fabs(val(id) - (level[5] - 6.35)) < 0.001, "fine level drag: %g", val(id));
+         dbl(x, y);
+         CHECK(val(id) == 127 && val(P_LEVEL) == level[0], "reset the wrong level");
+         dbl(sx(5) + 154, y);
+         NSTextField *faderField = [V valueForKey:@"_field"];
+         CHECK([faderField.stringValue isEqualToString:@"127.0"], "typed field opened on the wrong strip");
+         NSTextView *ed = (NSTextView *)faderField.currentEditor;
+         [ed selectAll:nil];
+         [ed insertText:@"-12 dB" replacementRange:ed.selectedRange];
+         [ed doCommandBySelector:@selector(insertNewline:)];
+         flush(); pump();
+         CHECK(val(id) == 64 && editedParam == id && val(P_LEVEL) == level[0], "typed dB on strip 6: %g", val(id));
+         const NSRect strip = NSMakeRect(sx(5) + 36, y - 10, 140, 20);
+         const uint64_t bare = rectHash(strip);
+         clap_event_param_mod_t m = {{sizeof m, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD, 0}, id, NULL, -1, -1, -1, -1, 32};
+         One in = {{NULL, one_size, one_get}, &m.header};
+         in.api.ctx = &in;
+         PA->flush(P, &in.api, &out); pump();
+         int rgb[3];
+         pixel(sx(5) + 100, y + 7, rgb);
+         CHECK(rgb[2] > 210 && rgb[0] < 210 && val(id) == 64, "violet modulation: %d %d %d", rgb[0], rgb[1], rgb[2]);
+         m.amount = 0;
+         PA->flush(P, &in.api, &out); pump();
+         CHECK(rectHash(strip) == bare, "modulation left a mark");
+         begins = values = ends = 0;
+         scroll(x, y, -20, 1, 0, YES); flush();
+         scroll(sx(1) + 88, y, -20, 0, 1, YES); flush();
+         CHECK(val(id) < 64 && val(256 + P_LEVEL) == level[1], "scroll momentum moved the next track");
+         scroll(sx(1) + 88, y, 20, 2, 0, YES); flush();
+         later(0.3); pump(); flush();
+         CHECK(begins == 2 && ends == 2 && values == 2 && val(256 + P_LEVEL) > level[1] && editedParam == 256 + P_LEVEL, "scrolling across two strips");
+         click(1246, 396);   /* ARP stays open while mixing */
+         const int window = [[V valueForKey:@"_setup"] intValue];
+         CHECK(window >= 0, "ARP did not open");
+         mouse(NSEventTypeLeftMouseDown, x, y, 0, 1);
+         mouse(NSEventTypeLeftMouseDragged, x - 180, y, 0, 1);
+         mouse(NSEventTypeLeftMouseUp, x - 180, y, 0, 1);
+         CHECK(val(id) == 0 && val(EDIT) == 0 && [[V valueForKey:@"_setup"] intValue] == window, "moving across another strip lost the target or ARP");
+         click(1246, 396);
+         for (int t = 0; t < SU_TRACKS; ++t) setp(t * 256 + P_LEVEL, 127);
+         flush(); pump();
+      }
       /* a cell's names press nothing, nor does the cell of the track shown */
       callbacks = 0;
-      click(sx(0) + 20, sy + 47);    /* OUT */
-      click(sx(2) + 20, sy + 69);    /* IN */
+      click(sx(0) + 20, sy + 37);    /* OUT */
+      click(sx(2) + 20, sy + 58);    /* IN */
       click(sx(0) + 70, sy + 17);
       CHECK(!callbacks, "a click on a cell's names or on the track shown asked for something");
       click(sx(2) + 70, sy + 17);    /* 3 */
@@ -2644,13 +2723,13 @@ int main(int argc, char **argv) {
          CHECK(own(SU_MUTE + 1) == 1 && begins == 1 && values == 1 && ends == 1, "MUTE of track 2: %g, %d begins, %d values, %d ends", own(SU_MUTE + 1), begins, values, ends);
          click(sx(1) + 158, sy + 17);
          CHECK(own(SU_MUTE + 1) == 0, "and off again");
-         click(sx(2) + 40 + 33 + 15, sy + 47);
+         click(sx(2) + 40 + 33 + 15, sy + 37);
          CHECK(own(SU_PER * 2 + SU_OUT_CD) == 1 && own(SU_PER * 2 + SU_OUT_AB) == 1, "track 3 on CD too");
-         click(sx(2) + 40 + 33 + 15, sy + 47);
-         click(sx(0) + 88, sy + 69);   /* a synth machine hears nothing: its IN is no button */
+         click(sx(2) + 40 + 33 + 15, sy + 37);
+         click(sx(0) + 88, sy + 58);   /* a synth machine hears nothing: its IN is no button */
          CHECK(listOn() < 0, "the input of a track that has none opened a list");
-         click(sx(2) + 88, sy + 69);
-         CHECK(listOn() >= 0 && listBox().size.height == 7 * 18 && listNow() == 3 && NSMaxY(listBox()) < sy + 60, "IN's list, over its box: %g high, ticked %d", listBox().size.height, listNow());
+         click(sx(2) + 88, sy + 58);
+         CHECK(listOn() >= 0 && listBox().size.height == 7 * 18 && listNow() == 3 && NSMaxY(listBox()) < sy + 49, "IN's list, over its box: %g high, ticked %d", listBox().size.height, listNow());
          shot(dir, "34_super_input_list");
          flush();
          begins = values = ends = 0;
@@ -2658,14 +2737,14 @@ int main(int argc, char **argv) {
          flush();
          CHECK(listOn() < 0 && own(SU_PER * 2 + SU_INPUT) == 4 && begins == 1 && values == 1 && ends == 1, "BUS AB picked: %g, %d %d %d", own(SU_PER * 2 + SU_INPUT), begins, values, ends);
          {  /* 0.17.1: every list as a menu. IN's: pressed, dragged to a line and let go there, the line is picked */
-            mouse(NSEventTypeLeftMouseDown, sx(2) + 88, sy + 69, 0, 1);
+            mouse(NSEventTypeLeftMouseDown, sx(2) + 88, sy + 58, 0, 1);
             CHECK(listOn() >= 0 && listNow() == 4, "the press opens IN's list: on %d, ticked %d", listOn(), listNow());
             const NSRect b = listBox();
             mouse(NSEventTypeLeftMouseDragged, NSMidX(b), NSMinY(b) + 18 * 2 + 9, 0, 1);
             CHECK(listRow() == 2, "the line under the pointer is lit: %d", listRow());
             mouse(NSEventTypeLeftMouseUp, NSMidX(b), NSMinY(b) + 18 * 2 + 9, 0, 1);
             CHECK(listOn() < 0 && own(SU_PER * 2 + SU_INPUT) == 2, "let go on INP B: %g", own(SU_PER * 2 + SU_INPUT));
-            mouse(NSEventTypeLeftMouseDown, sx(2) + 88, sy + 69, 0, 1);
+            mouse(NSEventTypeLeftMouseDown, sx(2) + 88, sy + 58, 0, 1);
             mouse(NSEventTypeLeftMouseDragged, 600, 300, 0, 1);
             mouse(NSEventTypeLeftMouseUp, 600, 300, 0, 1);
             CHECK(listOn() < 0 && own(SU_PER * 2 + SU_INPUT) == 2, "let go off the list: closed, nothing picked: %g", own(SU_PER * 2 + SU_INPUT));
@@ -2777,11 +2856,11 @@ int main(int argc, char **argv) {
          P->on_main_thread(P);
          V = W.contentView.subviews.firstObject;
          CHECK([[V valueForKey:@"_track"] intValue] == 4 && setup() == 6, "track 5's editor with its ARP window: track %d, window %d", [[V valueForKey:@"_track"] intValue], setup());
-         click(sx(2) + 142 + 16, sy + 47);   /* ARP in track 3's cell, lit since its MODE is KEY: its editor and its window */
+         click(sx(2) + 142 + 16, sy + 37);   /* ARP in track 3's cell, lit since its MODE is KEY: its editor and its window */
          P->on_main_thread(P);
          V = W.contentView.subviews.firstObject;
          CHECK([[V valueForKey:@"_track"] intValue] == 2 && setup() == 6, "track 3's again by its ARP: track %d, window %d", [[V valueForKey:@"_track"] intValue], setup());
-         click(sx(2) + 142 + 16, sy + 47);
+         click(sx(2) + 142 + 16, sy + 37);
          CHECK(setup() < 0, "and closed by it");
          click(ax + 12 + 54, ay + 52 + 11);
          CHECK(listOn() < 0 && own(arp + A_MODE) == 1, "a closed window's box took a click");
@@ -3003,7 +3082,7 @@ int main(int argc, char **argv) {
             }
             CHECK([saved isEqualToData:saveSuper()] && undoSteps == edits, "page navigation changed the project or undo history");
             right(1041 + 2 * 24, SCALEY);
-            click(sx(3) + 158, sy + 47);
+            click(sx(3) + 158, sy + 37);
             arrive(4, 3, 64);
             CHECK([[V valueForKey:@"_setup"] intValue] == 6, "ARP window closed");
             setp(EDIT, 1);
@@ -3028,7 +3107,16 @@ int main(int argc, char **argv) {
          }
          superState = false;
       }
+      /* Even if the editor disappears mid-drag, close the right track's gesture. */
+      flush();
+      begins = ends = values = 0;
+      mouse(NSEventTypeLeftMouseDown, sx(3) + 88, sy + 78, 0, 1);
+      mouse(NSEventTypeLeftMouseDragged, sx(3) + 58, sy + 78, 0, 1);
+      flush();
+      CHECK(begins == 1 && !ends && gestureStart == 3 * 256 + P_LEVEL, "strip gesture before hiding");
       g->hide(P);
+      flush();
+      CHECK(ends == 1 && gestureEnd == gestureStart, "hide ended the wrong fader");
       setp(EDIT, 5);
       P->on_main_thread(P);
       CHECK(W.contentView.subviews.count == 1 && W.contentView.subviews.firstObject.hidden, "a hidden editor's successor is hidden");
@@ -3041,9 +3129,17 @@ int main(int argc, char **argv) {
       CHECK(W.contentView.subviews.count == 0, "no editor comes back by itself");
       CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "reopen SUPER");
       CHECK([[W.contentView.subviews.firstObject valueForKey:@"_page"] intValue] == 0, "a new window starts on page 1");
-      g->destroy(P);
-      [W close];
+      setp(EDIT, 5);
+      P->on_main_thread(P);
+      V = W.contentView.subviews.firstObject;
+      CHECK([[V valueForKey:@"_track"] intValue] == 5, "track 6 for teardown");
+      mouse(NSEventTypeLeftMouseDown, sx(0) + 88, sy + 78, 0, 1);
+      mouse(NSEventTypeLeftMouseDragged, sx(0) + 74, sy + 78, 0, 1);
+      /* A host can drop the whole instance with track 1's gesture open in track 6. */
       P->destroy(P);
+      V = nil;
+      CHECK(W.contentView.subviews.count == 0, "plug-in destruction left the mixer open");
+      [W close];
    }
    {  /* a single track has POLY there, no TRACK row, and its name is no button */
       P = f->create_plugin(f, &host, "works.reconstruction.monosuper.saw");

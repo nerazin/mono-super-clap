@@ -1015,6 +1015,10 @@ static bool su_init(const clap_plugin_t *p) {
 }
 static void su_destroy(const clap_plugin_t *p) {
    Super *u = p->plugin_data;
+#ifndef MT_CHECK
+   /* A strip gesture can still belong to any of the other five tracks. */
+   if (u->gui) gui_destroy(&u->track[u->shown]->plugin);
+#endif
    for (int t = 0; t < SU_TRACKS; ++t) plug_destroy(&u->track[t]->plugin);
    su_free(u);
    for (int k = 0; k < UI_PATTERNS; ++k) free(u->pat_raw[k]);
@@ -1709,6 +1713,15 @@ static const clap_plugin_gui_t su_gui_ext = {
    su_gui_adjust, su_gui_set_size, su_gui_set_parent, gui_set_transient, gui_suggest_title, su_gui_show, su_gui_hide,
 };
 int mt_ui_track(const clap_plugin_t *p) { const Plugin *s = p->plugin_data; return s->super ? s->base / SU_STRIDE : -1; }
+const clap_plugin_t *mt_ui_channel(const clap_plugin_t *p, int t) {
+   const Plugin *s = p->plugin_data;
+   const Super *u = s->super;
+   return u && t >= 0 && t < SU_TRACKS ? &u->track[t]->plugin : NULL;
+}
+double mt_ui_level_mod(const clap_plugin_t *p) {
+   const Plugin *s = p->plugin_data;
+   return atomic_load_explicit(&s->ui.mod[P_LEVEL], memory_order_relaxed);
+}
 int mt_ui_scale_page(const clap_plugin_t *p) {
    const Plugin *s = p->plugin_data;
    const Super *u = s->super;
