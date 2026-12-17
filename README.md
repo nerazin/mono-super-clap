@@ -1,6 +1,6 @@
 # Mono Super
 
-![Mono Super with LFOs assigned to FILT BASE, EFX DFB and LFO1 SPD](docs/screenshot.png)
+![Mono Super with a lock, host modulation and LFO1 on FILT BASE, LFO2 on EFX DFB and LFO3 on LFO1 SPD](docs/screenshot.png)
 
 Six tracks of the Elektron Monomachine in one CLAP instrument for Bitwig
 (macOS, universal binary), mixed as the unit's two DSPs mix them. Each track
@@ -220,14 +220,25 @@ caption or tab to see the depth and highlight the target. An underline points to
 another LFO tab. Dragging from the small circle still assigns the LFO.
 
 The pink numbers below a dial identify all the LFOs assigned to it with nonzero depth.
-Hover over the dial or its numbers to see their depths together. Amber still marks parameter
-locks and violet shows host modulation. A dim caption means zero depth. A line through a
+Hover over the dial or its numbers to see their depths together. A dim caption means zero depth. A line through a
 caption marks an unused synth slot or a MIDI destination, which Super cannot drive. `PTCH`
 shows the pitch range.
 
+**Read the dial from the inside out.** The needle stays at the kit value during playback.
+Amber ends at the playing lock, violet at the value after host modulation. The outer pink arc
+starts where the LFOs take over. Its moving dot shows the result of all three LFOs on that
+control, with the instrument's limits applied after each addition. When the LFOs cancel, the
+dot returns to the start of the arc. The number under the dial stays readable as the dot moves.
+
+For example, set FILT BASE to 24, lock a trig to 58 and add 24 with a Bitwig modulator.
+While that lock plays, the amber dot marks 58 and the violet dot marks 82. Route all three
+LFOs to BASE to see one pink arc starting at 82 and three numbers below the dial.
+In POLY the display follows the newest voice. A closed LFO gate contributes no movement.
+
 The captions follow playing locks and changes to PAGE, DEST and DPTH from other LFOs.
 Holding or latching trigs shows the assignments being edited. Each field uses the first held
-lock for that field, or the kit value if none of those steps locks it.
+lock for that field, or the kit value if none of those steps locks it. The live arc hides
+when the lock being edited differs from the one playing on that dial.
 
 **Switching tracks keeps the current SCALE page.** If you're on page 2 of 4 on track 2, switching to track 1
 keeps steps 17–32 on the pads. In **PER TRACK**, a pattern too short for that page opens on page 1. Super
@@ -595,6 +606,13 @@ In 0.19.0, offscreen AppKit tests checked the LFO captions, three badges on one 
 directions, pin previews, held and latched trigs, playing locks and an LFO moving another's DEST.
 The firmware audio comparison matched for 240,000 blocks with fixed machines and a separate
 12,000-block POLY run. The new display has not been tested in Bitwig.
+
+In 0.20.0 an offscreen AppKit test checked all three colored dots in successive frames
+with a playing BASE lock, CLAP parameter modulation and three LFOs. It also checked both
+limits and the return to the kit value. Core tests cover clipping between additions,
+cancellation, gates and one LFO changing another's speed. The firmware comparison matched
+for 240,000 blocks with fixed machines and two more runs of 12,000 blocks, one in POLY.
+The host events came from the test harness. The new arcs have not been tested in Bitwig.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

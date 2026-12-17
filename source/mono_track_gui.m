@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_19_0
+#define MTEditorView MonoSuperEditorView_0_20_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -336,6 +336,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSTimeInterval _hasAt;   /* and when to look again */
    int _hover;          /* the control whose value (or the size sign) is under the mouse, or -1 */
    MtLfoRoute _routes[3];
+   MtLfoSpan _motion[UI_LOCKS];
    NSPoint _routePoint;
    unsigned _routeHot;
    NSMenu *_menu;       /* the size sign's, while it is open */
@@ -628,7 +629,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 /* What sounds: a sounding lock replaces the base; the host's modulation adds to either. */
 - (double)effective:(int)ident shown:(double)b {
    const int active = [self held] ? -1 : [self activeLock:ident];
-   return [self clampTo:ident value:(active >= 0 ? active : b) + [self mod:ident]];
+   const double base = active >= 0 ? active : b, mod = [self mod:ident];
+   if (ident < P_LEVEL && mod) return mt_ui_mod_value(ident, base, mod);
+   return [self clampTo:ident value:base + mod];
 }
 - (double)fraction:(int)ident value:(double)v {
    const clap_param_info_t *i = &_info[ident];
@@ -1232,6 +1235,10 @@ static BOOL ownSigned(int k) {
       const MtLfoRoute r = mt_ui_lfo_route(_p, l, preview || [self held] ? edit : NULL);
       if (memcmp(&_routes[l], &r, sizeof r)) { _routes[l] = r; changed = YES; }
    }
+   mt_ui_lfo_spans(_p, _routes, _motion);
+   /* A held step may show a different value from the one actually playing. */
+   if ([self held]) for (int id = 0; id < UI_LOCKS; ++id)
+      if (_motion[id].sources && [self heldLock:id] != [self activeLock:id]) _motion[id] = (MtLfoSpan){0};
    const unsigned hot = [self routeUnderMouse];
    if (changed || hot != _routeHot) {
       _routeHot = hot;
@@ -1307,7 +1314,14 @@ static BOOL ownSigned(int k) {
    const int active = holding ? -1 : [self activeLock:ident];
    const double b = [self shown:ident], eff = [self effective:ident shown:b];
    const CGPoint o = CGPointMake(NSMidX(c->r), c->r.origin.y + 50);
-   const double r = 17, fb = [self fraction:ident value:b], fe = [self fraction:ident value:eff];
+   const unsigned sources = [self sources:ident];
+   const BOOL routed = lockable && mt_lfo_assigned(_routes, ident / 8 + 1, ident % 8);
+   const MtLfoSpan span = lockable ? _motion[ident] : (MtLfoSpan){0};
+   /* Reserve a lane for each layer even while the gate is closed or a
+    * modulation passes through zero. The dial's hit area stays fixed. */
+   const double r = routed ? 14 : 17, amber = routed ? 17.6 : 21, violet = routed ? 21.2 : 24;
+   const double stop = routed ? 1.65 : 2.5;
+   const double fb = [self fraction:ident value:b], fe = [self fraction:ident value:eff];
    const double origin = mt_ui_bipolar(_p, ident) ? [self fraction:ident value:64] : 0;
 
    /* the label: inverted on a locked knob, as the unit's LCD inverts it */
@@ -1321,17 +1335,22 @@ static BOOL ownSigned(int k) {
             lit ? C(DARK, 1) : C(TEXT, dim), NSTextAlignmentCenter);
 
    CGContextSetAlpha(g, dim);
-   arc(g, o, r, 0, 1, 3, C(LINE, 1));
-   arc(g, o, r, origin, fb, 3, lit ? C(LOCK, 1) : C(VALUE, 1));
+   arc(g, o, r, 0, 1, routed ? 2.5 : 3, C(LINE, 1));
+   arc(g, o, r, origin, fb, routed ? 2.5 : 3, lit ? C(LOCK, 1) : C(VALUE, 1));
    if (active >= 0) {
       const double fa = [self fraction:ident value:active];
-      if (fabs(fa - fb) > 1e-4) arc(g, o, r + 4, fb, fa, 2, C(LOCK, 1));
-      dot(g, o, r + 4, fa, 2.5, C(LOCK, 1));
+      if (fabs(fa - fb) > 1e-4) arc(g, o, amber, fb, fa, 2, C(LOCK, 1));
+      dot(g, o, amber, fa, stop, C(LOCK, 1));
    }
    const double from = active >= 0 ? [self fraction:ident value:active] : fb;
-   if (fabs(fe - from) > 1e-4) {
-      arc(g, o, r + 7, from, fe, 2, C(MOD, 1));
-      dot(g, o, r + 7, fe, 2.5, C(MOD, 1));
+   if (fabs(fe - from) > 1e-4 || (routed && [self mod:ident] != 0)) {
+      if (fabs(fe - from) > 1e-4) arc(g, o, violet, from, fe, 2, C(MOD, 1));
+      dot(g, o, violet, fe, stop, C(MOD, 1));
+   }
+   if (span.sources) {
+      const double a = span.from / 12700.0, b = span.to / 12700.0;
+      if (a != b) arc(g, o, 24.8, a, b, 2, C(ROUTE, 1));
+      dot(g, o, 24.8, b, 1.75, C(ROUTE, 1));
    }
    if (lit) dot(g, o, 8, [self fraction:ident value:[self base:ident]], 2, C(VALUE, 0.5));   /* the stored value, which the lock hides */
    const double a = knobAngle(fb);
@@ -1344,14 +1363,13 @@ static BOOL ownSigned(int k) {
    CGContextStrokePath(g);
    CGContextSetAlpha(g, 1);
 
-   const unsigned sources = [self sources:ident];
    if ([self routeToKnob:ident]) strokeRound(NSInsetRect(c->r, 1, 0), 5, 1, C(ROUTE, 0.9));
-   CGFloat cx = o.x - 6.5 * (__builtin_popcount(sources) - 1);
+   CGFloat cx = o.x - 6 * (__builtin_popcount(sources) - 1);
    for (int l = 0; l < 3; ++l) if (sources >> l & 1) {
       NSRect badge = NSMakeRect(cx - 5.5, o.y + 18, 11, 11);
       fillRound(badge, 5.5, C((_routeHot >> l & 1) ? TEXT : ROUTE, 1));
       drawText((char[]){'1' + l, 0}, NSInsetRect(badge, 0, -0.5), 9, NSFontWeightBold, C(DARK, 1), NSTextAlignmentCenter);
-      cx += 13;
+      cx += 12;
    }
 
    char text[CLAP_NAME_SIZE];
@@ -2225,6 +2243,13 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       const int ident = [self paramOf:c];
       const unsigned sources = [self sources:ident];
       h = mix(mix(mix(h, sources), sources & _routeHot), [self routeToKnob:ident]);
+      const BOOL routed = ident < UI_LOCKS && mt_lfo_assigned(_routes, ident / 8 + 1, ident % 8);
+      h = mix(h, routed);
+      if (routed) {
+         const MtLfoSpan span = _motion[ident];
+         h = mix(mix(mix(h, span.from), span.to), span.sources != 0);
+         h = mix(h, [self mod:ident] != 0);
+      }
       const double b = [self shown:ident];
       h = mix(mix(mix(mix(h, ident), b), [self base:ident]), [self effective:ident shown:b]);
       h = mix(mix(h, [self heldLock:ident]), [self activeLock:ident]);

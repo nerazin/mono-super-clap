@@ -2319,7 +2319,7 @@ int main(int argc, char **argv) {
          }
          pump();
          CHECK(!strcmp(r[0].name, "FILT BASE") && mt_lfo_sources(r, 3, 0) == 7, "shared FILT BASE");
-         for (int dx = -13; dx <= 13; dx += 13) {
+         for (int dx = -12; dx <= 12; dx += 12) {
             int rgb[3];
             pixel(kx(2, 0) + dx - 3.5, ky(0) + 23, rgb);
             CHECK(rgb[0] > 210 && rgb[1] < 180 && rgb[2] > 150, "badge at %d: %d %d %d", dx, rgb[0], rgb[1], rgb[2]);
@@ -4394,6 +4394,52 @@ int main(int argc, char **argv) {
             CHECK(r[1].page == 3 && (mt_lfo_sources(r, 3, r[1].dest) & 2), "the destination of LFO2");
          }
          CHECK(__builtin_popcount(seen) > 1 && val(P_LFO + 9) == 3, "LFO2 DEST did not move, mask %x", seen);
+         /* A real lock, a CLAP modulation event and three LFOs. Sample all
+          * three concentric endpoints in the rendered view on successive frames. */
+         MtPattern *q = &ui_of()->pat[ui_of()->cur];
+         setTrigs(q, 1);
+         for (int k = 0; k < UI_LOCKS; ++k) atomic_store(&q->lock[0][k], -1);
+         atomic_store(&q->lock[0][P_FILT], 58);
+         setp(P_FILT, 24);
+         for (int l = 0; l < 3; ++l) {
+            const int id = P_LFO + 8 * l;
+            setp(id, 3); setp(id + 1, 0); setp(id + 4, 2 + l); setp(id + 5, 64); setp(id + 7, 24);
+         }
+         P->reset(P);
+         clap_event_param_mod_t m = {{sizeof m, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD, 0}, P_FILT, NULL, -1, -1, -1, -1, 24};
+         const MtLfoSpan *span = (const MtLfoSpan *)((char *)(__bridge void *)V + ivar_getOffset(class_getInstanceVariable(V.class, "_motion"))) + P_FILT;
+         int low = 12700, high = 0;
+         for (int i = 0; i < 18; ++i) {
+            process(i ? NULL : &m.header, i * 512.0 / 44100, true);
+            pump();
+            if (i < 2) continue;
+            CHECK(val(P_FILT) == 24 && ui->active[P_FILT] == 58 && ui->mod[P_FILT] == 24, "stack changed a layer");
+            CHECK(span->sources == 7 && span->from == 8200 && span->to <= 12700, "stack %d: %u, %d to %d", i, span->sources, span->from, span->to);
+            low = MIN(low, span->to); high = MAX(high, span->to);
+            for (int j = 0; j < 3; ++j) {
+               const double f = (j == 0 ? 5800 : j == 1 ? 8200 : span->to) / 12700.0;
+               const double a = (135 + 270 * f) * M_PI / 180, radius = 17.6 + j * 3.6;
+               int rgb[3];
+               pixel(kx(2, 0) + radius * cos(a), ky(0) + radius * sin(a), rgb);
+               CHECK(j == 0 ? rgb[0] > 200 && rgb[2] < 110 : j == 1 ? rgb[0] < 210 && rgb[2] > 205 : rgb[0] > 215 && rgb[2] > 155,
+                     "stack endpoint %d frame %d: %d %d %d", j, i, rgb[0], rgb[1], rgb[2]);
+            }
+         }
+         CHECK(high - low > 100, "pink endpoint did not move: %d..%d", low, high);
+         shot(dir, "stack");
+         for (int i = 0; i < 2; ++i) {
+            m.amount = i ? -127 : 127;
+            process(&m.header, (18 + i) * 512.0 / 44100, true); pump();
+            CHECK(span->sources == 7 && span->from == (i ? 0 : 12700), "host limit %d: %d", i, span->from);
+         }
+         m.amount = 24;
+         process(&m.header, 20 * 512.0 / 44100, true);
+         for (int l = 0; l < 3; ++l) setp(P_LFO + 8 * l + 7, 0);
+         pump();
+         CHECK(!span->sources && ui->active[P_FILT] == 58 && ui->mod[P_FILT] == 24, "removing pink lost amber or violet");
+         m.amount = 0;
+         process(&m.header, 0, false); pump();
+         CHECK(!span->sources && ui->active[P_FILT] < 0 && !ui->mod[P_FILT] && val(P_FILT) == 24, "stack failed to clear");
          P->stop_processing(P);
          P->deactivate(P);
       }
