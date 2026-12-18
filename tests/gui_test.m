@@ -3274,6 +3274,58 @@ int main(int argc, char **argv) {
             CHECK(kitn(V, sel_registerName("saveKitNumber:"), 30) && kitn(V, sel_registerName("clearKitNumber:"), 30) && undoSteps == 2 && !strcmp(undoName, "Clear Kit"),
                   "kit 30 saved and cleared: %d, %s", undoSteps, undoName);
             CHECK(!kitn(V, sel_registerName("loadKitNumber:"), 30) && !kitn(V, sel_registerName("clearKitNumber:"), 129) && undoSteps == 2, "a cleared kit loaded, or no such kit cleared");
+            {  /* 0.24.0: the user's DigiPRO waveforms. A file's dump taken (one undo step), the place named by DDRW's knob, both kit
+                  menus' Export and Erase lit, the export the same bytes, and Erase (one undo step) the factory's again */
+               enum { PACKED = 2044 * 3 / 7 * 8, WHOLE = 14 + PACKED + 5 };
+               static uint8_t w[2044 * 3], msg[WHOLE];
+               static const uint8_t head[10] = {0xf0, 0x00, 0x20, 0x3c, 0x03, 0x00, 0x5d, 1, 1, 5};   /* place 6 */
+               unsigned sum = 0;
+               for (int i = 0; i < 2044 * 3; ++i) w[i] = (uint8_t)(i * 37 + (i >> 5));
+               memcpy(msg, head, 10);
+               memcpy(msg + 10, "MINE", 4);
+               for (int i = 0; i < 2044 * 3; i += 7) {
+                  uint8_t *g = msg + 14 + i / 7 * 8;
+                  g[0] = 0;
+                  for (int j = 0; j < 7; ++j) { g[0] |= (uint8_t)((w[i + j] >> 7) << (6 - j)); g[1 + j] = w[i + j] & 0x7f; }
+               }
+               for (int i = 10; i < 14 + PACKED; ++i) sum += msg[i];
+               msg[14 + PACKED] = (uint8_t)(sum >> 7 & 0x7f); msg[15 + PACKED] = (uint8_t)(sum & 0x7f);
+               msg[16 + PACKED] = 0x1b69 >> 7; msg[17 + PACKED] = 0x1b69 & 0x7f; msg[18 + PACKED] = 0xf7;
+               NSString *(^wav1)(void) = ^NSString *{ char t[64] = {0}; PA->value_to_text(P, 0 * 256 + 0, 10, t, sizeof t); return @(t); };
+               BOOL (^lit)(NSString *) = ^BOOL(NSString *title) {   /* the item in both kit menus, lit there */
+                  BOOL on[2];
+                  for (int k = 0; k < 2; ++k) {
+                     shown = nil;
+                     if (k) click(1288, 12 + 53 * 5 + 29); else click(200, 7);
+                     NSMenuItem *it = nil;
+                     for (NSMenuItem *e in shown.itemArray) if ([e.title hasPrefix:title]) it = e;
+                     CHECK(it, "no %s in the %s menu", title.UTF8String, k ? "KIT" : "size sign's");
+                     on[k] = it.enabled;
+                  }
+                  CHECK(on[0] == on[1], "%s lit in one menu alone", title.UTF8String);
+                  return on[0];
+               };
+               show(0);
+               setp(OWN + SU_PER * 0 + SU_MACHINE, 19);   /* DPRO DDRW */
+               P->on_main_thread(P);
+               V = W.contentView.subviews.firstObject;
+               CHECK(![wav1() isEqualToString:@"MINE"] && !lit(@"Export User Waveforms") && !lit(@"Erase User Waveforms"), "none yet: %s", wav1().UTF8String);
+               BOOL (*import)(id, SEL, NSData *) = (BOOL (*)(id, SEL, NSData *))objc_msgSend;
+               undoSteps = 0;
+               CHECK(import(V, sel_registerName("importSysexData:"), [NSData dataWithBytes:msg length:WHOLE]) && undoSteps == 1 && !strcmp(undoName, "Import SysEx"),
+                     "a waveform's file taken: %d, %s", undoSteps, undoName);
+               P->on_main_thread(P);
+               V = W.contentView.subviews.firstObject;
+               CHECK([wav1() isEqualToString:@"MINE"], "WAV1 names the place: %s", wav1().UTF8String);
+               CHECK(lit(@"Export User Waveforms") && lit(@"Erase User Waveforms (1)"), "Export and Erase lit");
+               NSData *out = [V valueForKey:@"wavesSysex"];
+               CHECK(out.length == WHOLE && !memcmp(out.bytes, msg, WHOLE), "exported: the dump as it came, %lu bytes", (unsigned long)out.length);
+               ((void (*)(id, SEL))objc_msgSend)(V, sel_registerName("eraseUserWaves"));
+               CHECK(undoSteps == 2 && !strcmp(undoName, "Erase Waveforms"), "Erase: one undo step: %d, %s", undoSteps, undoName);
+               P->on_main_thread(P);
+               V = W.contentView.subviews.firstObject;
+               CHECK(![wav1() isEqualToString:@"MINE"] && !lit(@"Export User Waveforms") && ![V valueForKey:@"wavesSysex"], "erased: %s", wav1().UTF8String);
+            }
             method_setImplementation(mp, was);
             restoreSuper(before);
             click(1041 + 2 * 24, SCALEY);   /* page 3 again, as the block before left it */

@@ -284,8 +284,8 @@ and WAVE (whose list a double-click on the value opens: hold its second press) s
 longer dragged to change it; a scroll still turns it.
 
 **KIT**, where the track buttons were, shows the number of the kit being played; a press opens the menu of the
-unit's memory: Load Kit…, Save Kit As…, Clear Kit…, Import SysEx…, Export Kit as SysEx…, Export Pattern as SysEx…
-(the size sign's menu has them too).
+unit's memory: Load Kit…, Save Kit As…, Clear Kit…, Import SysEx…, Export Kit as SysEx…, Export Pattern as SysEx…,
+Export User Waveforms as SysEx…, Erase User Waveforms… (the size sign's menu has them too).
 
 ### The kit memory, patterns and SysEx
 
@@ -295,19 +295,24 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
 
 - **In the editor**, KIT's menu (and the size sign's, top left):
   - **Import SysEx…** reads a `.syx` file. Every kit dump in it goes to its place in the memory, every pattern
-    dump into the six tracks' pattern of its number. A file with one kit loads that kit too: it becomes the kit
-    being played. With several, the kit being played is loaded again if its place was among them.
+    dump into the six tracks' pattern of its number, every DigiPRO waveform's dump into its place of the 64 (since
+    0.24.0, below). A file with one kit loads that kit too: it becomes the kit being played. With several, the kit
+    being played is loaded again if its place was among them.
   - **Export Kit as SysEx…** saves the kit being played at its place in the memory and writes its dump to a file.
   - **Export Pattern as SysEx…** writes the dump of the pattern the editor shows.
   - **Load Kit…** and **Save Kit As…** ask for a number, 1 to 128: a kit of the memory becomes the one being
     played (nothing happens if nothing was put there), or the kit being played is saved there. **Clear Kit…**
     (since 0.23.0) empties a kit of the memory, as the unit's CLEAR KIT does; the kit being played stays as it is.
+  - **Export User Waveforms as SysEx…** and **Erase User Waveforms…** (since 0.24.0): below; both are off while
+    there is none.
 - **From MIDI** (where the host passes SysEx to a plug-in; the answers go out on the plug-in's MIDI Out), the
   unit's own messages: a kit's dump (ID `52`) goes into the memory at its number and is not played until loaded,
   as on the unit; **load kit** (`58`) puts a kit of the memory into the parameters; **save kit** (`59`) puts the
   parameters into the memory; a **kit request** (`53`) is answered with the dump of the memory's kit (a new kit
   where nothing was put). A **pattern's dump** (`67`) is taken at its number, a **pattern request** (`68`) is
-  answered with the pattern as it is now, and **load pattern** (`57`) sets PATTERN BANK and NUMBER.
+  answered with the pattern as it is now, and **load pattern** (`57`) sets PATTERN BANK and NUMBER. A **DigiPRO
+  waveform's dump** (`5d`) is taken into its place and a **waveform request** (`5e`) is answered for a place that holds
+  a user's waveform (none for the factory's, as on the unit).
 - **What a pattern's dump holds**: for each track its AMP, FILT and LFO trigs, NOTE OFF and trigless steps, pitches,
   chord notes, the parameter locks of its seven pages, its swing track, its slide track and its arpeggiator with
   the rhythm track; for the pattern its length and speed, TRANSPOSE's settings, the swing amount and its kit. So a
@@ -345,6 +350,17 @@ Added in 0.15.0 from Mono Extra, whose cores they are, file for file.
 
 The knobs that are lists on the unit (SID's WAVE, MOD and MSRC, WAVE's WAVE and SYNC, the Digibank's waves by
 name) read as those entries; typed, an entry's name sets it.
+
+**The user's DigiPRO waveforms** (since 0.24.0, as Mono Extra's since its 0.12.0). The unit keeps 64 places of DigiPRO
+waveforms; a dump made by Elektron's C6 or another unit puts a waveform into one, and DDRW and DENS then play it in place
+of the factory's wave there. Its dump holds the wave and its nine band-limited copies, all 2044 words the DSPs read, so
+the plug-in computes nothing: it plays the words as they came, as the unit does. The knobs that pick a wave read the
+waveform's own four letters (USER when it has none). The waveforms are saved with the project and are part of the host's
+undo (an import and an erase are one step each). **Export User Waveforms as SysEx…** writes all of them to one file, as
+the dumps that came in, byte for byte. **Erase User Waveforms…**, after a question, gives up all of them for the
+factory's (the unit's ERASE ALL). There is no DIGIPRO MGR: no single erase, no renaming, no moving to another place. A
+project with a user's waveform is saved as state version 14, which builds before 0.24.0 do not open; one without stays
+version 13.
 
 ### VO-6
 
@@ -443,7 +459,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   host's transport and have no transport of their own to start. The DSP's part of them is in: the second pitch
   glide, to the transpose those modes send, at MULTI ENV's PORT speed. Nothing sends that transpose yet.
 - Not built yet: songs, the MIDI sequencer, and SysEx for songs and the global settings.
-- **User DigiPRO waveforms** are not taken: DDRW and DENS play the factory Digibank (Mono Extra imports them).
+- **The user's DigiPRO waveforms** have no DIGIPRO MGR (see above), and no real user waveform or C6 file was at hand
+  to try.
 - **A SID or WAVE on track 1** follows track 6's pitch and on track 4 track 3's (PRCH), which the main CPU fetches
   from the other DSP. That is modelled a block late; the OS's own timing of it was read, not traced.
 - **A machine assigned while the track runs starts at once** here, and an FX track passes sound from the start; on
@@ -481,6 +498,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | VO-6 among the six tracks, and two VO-6 tracks on one DSP | both kernels | 120,000 and 160,000 blocks | 0 differ¹ but one run of six, which met the delay's difference² on another track |
 | SID, WAVE, BBOX, DDRW, DENS and GND GND, each as a single track of the plug-in's own code, with random knobs, LFOs, notes, bends, tempo (0.15.0) | the firmware through the host model | 95,000 blocks each (GND GND 30,000) | 0 differ |
 | The six tracks with those machines among them, SID and WAVE following the track before; GND GND among them | both kernels | 196,000 and 84,000 blocks | 0 differ |
+| A user's DigiPRO waveform's dump, taken and sent again (0.24.0): random words and names, one dump in six damaged | the OS's receiver 0x245366 and sender 0x246a94 in a 68020 emulator | 1,600 dumps | 0 differ |
+| DDRW and DENS on user waveforms (the cores are Mono Extra's, byte for byte, checked there with any words in half of the places) | the firmware in the emulator | 150,000 blocks, in Mono Extra | 0 differ |
 | Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine | pass |
 
 ¹ With the scratch words SRR reads after a knob drop set to 0 in the firmware too. In a group of three tracks those
@@ -665,6 +684,15 @@ compared with the unit itself. The offscreen AppKit test pastes and clears each 
 reads the result back from the pattern's dump, the parameters and the locks, with CLR at ALL TRACKS and PER TRACK,
 Clear Kit, and the undo steps. Five planted bugs each failed it. The menu was opened by the test, not a mouse, and
 none of this has been tried in Bitwig. Neither the DSP nor the main CPU's model changed.
+
+0.24.0 takes the user's DigiPRO waveforms, as Mono Extra does: from a `.syx` file or over MIDI, named on DDRW's and
+DENS's wave knobs, played, saved with the project, sent back on request and from the menu, erased. The dump's code is
+Mono Extra's; Super's copy was compared again with the OS's receiver and sender (1,600 dumps, 0 differ; a planted
+checksum bug: 35 of 40 differ). `tests/super_test.c` sends a waveform over MIDI and checks its name, its sound against
+the factory's, the answer to a request, a damaged dump refused, the state (version 14 with it, 13 without, the waveform
+carried to another instance and played there) and a cut state refused; the offscreen AppKit test imports a file, reads
+the knob, both menus' items, the export and the erase with their undo steps. Six planted bugs each failed one test or
+both. No real user waveform or C6 file was at hand, and nothing of it has been tried in Bitwig. The DSP did not change.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

@@ -150,6 +150,11 @@ typedef struct {
    _Atomic uint32_t sx_head, sx_tail;
    uint8_t sx_out[SU_SYSEX_OUT];      /* main thread writes, audio thread sends: one message at a time */
    _Atomic uint32_t sx_out_size;      /* 0: none waiting */
+   /* the user's DigiPRO waveforms (the unit's flash 0x10200000), as Mono Extra keeps them: a place's 2048 words as the DSPs get
+      them, or NULL for the factory's; wave_mem is what was ever made room for (a place erased keeps its room, the audio thread
+      may still read it). Main thread writes; the tracks' DDRW and DENS read wave[] */
+   uint8_t *wave[64], *wave_mem[64];
+   char wave_name[64][4];
 } Super;
 
 #ifdef MT_CHECK   /* the lab's firmware comparison sees every block of the six */
@@ -514,6 +519,55 @@ static void su_pat_image(const Super *u, int k, uint8_t *b) {
    su_pat_give(u, k, b);
 }
 
+/* A DigiPRO waveform's dump (the receiver 0x245366, the sender 0x246a94), as Mono Extra's: the head, 0x5d, version 1,
+ * revision 1, the place 0-63, a name of four, 2044 words of three bytes packed seven to eight (a byte of high bits, the
+ * first's the highest, then the seven low parts), a checksum of the name and the packed bytes over fourteen bits, the length
+ * 0x1b69, 0xf7. The words are what the DSPs get: the wave's 1024 samples and its nine band-limited copies, which the sender
+ * made: the plug-in computes none, as the unit. */
+enum { MX_WAVE = 0x5d, MX_WAVE_ASK = 0x5e, MX_WAVE_BYTES = 2044 * 3, MX_WAVE_PACKED = MX_WAVE_BYTES / 7 * 8, MX_WAVE_MESSAGE = 14 + MX_WAVE_PACKED + 5 };
+_Static_assert(MX_WAVE_MESSAGE <= SU_SYSEX_OUT, "a waveform's dump goes through the SysEx queues");
+static bool su_wave_ok(const uint8_t *msg, int n) {
+   unsigned sum = 0;
+   if (n != MX_WAVE_MESSAGE || msg[7] != 1 || msg[8] != 1 || msg[9] >= 64) return false;
+   for (int i = 10; i < 14 + MX_WAVE_PACKED; ++i) sum += msg[i];
+   const uint8_t *end = msg + 14 + MX_WAVE_PACKED;
+   return (sum & 0x3fff) == (unsigned)(end[0] << 7 | end[1]) && (end[2] << 7 | end[3]) == 0x1b69;
+}
+static bool su_wave_put(Super *u, int k, const char *name, const uint8_t *words) {   /* a place's words, unpacked */
+   if (!u->wave_mem[k] && !(u->wave_mem[k] = calloc(2048, 3))) return false;   /* the last four words stay zero: no machine reads them */
+   memcpy(u->wave_mem[k], words, MX_WAVE_BYTES);
+   memcpy(u->wave_name[k], name, 4);
+   u->wave[k] = u->wave_mem[k];
+   return true;
+}
+static bool su_wave_take(Super *u, const uint8_t *msg, int n) {
+   static uint8_t words[MX_WAVE_BYTES];   /* main thread only */
+   if (!su_wave_ok(msg, n)) return false;
+   uint8_t *w = words;
+   for (const uint8_t *r = msg + 14; r < msg + 14 + MX_WAVE_PACKED; r += 8) for (int j = 0; j < 7; ++j) *w++ = (uint8_t)(r[1 + j] | (r[0] << (1 + j) & 0x80));
+   if (!su_wave_put(u, msg[9], (const char *)msg + 10, words)) return false;
+   su_refresh_editor(u);   /* the knobs that name the place read its name now */
+   return true;
+}
+static int su_wave_dump(const Super *u, int k, uint8_t *out) {
+   static const uint8_t head[7] = {0xf0, 0x00, 0x20, 0x3c, 0x03, 0x00, MX_WAVE};
+   unsigned sum = 0;
+   uint8_t *w = out + 14;
+   memcpy(out, head, 7);
+   out[7] = out[8] = 1;
+   out[9] = (uint8_t)k;
+   for (int i = 0; i < 4; ++i) out[10 + i] = (uint8_t)u->wave_name[k][i] & 0x7f;
+   for (const uint8_t *r = u->wave[k]; r < u->wave[k] + MX_WAVE_BYTES; r += 7, w += 8) {
+      w[0] = 0;
+      for (int j = 0; j < 7; ++j) { w[0] |= (uint8_t)((r[j] >> 7) << (6 - j)); w[1 + j] = r[j] & 0x7f; }
+   }
+   for (int i = 10; i < 14 + MX_WAVE_PACKED; ++i) sum += out[i];
+   w[0] = (uint8_t)(sum >> 7 & 0x7f); w[1] = (uint8_t)(sum & 0x7f);
+   w[2] = 0x1b69 >> 7; w[3] = 0x1b69 & 0x7f;
+   w[4] = 0xf7;
+   return MX_WAVE_MESSAGE;
+}
+
 /* A SysEx message of the unit's, n bytes from f0 to f7 (main thread): a kit's dump goes into the memory at its number,
  * and into the parameters too when that is the kit being played (0x245ada, then the OS's own reload); LOAD KIT and
  * SAVE KIT do as they say; a request for a kit is answered with the dump of the memory's (a new kit where none is).
@@ -571,6 +625,11 @@ static bool su_sysex(Super *u, const uint8_t *msg, int n) {
       else su_kit_new(mem);
       atomic_store(&u->sx_out_size, (uint32_t)mx_dump(MX_KIT, MX_KIT_VERSION, msg[7], mem, MX_KIT_SIZE, u->sx_out, runs));
       return true;
+   case MX_WAVE: return su_wave_take(u, msg, n);
+   case MX_WAVE_ASK:   /* only a user's waveform is sent, as on the unit */
+      if (n != 9 || msg[7] >= 64 || !u->wave[msg[7]] || atomic_load(&u->sx_out_size)) return false;
+      atomic_store(&u->sx_out_size, (uint32_t)su_wave_dump(u, msg[7], u->sx_out));
+      return true;
    default: return false;
    }
 }
@@ -594,7 +653,8 @@ static void su_sysex_drain(Super *u) {   /* main thread */
       for (uint32_t i = 0; i < 4; ++i) n |= (uint32_t)u->sx_in[(tail + i) % SU_SYSEX] << (8 * i);
       for (uint32_t i = 0; i < n; ++i) msg[i] = u->sx_in[(tail + 4 + i) % SU_SYSEX];
       atomic_store_explicit(&u->sx_tail, tail + 4 + n, memory_order_release);
-      if (su_sysex(u, msg, (int)n) && mx_id(msg, (int)n) != MX_KIT_ASK && mx_id(msg, (int)n) != MX_PATTERN_ASK) su_state_changed(u, "SysEx");
+      const int id = mx_id(msg, (int)n);
+      if (su_sysex(u, msg, (int)n) && id != MX_KIT_ASK && id != MX_PATTERN_ASK && id != MX_WAVE_ASK) su_state_changed(u, "SysEx");
    }
 }
 
@@ -1035,6 +1095,7 @@ static void su_destroy(const clap_plugin_t *p) {
    for (int t = 0; t < SU_TRACKS; ++t) plug_destroy(&u->track[t]->plugin);
    su_free(u);
    for (int k = 0; k < UI_PATTERNS; ++k) free(u->pat_raw[k]);
+   for (int k = 0; k < 64; ++k) free(u->wave_mem[k]);
    free(u->clip_raw);
    free(u);
 }
@@ -1441,7 +1502,10 @@ static const clap_plugin_params_t su_params = {su_params_count, su_params_info, 
  * was saved or received behind its number; an image is packed as a SysEx dump packs it, behind its packed size (two
  * bytes). A version 11 loads with no kit in the memory. Version 13 adds, behind the kits, each pattern's kit (128
  * bytes, 0xff none), then how many patterns' images follow and each image a pattern was received as, behind its number
- * and packed size. A version 12 loads with no pattern naming a kit. A state before version 4 was made
+ * and packed size. A version 12 loads with no pattern naming a kit. Version 14 (Mono Super 0.24.0) adds, behind the
+ * patterns' images, how many of the user's DigiPRO waveforms follow and each one's place, name of four and 6132 bytes; it
+ * is written only when there is one, so a state without them stays a version 13, which older builds open. A version 13
+ * loads with the factory's waveforms. A state before version 4 was made
  * when a key let go retrigged the key held under it; from 0.4.0 that key sounds on with no trig, as on the unit. ------ */
 
 typedef struct { uint8_t *at; uint64_t left; } SuBytes;
@@ -1459,7 +1523,10 @@ static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32
    const Super *u = p->plugin_data;
    uint8_t *head = calloc(1, SU_HEAD + SU_SCENES), *buf = malloc(4 + STATE_MAX);
    if (!head || !buf) { free(head); free(buf); return false; }
-   memcpy(head, "MTSU\0\0\0\015", 8);   /* version 13 */
+   int waves = 0;
+   for (int k = 0; k < 64; ++k) waves += u->wave[k] != NULL;
+   memcpy(head, "MTSU\0\0\0\015", 8);   /* version 13, or 14 with the user's waveforms */
+   head[7] = (uint8_t)(waves ? 14 : 13);
    head[SU_HEAD] = (uint8_t)(SU_RECORD & 0xff);
    head[SU_HEAD + 1] = (uint8_t)(SU_RECORD >> 8);
    for (int k = 0; k < UI_PATTERNS; ++k) {
@@ -1518,13 +1585,21 @@ static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32
       image[2] = (uint8_t)(n >> 8);
       ok = put(st, image, (uint64_t)n + 3);
    }
+   /* the user's DigiPRO waveforms, from version 14 */
+   const uint8_t count_waves = (uint8_t)waves;
+   if (waves) ok = ok && put(st, &count_waves, 1);
+   for (int k = 0; k < 64 && ok; ++k) {
+      if (!u->wave[k]) continue;
+      const uint8_t place = (uint8_t)k;
+      ok = put(st, &place, 1) && put(st, (const uint8_t *)u->wave_name[k], 4) && put(st, u->wave[k], MX_WAVE_BYTES);
+   }
    return ok;
 }
 static void su_main(const clap_plugin_t *p);
 static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32_t context) {
    Super *u = p->plugin_data;
    const uint64_t cap = SU_HEAD + 1 + UI_PATTERNS * 1023 + SU_TRACKS * (4 + (uint64_t)STATE_MAX) + 2 + (SU_KITS + 1) * (3 + MX_PACKED(MX_KIT_SIZE))
-                      + UI_PATTERNS + 1 + UI_PATTERNS * (3 + (uint64_t)MX_PACKED(MX_PATTERN_SIZE));
+                      + UI_PATTERNS + 1 + UI_PATTERNS * (3 + (uint64_t)MX_PACKED(MX_PATTERN_SIZE)) + 1 + 64 * (5 + (uint64_t)MX_WAVE_BYTES);
    uint8_t *buf = malloc(cap + 1);   /* one more: a longer state is no state */
    uint64_t got = 0;
    while (buf && got < cap + 1) {
@@ -1536,7 +1611,7 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
    const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : buf && got >= 8 && buf[7] == 2 ? SU_PARAMS_V2 : buf && got >= 8 && buf[7] == 3 ? SU_PARAMS_V3 : buf && got >= 8 && buf[7] == 4 ? SU_PARAMS_V4 : buf && got >= 8 && buf[7] == 5 ? SU_PARAMS_V5 : buf && got >= 8 && buf[7] == 6 ? SU_PARAMS_V6 : buf && got >= 8 && buf[7] == 7 ? SU_PARAMS_V7 : buf && got >= 8 && buf[7] == 8 ? SU_PARAMS_V8 : buf && got >= 8 && buf[7] <= 10 ? SU_PARAMS_V10 : SU_PARAMS;
    _Static_assert(SU_PARAMS == SU_ARP + SU_ARP_PER * SU_TRACKS, "a parameter added: a count for the versions before it");
    const uint64_t params = 8 + 8 * (uint64_t)count;
-   bool ok = buf && got >= params && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 13;
+   bool ok = buf && got >= params && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 14;
    /* the patterns' own settings, from version 7: a record's size, which may grow, then 128 records */
    /* a record's size is one byte up to version 10, two from 11 (low byte first) */
    const uint64_t wide = ok && buf[7] >= 11, record = ok && buf[7] >= 7 && got > params + wide ? buf[params] | (wide ? (uint64_t)buf[params + 1] << 8 : 0) : 0,
@@ -1624,6 +1699,18 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
          at += 3 + n;
       }
    }
+   /* the user's waveforms, from version 14; before it the factory's */
+   uint64_t waves = 0;   /* where they are */
+   if (ok && buf[7] >= 14) {
+      ok = got - at >= 1 && buf[at] <= 64;
+      const int count = ok ? buf[at] : 0;
+      waves = ++at;
+      for (int j = 0, last = -1; j < count && ok; ++j) {
+         ok = got - at >= 5 + MX_WAVE_BYTES && buf[at] < 64 && buf[at] > last;
+         if (ok) last = buf[at];
+         at += 5 + MX_WAVE_BYTES;
+      }
+   }
    ok = ok && at == got;
    if (ok) {   /* from here on something is taken: a track's state that does not hold leaves the others loaded */
       for (int k = 0; k < UI_PATTERNS; ++k) {
@@ -1636,6 +1723,9 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
          if ((u->pat_raw[buf[i]] = malloc(MX_PATTERN_SIZE))) mx_unpack(buf + i + 3, (int)n, u->pat_raw[buf[i]], MX_PATTERN_SIZE);
          i += 3 + n;
       }
+      for (int k = 0; k < 64; ++k) u->wave[k] = NULL;
+      for (uint64_t i = waves, j = 0; waves && j < buf[waves - 1]; ++j, i += 5 + MX_WAVE_BYTES)
+         su_wave_put(u, buf[i], (const char *)buf + i + 1, buf + i + 5);
       memcpy(u->kit, kit, sizeof kit);
       memcpy(u->kit_has, has, sizeof has);
       memcpy(u->kit_now, now, sizeof now);
@@ -1821,7 +1911,8 @@ void mt_ui_meter(const clap_plugin_t *p, float peak[SU_TRACKS][2]) {
    for (int t = 0; t < SU_TRACKS; ++t)
       for (int c = 0; c < 2; ++c) peak[t][c] = u ? (float)atomic_exchange_explicit(&u->meter[t][c], 0, memory_order_relaxed) / 8388608.0f : 0;
 }
-/* A .syx file's bytes, from the editor: every message of the unit's in it is taken as from MIDI; how many were. A file
+/* A .syx file's bytes, from the editor: every message of the unit's in it (kits, patterns, DigiPRO waveforms) is taken as
+ * from MIDI; how many were. A file
  * of one kit is that kit to play: it is loaded too. With more, the kit being played is loaded again if it was among
  * them. The editor is made anew a moment later, not within this call. */
 int mt_ui_sysex_import(const clap_plugin_t *p, const uint8_t *bytes, size_t n) {
@@ -2162,6 +2253,29 @@ int mt_ui_sysex_pattern(const clap_plugin_t *p, uint8_t *out) {
    su_pat_image(u, k, mem);
    return mx_dump(MX_PATTERN, MX_PATTERN_VERSION, k, mem, MX_PATTERN_SIZE, out, runs);
 }
+/* The user's DigiPRO waveforms: how many places hold one; all of them as their dumps, in the order of their places (a
+ * buffer to free, NULL with none); all given up for the factory's (the unit's ERASE ALL), one undo step. */
+int mt_ui_waves(const clap_plugin_t *p) {
+   const Super *u = ((const Plugin *)p->plugin_data)->super;
+   int n = 0;
+   for (int k = 0; u && k < 64; ++k) n += u->wave[k] != NULL;
+   return n;
+}
+uint8_t *mt_ui_sysex_waves(const clap_plugin_t *p, size_t *size) {
+   const Super *u = ((const Plugin *)p->plugin_data)->super;
+   const int n = mt_ui_waves(p);
+   uint8_t *out = n ? malloc((size_t)n * MX_WAVE_MESSAGE) : NULL;
+   *size = 0;
+   for (int k = 0; out && k < 64; ++k) if (u->wave[k]) *size += (size_t)su_wave_dump(u, k, out + *size);
+   return out;
+}
+void mt_ui_waves_erase(const clap_plugin_t *p) {
+   Super *u = ((const Plugin *)p->plugin_data)->super;
+   if (!mt_ui_waves(p)) return;
+   for (int k = 0; k < 64; ++k) u->wave[k] = NULL;
+   su_refresh_editor(u);
+   su_state_changed(u, "Erase Waveforms");
+}
 /* Another track, or the same with another machine, in the window that is open: its editor in place of the old one. */
 static void su_show(Super *u, int t) {
    Plugin *old = u->track[u->shown], *s = u->track[t];
@@ -2268,6 +2382,8 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
       }
       s->base = t * SU_STRIDE;
       s->super = u;
+      s->waves = (const uint8_t *const *)u->wave;
+      s->wave_names = (const char (*)[4])u->wave_name;
       set_value(s, P_POLY, 0);
    }
    u->plugin = (clap_plugin_t){

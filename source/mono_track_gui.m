@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_23_0
+#define MTEditorView MonoSuperEditorView_0_24_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -1067,6 +1067,7 @@ static NSRect faderRail(const Ctl *c) {
    [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
    [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
    [menu addItemWithTitle:@"Export Pattern as SysEx…" action:@selector(exportPattern:) keyEquivalent:@""].target = self;
+   [self addWaves:menu];
    _menu = menu;
    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(box), NSMaxY(box) + 2) inView:self];
    me->_menu = nil;
@@ -2033,6 +2034,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
       [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
       [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
       [menu addItemWithTitle:@"Export Pattern as SysEx…" action:@selector(exportPattern:) keyEquivalent:@""].target = self;
+      [self addWaves:menu];
       [menu addItem:NSMenuItem.separatorItem];
       [menu addItemWithTitle:[NSString stringWithFormat:@"Load Kit… (playing kit %d)", mt_ui_kit(_p) + 1] action:@selector(askKit:) keyEquivalent:@""].target = self;
       NSMenuItem *save = [menu addItemWithTitle:@"Save Kit As…" action:@selector(askKit:) keyEquivalent:@""];
@@ -2066,10 +2068,44 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    (void)m;
    NSOpenPanel *panel = [NSOpenPanel openPanel];
    MTEditorView *me = self;   /* the host may destroy the editor while the panel is open: then its plug-in may be gone too */
-   panel.message = @"A SysEx file from the unit: kits and patterns";
+   panel.message = @"A SysEx file from the unit: kits, patterns and DigiPRO waveforms";
    if ([panel runModal] != NSModalResponseOK || !me.superview) return;
    NSData *d = [NSData dataWithContentsOfURL:panel.URL];
    if (![me importSysexData:d]) NSBeep();
+}
+/* The user's DigiPRO waveforms: out to a file, or erased for the factory's after a question. Both off with none. */
+- (void)addWaves:(NSMenu *)menu {
+   const int waves = mt_ui_waves(_p);
+   NSMenuItem *out = [menu addItemWithTitle:@"Export User Waveforms as SysEx…" action:@selector(exportWaves:) keyEquivalent:@""];
+   out.target = self;
+   out.enabled = waves > 0;
+   NSMenuItem *erase = [menu addItemWithTitle:waves ? [NSString stringWithFormat:@"Erase User Waveforms (%d)…", waves] : @"Erase User Waveforms…" action:@selector(eraseWaves:) keyEquivalent:@""];
+   erase.target = self;
+   erase.enabled = waves > 0;
+}
+- (NSData *)wavesSysex {
+   size_t n = 0;
+   uint8_t *b = mt_ui_sysex_waves(_p, &n);
+   return b ? [NSData dataWithBytesNoCopy:b length:n freeWhenDone:YES] : nil;
+}
+- (void)eraseUserWaves { mt_ui_waves_erase(_p); }
+- (void)exportWaves:(NSMenuItem *)m {
+   (void)m;
+   NSSavePanel *panel = [NSSavePanel savePanel];
+   MTEditorView *me = self;
+   panel.nameFieldStringValue = @"waveforms.syx";
+   if ([panel runModal] != NSModalResponseOK || !me.superview) return;
+   if (![[me wavesSysex] writeToURL:panel.URL atomically:YES]) NSBeep();
+}
+- (void)eraseWaves:(NSMenuItem *)m {   /* the unit's ERASE ALL */
+   (void)m;
+   MTEditorView *me = self;
+   NSAlert *a = [NSAlert new];
+   a.messageText = @"Erase User Waveforms";
+   a.informativeText = @"Every DigiPRO waveform that was imported goes, and the factory's play in their places.";
+   [a addButtonWithTitle:@"Erase"];
+   [a addButtonWithTitle:@"Cancel"];
+   if ([a runModal] == NSAlertFirstButtonReturn && me.superview) [me eraseUserWaves];
 }
 - (void)exportKit:(NSMenuItem *)m {
    (void)m;

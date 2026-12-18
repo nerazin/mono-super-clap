@@ -145,7 +145,7 @@ void mt_ui_set_scale_page(const clap_plugin_t *p, int page);
 void mt_ui_show_track(const clap_plugin_t *p, int track);  /* asks for that track's editor in this one's place: this one is destroyed soon after */
 void mt_ui_set_machine(const clap_plugin_t *p, int machine, bool syn_only);   /* reset SYN only, or all seven data pages */
 #define MT_UI_SYSEX 16384   /* room for a kit's or a pattern's dump */
-int mt_ui_sysex_import(const clap_plugin_t *p, const uint8_t *bytes, size_t n);   /* a .syx file's kits and patterns into the unit's memory; how many were taken. One kit alone is loaded too; the editor is made anew soon after */
+int mt_ui_sysex_import(const clap_plugin_t *p, const uint8_t *bytes, size_t n);   /* a .syx file's kits, patterns and DigiPRO waveforms into the unit's memory; how many were taken. One kit alone is loaded too; the editor is made anew soon after */
 uint64_t mt_ui_track_mask(const clap_plugin_t *p, int which);   /* the shown pattern's slide (0) or swing (1) track of this track, a bit a step; 0 for a plug-in of one track */
 void mt_ui_track_toggle(const clap_plugin_t *p, int which, int step);   /* a step of it switched: an undo step */
 int mt_ui_kit(const clap_plugin_t *p);                 /* the number of the kit being played, 0-127; -1 for a plug-in of one track */
@@ -159,6 +159,9 @@ void mt_ui_track_copy(const clap_plugin_t *p, int t, int what);
 void mt_ui_track_paste(const clap_plugin_t *p, int t, int what);   /* MELODY: trigs and notes, its locks cleared first */
 void mt_ui_track_clear(const clap_plugin_t *p, int t, int what);   /* TRACK: its steps; MELODY: CLEAR LOCKS; MACHINE: GND SIN anew */
 void mt_ui_clear_pattern(const clap_plugin_t *p, int k);   /* CLEAR PATTERN, its kit kept; at PER TRACK this track's part only */
+int mt_ui_waves(const clap_plugin_t *p);   /* how many of the 64 DigiPRO places hold a user's waveform */
+uint8_t *mt_ui_sysex_waves(const clap_plugin_t *p, size_t *size);   /* the user's waveforms as their dumps (a buffer to free; NULL with none) */
+void mt_ui_waves_erase(const clap_plugin_t *p);   /* the factory's waveforms again: one undo step */
 int mt_ui_sysex_pattern(const clap_plugin_t *p, uint8_t *out);   /* the pattern playing as its dump (MT_UI_SYSEX bytes at most); 0 for a plug-in of one track */
 /* Mono Super's own parameter k (SU_..), from any track's editor; for a plug-in of one track there is none (hi 0). */
 int mt_ui_own_hi(const clap_plugin_t *p, int k);       /* its largest value; they all start at 0 and go by whole steps */

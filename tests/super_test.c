@@ -1603,6 +1603,83 @@ int main(int argc, char **argv) {
       CHECK(heard[0] > 1e-4 && heard[1] > 1e-4 && fabs(heard[0] - heard[1]) > 1e-6, "SID synced to the track before it: %g and %g", heard[0], heard[1]);
       done(p);
    }
+   {  /* 0.24.0: a user's DigiPRO waveform over MIDI, as Mono Extra's 0.12.0. Its dump is taken into the Digibank's place, DDRW
+         plays and names it, the state keeps it (as version 14; with none it stays 13), and it goes out again as the same bytes */
+      enum { PACKED = 2044 * 3 / 7 * 8, WHOLE = 14 + PACKED + 5 };
+      static uint8_t w[2044 * 3], msg[WHOLE];
+      static const uint8_t head[10] = {0xf0, 0x00, 0x20, 0x3c, 0x03, 0x00, 0x5d, 1, 1, 5};   /* place 6 */
+      const clap_plugin_t *p = create(44100);
+      const clap_plugin_params_t *params = p->get_extension(p, CLAP_EXT_PARAMS);
+      const clap_plugin_state_t *state = p->get_extension(p, CLAP_EXT_STATE);
+      char text[64];
+      int at = 0;
+      unsigned sum = 0;
+      for (int len = 1024; len >= 4; len /= 2) for (int i = 0; i < len; ++i, ++at) w[3 * at] = i < len / 2 ? 0x30 : 0xd0;   /* a square, at each of the ten levels */
+      memcpy(msg, head, 10);
+      memcpy(msg + 10, "TEST", 4);
+      for (int i = 0; i < 2044 * 3; i += 7) {
+         uint8_t *g = msg + 14 + i / 7 * 8;
+         g[0] = 0;
+         for (int j = 0; j < 7; ++j) { g[0] |= (uint8_t)((w[i + j] >> 7) << (6 - j)); g[1 + j] = w[i + j] & 0x7f; }
+      }
+      for (int i = 10; i < 14 + PACKED; ++i) sum += msg[i];
+      msg[14 + PACKED] = (uint8_t)(sum >> 7 & 0x7f); msg[15 + PACKED] = (uint8_t)(sum & 0x7f);
+      msg[16 + PACKED] = 0x1b69 >> 7; msg[17 + PACKED] = 0x1b69 & 0x7f; msg[18 + PACKED] = 0xf7;
+      set(p, OWN + ROUTING, 2);
+      set(p, OWN + AUTO, 0);
+      set(p, O(0, MACHINE), DDRW);
+      set(p, T(0, 0), 2 * 5);   /* WAV1: the sixth place */
+      set(p, T(0, 1), 0);       /* MIX: the first voice alone */
+      set(p, T(0, AMP_DEC), 127);
+      note_now(p, 0, 60, 1);
+      render(p, 0, -1, 0);
+      render(p, 0, -1, 0);
+      const double factory = rms(0);
+      Buffer a = {0}, b = {0};
+      clap_ostream_t os = {&a, buf_write}, os2 = {&b, buf_write};
+      clap_istream_t is = {&b, buf_read};
+      CHECK(params->value_to_text(p, T(0, 0), 2 * 5, text, sizeof text) && strcmp(text, "TEST"), "the factory's wave in place 6: %s", text);
+      CHECK(!command(p, 0x5e, 5), "no answer for a place with the factory's wave");
+      CHECK(state->save(p, &os) && a.size > 8 && a.data[7] == 13, "with no waveform the state stays version 13: %d", a.size > 8 ? a.data[7] : -1);
+      sysex(p, msg, WHOLE);
+      CHECK(params->value_to_text(p, T(0, 0), 2 * 5, text, sizeof text) && !strcmp(text, "TEST"), "the place reads its name: %s", text);
+      CHECK(params->value_to_text(p, T(0, 0), 2 * 4, text, sizeof text) && strcmp(text, "TEST"), "the place before it does not: %s", text);
+      render(p, 0, -1, 0);
+      const double own = rms(0);
+      CHECK(own > 1e-3 && fabs(own - factory) > 0.05 * factory, "DDRW plays the user's wave: rms %g, the factory's %g", own, factory);
+      CHECK(command(p, 0x5e, 5) == WHOLE && !memcmp(answer, msg, WHOLE), "asked for: the dump as it came, %d bytes", answered);
+      msg[20] ^= 1;   /* damaged: refused, the place keeps what it had */
+      memcpy(msg + 10, "BADX", 4);
+      sysex(p, msg, WHOLE);
+      CHECK(params->value_to_text(p, T(0, 0), 2 * 5, text, sizeof text) && !strcmp(text, "TEST"), "a damaged dump is refused: %s", text);
+      memcpy(msg + 10, "TEST", 4);
+      msg[20] ^= 1;
+      CHECK(state->save(p, &os2) && b.size > 8 && b.data[7] == 14, "with one the state is version 14: %d", b.size > 8 ? b.data[7] : -1);
+      const clap_plugin_t *q = create(44100);
+      const clap_plugin_state_t *qs = q->get_extension(q, CLAP_EXT_STATE);
+      const clap_plugin_params_t *qp = q->get_extension(q, CLAP_EXT_PARAMS);
+      CHECK(qs->load(q, &is) && qp->value_to_text(q, T(0, 0), 2 * 5, text, sizeof text) && !strcmp(text, "TEST"), "the state brings the waveform: %s", text);
+      CHECK(command(q, 0x5e, 5) == WHOLE && !memcmp(answer, msg, WHOLE), "the same bytes from the instance that loaded it");
+      const clap_plugin_t *f = create(44100);   /* the same settings from the state saved before the import */
+      const clap_plugin_state_t *fs = f->get_extension(f, CLAP_EXT_STATE);
+      clap_istream_t before = {&a, buf_read};
+      CHECK(fs->load(f, &before), "the version 13 state");
+      render(q, 0, 60, 0);
+      const double user = rms(0);
+      render(f, 0, 60, 0);
+      CHECK(user > 1e-3 && fabs(user - rms(0)) > 0.05 * rms(0), "the instance that loaded it plays it: rms %g, the factory's %g", user, rms(0));
+      done(f);
+      b.pos = 0;
+      a.pos = 0;
+      clap_istream_t old = {&a, buf_read};
+      CHECK(qs->load(q, &old) && qp->value_to_text(q, T(0, 0), 2 * 5, text, sizeof text) && strcmp(text, "TEST") && !command(q, 0x5e, 5), "a version 13 state brings the factory's back: %s", text);
+      b.size -= 7;   /* a state cut inside the waveforms is no state */
+      CHECK(!qs->load(q, &is), "a state cut short is refused");
+      free(a.data);
+      free(b.data);
+      done(q);
+      done(p);
+   }
    {  /* GND GND makes no sound; the unit's machine numbers of a kit are these machines */
       const clap_plugin_t *p = create(44100);
       set(p, OWN + ROUTING, 2);
@@ -1626,6 +1703,6 @@ int main(int argc, char **argv) {
       CHECK(loud() == 3, "48 kHz: outputs %x", loud());
       done(p);
    }
-   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, slide, the arpeggiators, the mutes, POLY, the kit memory, kit and pattern SysEx, state and rates");
+   puts("PASS: the parameters, channels, outputs, NEIBOR, input, machines, MULTI TRIG, MULTI ENV, TRIG POS, KIT > TRIG, the pattern, TRANSPOSE, the joystick, swing, slide, the arpeggiators, the mutes, POLY, the kit memory, kit and pattern SysEx, user DigiPRO waveforms, state and rates");
    return 0;
 }
