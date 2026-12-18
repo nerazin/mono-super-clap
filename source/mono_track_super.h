@@ -68,6 +68,15 @@ typedef struct {
    bool frame_start;
 } SuBlock;
 
+/* What SUPER COPY copies of a track: its steps in a pattern with what the pattern keeps for it, and its machine. */
+typedef struct {
+   uint64_t mask[UI_MASKS], swing, slide;
+   uint8_t pitch[MT_STEPS], chord[MT_STEPS][UI_CHORD];
+   int8_t lock[MT_STEPS][MT_LOCKS];
+   int8_t transpose[3], arp[SU_ARP_PER], rhythm[16];   /* TRACK transpose, SCALE, KEY; the arpeggiator and its rhythm track */
+} SuSeq;
+typedef struct { double machine, page[P_LEVEL], assign[12], joy[SU_JOY_PER], trig[5]; } SuMachine;   /* trig: PORTAMENTO, LEGATO AMP FILT LFO, TRIG POS */
+
 typedef struct {
    clap_plugin_t plugin;
    const clap_host_t *host;
@@ -132,6 +141,10 @@ typedef struct {
    int8_t clip_scene[SU_SCENE], clip_rhythm[SU_TRACKS][16];
    uint64_t clip_swing[SU_TRACKS], clip_slide[SU_TRACKS];
    uint8_t clip_kit, *clip_raw;
+   /* SUPER COPY's clipboards (main thread): TRACK is seq[0] with machine[0], MELODY seq[1], MACHINE machine[1] */
+   SuSeq cp_seq[2];
+   SuMachine cp_machine[2];
+   int8_t cp_from[MT_CP_KINDS];   /* the track each came from, -1 none */
    /* SysEx on its way to the main thread (the audio thread writes at sx_head) and messages on their way out */
    uint8_t sx_in[SU_SYSEX];
    _Atomic uint32_t sx_head, sx_tail;
@@ -1915,6 +1928,178 @@ static bool su_paste_pattern(void *super, int k) {
    atomic_store(&u->scene_fresh, true);
    return true;
 }
+/* ---- SUPER COPY: TRACK, MELODY and MACHINE between tracks; CLEAR PATTERN; CLEAR KIT -------------------------------
+ * Ported from Mono Extra's mono_extra_copy.h (cc_seq_*, cc_machine_*, cc_clear), whose objects were compared there with
+ * OS 1.32B's memory. A track's objects are of the pattern its editor shows (the unit's: the one playing). Main thread;
+ * a paste or a clear is one host undo step (the state, as a kit load's), a copy none. The unit's own UNDO (the same key
+ * again) is the host's undo here. */
+enum { SU_CS_TRIGS = 1, SU_CS_NOTES = 2, SU_CS_LOCKS = 4, SU_CS_SWING = 8, SU_CS_SLIDE = 16, SU_CS_TRANSPOSE = 32, SU_CS_ARP = 64, SU_CS_ALL = 127 };
+static int su_cur(const Super *u, int t) { return atomic_load_explicit(&u->track[t]->ui.cur, memory_order_relaxed); }   /* the pattern playing, which its editor shows */
+static void su_seq_get(Super *u, int t, int k, SuSeq *q) {
+   su_scene_sync(u);   /* what the parameters say of the playing pattern first */
+   const MtPattern *p = &u->track[t]->ui.pat[k];
+   for (int m = 0; m < UI_MASKS; ++m) q->mask[m] = pat_mask(p, m);
+   q->swing = atomic_load(&u->swing[k][t]);
+   q->slide = atomic_load(&u->slide[k][t]);
+   for (int st = 0; st < MT_STEPS; ++st) {
+      q->pitch[st] = atomic_load_explicit(&p->pitch[st], memory_order_relaxed);
+      for (int c = 0; c < UI_CHORD; ++c) q->chord[st][c] = atomic_load_explicit(&p->chord[st][c], memory_order_relaxed);
+      for (int i = 0; i < MT_LOCKS; ++i) q->lock[st][i] = atomic_load_explicit(&p->lock[st][i], memory_order_relaxed);
+   }
+   for (int i = 0; i < 3; ++i) q->transpose[i] = atomic_load(&u->scene[k][1 + SU_TRACKS * i + t]);
+   for (int i = 0; i < SU_ARP_PER; ++i) q->arp[i] = atomic_load(&u->scene[k][SU_SCENE_V10 + SU_ARP_PER * t + i]);
+   for (int i = 0; i < 16; ++i) q->rhythm[i] = atomic_load(&u->rhythm[k][t][i]);
+}
+static void su_seq_put(Super *u, int t, int k, const SuSeq *q, unsigned what) {
+   su_scene_sync(u);
+   MtPattern *p = &u->track[t]->ui.pat[k];
+   if (what & SU_CS_TRIGS) for (int m = 0; m < UI_MASKS; ++m) atomic_store_explicit(&p->mask[m], q->mask[m], memory_order_relaxed);
+   if (what & SU_CS_SWING) atomic_store(&u->swing[k][t], q->swing);
+   if (what & SU_CS_SLIDE) atomic_store(&u->slide[k][t], q->slide);
+   for (int st = 0; st < MT_STEPS; ++st) {
+      if (what & SU_CS_NOTES) {
+         atomic_store_explicit(&p->pitch[st], q->pitch[st], memory_order_relaxed);
+         for (int c = 0; c < UI_CHORD; ++c) atomic_store_explicit(&p->chord[st][c], q->chord[st][c], memory_order_relaxed);
+      }
+      if (what & SU_CS_LOCKS) for (int i = 0; i < MT_LOCKS; ++i) atomic_store_explicit(&p->lock[st][i], q->lock[st][i], memory_order_relaxed);
+   }
+   if (what & SU_CS_TRANSPOSE) for (int i = 0; i < 3; ++i) atomic_store(&u->scene[k][1 + SU_TRACKS * i + t], q->transpose[i]);
+   if (what & SU_CS_ARP) {
+      for (int i = 0; i < SU_ARP_PER; ++i) atomic_store(&u->scene[k][SU_SCENE_V10 + SU_ARP_PER * t + i], q->arp[i]);
+      for (int i = 0; i < 16; ++i) atomic_store(&u->rhythm[k][t][i], q->rhythm[i]);
+   }
+   atomic_store(&u->scene_fresh, true);
+   su_scene_sync(u);   /* the parameters show the playing pattern's settings at once */
+   atomic_store_explicit(&u->track[t]->pattern_loaded, true, memory_order_relaxed);   /* the locks sounding are stale */
+}
+static void su_seq_empty(SuSeq *q) {   /* a cleared pattern's track (0x22d0b8) */
+   static const int8_t arp[SU_ARP_PER] = {0, 5, 0, 0, 0, 7, 1, 1, 1};
+   memset(q, 0, sizeof *q);
+   q->swing = 0xaaaaaaaaull;
+   memset(q->pitch, UI_NO_PITCH, sizeof q->pitch);
+   memset(q->chord, UI_NO_PITCH, sizeof q->chord);
+   memset(q->lock, -1, sizeof q->lock);
+   memcpy(q->arp, arp, sizeof arp);
+   memset(q->rhythm, 64, sizeof q->rhythm);
+}
+static void su_machine_get(const Super *u, int t, SuMachine *m) {
+   const Plugin *p = u->track[t];
+   m->machine = p->machine;
+   for (int i = 0; i < P_LEVEL; ++i) m->page[i] = value(p, i);
+   for (int i = 0; i < 12; ++i) m->assign[i] = value(p, P_ASSIGN + i);
+   for (int i = 0; i < SU_JOY_PER; ++i) m->joy[i] = su_value(u, SU_JOY + SU_JOY_PER * t + i);
+   m->trig[0] = su_value(u, SU_PORTA + t);
+   for (int i = 0; i < 3; ++i) m->trig[1 + i] = su_value(u, SU_LEGATO + SU_TRACKS * i + t);
+   m->trig[4] = su_value(u, SU_TRIG_POS + t);
+}
+static void su_machine_put(Super *u, int t, const SuMachine *m) {
+   Plugin *p = u->track[t];
+   su_pick_machine(u, t, m->machine, MACHINE_HOST);   /* another machine resets the pages; they are set next */
+   for (int i = 0; i < P_LEVEL; ++i) {
+      set_value(p, i, m->page[i]);
+      atomic_store_explicit(&p->ui.active[i], -1, memory_order_relaxed);
+   }
+   for (int i = 0; i < 12; ++i) set_value(p, P_ASSIGN + i, m->assign[i]);
+   for (int i = 0; i < SU_JOY_PER; ++i) su_set(u, SU_JOY + SU_JOY_PER * t + i, m->joy[i]);
+   set_value(p, P_BEND, m->joy[1]);   /* JOY R's first DEST by another name, as a kit load sets it */
+   atomic_store(&u->joy_fresh, true);
+   su_set(u, SU_PORTA + t, m->trig[0]);
+   for (int i = 0; i < 3; ++i) su_set(u, SU_LEGATO + SU_TRACKS * i + t, m->trig[1 + i]);
+   su_set(u, SU_TRIG_POS + t, m->trig[4]);
+}
+static void su_machine_empty(SuMachine *m) {   /* CLEAR MACHINE (0x214bf0): GND SIN with every page at a new kit's values */
+   memset(m, 0, sizeof *m);
+   m->machine = MT_SIN;
+   for (int i = 0; i < P_LEVEL; ++i) m->page[i] = def_of(MT_SIN, i);
+   m->page[P_AMP + 2] = m->page[P_AMP + 3] = 64;   /* the unit's DEC and REL: the plug-in's own default holds an effect open */
+   for (int i = 0; i < 12; ++i) m->assign[i] = def_of(MT_SIN, P_ASSIGN + i);
+   for (int i = 0; i < SU_JOY_PER; ++i) m->joy[i] = su_joy_def[i];
+   m->trig[0] = m->trig[1] = m->trig[2] = m->trig[3] = 1;
+}
+static void su_copy_done(Super *u, const char *what, bool machine) {
+   if (machine) su_refresh_editor(u);   /* the values and perhaps the editor anew */
+   else if (u->host->request_callback) u->host->request_callback(u->host);   /* the values (su_main) */
+   su_state_changed(u, what);
+}
+int mt_ui_track_clip(const clap_plugin_t *p, int what) {
+   const Super *u = ((const Plugin *)p->plugin_data)->super;
+   return u && what >= 0 && what < MT_CP_KINDS ? u->cp_from[what] : -1;
+}
+void mt_ui_track_copy(const clap_plugin_t *p, int t, int what) {
+   Super *u = ((const Plugin *)p->plugin_data)->super;
+   if (!u || t < 0 || t >= SU_TRACKS || what < 0 || what >= MT_CP_KINDS) return;
+   if (what != MT_CP_MACHINE) su_seq_get(u, t, su_cur(u, t), &u->cp_seq[what == MT_CP_MELODY]);
+   if (what != MT_CP_MELODY) su_machine_get(u, t, &u->cp_machine[what == MT_CP_MACHINE]);
+   u->cp_from[what] = (int8_t)t;
+}
+static void su_track_clear(Super *u, int t, int what) {
+   SuSeq q;
+   if (what == MT_CP_MACHINE) {
+      SuMachine m;
+      su_machine_empty(&m);
+      su_machine_put(u, t, &m);
+      return;
+   }
+   if (what == MT_CP_TRACK) su_seq_empty(&q);   /* CLEAR TRACK: its steps; the machine stays (0x2354ec) */
+   else {   /* CLEAR LOCKS (0x237192): the track's locks, slide, swing, transpose and arpeggiator */
+      SuSeq e;
+      su_seq_empty(&e);
+      su_seq_get(u, t, su_cur(u, t), &q);
+      memcpy(q.lock, e.lock, sizeof q.lock);
+      q.slide = q.swing = 0;
+      memset(q.transpose, 0, sizeof q.transpose);
+      memcpy(q.arp, e.arp, sizeof q.arp);
+      memcpy(q.rhythm, e.rhythm, sizeof q.rhythm);
+   }
+   su_seq_put(u, t, su_cur(u, t), &q, SU_CS_ALL);
+}
+void mt_ui_track_paste(const clap_plugin_t *p, int t, int what) {
+   Super *u = ((const Plugin *)p->plugin_data)->super;
+   if (!u || t < 0 || t >= SU_TRACKS || what < 0 || what >= MT_CP_KINDS || u->cp_from[what] < 0) return;
+   if (what == MT_CP_TRACK) {
+      su_seq_put(u, t, su_cur(u, t), &u->cp_seq[0], SU_CS_ALL);
+      su_machine_put(u, t, &u->cp_machine[0]);
+   } else if (what == MT_CP_MELODY) {   /* PASTE MELODY clears the locks first (0x23c2ac), then trigs and notes */
+      su_track_clear(u, t, MT_CP_MELODY);
+      su_seq_put(u, t, su_cur(u, t), &u->cp_seq[1], SU_CS_TRIGS | SU_CS_NOTES);
+   } else su_machine_put(u, t, &u->cp_machine[1]);
+   su_copy_done(u, what == MT_CP_TRACK ? "Paste Track" : what == MT_CP_MELODY ? "Paste Melody" : "Paste Machine", what != MT_CP_MELODY);
+}
+void mt_ui_track_clear(const clap_plugin_t *p, int t, int what) {
+   Super *u = ((const Plugin *)p->plugin_data)->super;
+   if (!u || t < 0 || t >= SU_TRACKS || what < 0 || what >= MT_CP_KINDS) return;
+   su_track_clear(u, t, what);
+   su_copy_done(u, what == MT_CP_TRACK ? "Clear Track" : what == MT_CP_MELODY ? "Clear Locks" : "Clear Machine", what == MT_CP_MACHINE);
+}
+void mt_ui_clear_pattern(const clap_plugin_t *p, int k) {
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   if (!u || k < 0 || k >= UI_PATTERNS) return;
+   if (su_value(u, SU_PAT_LINK) >= 0.5) {   /* ALL TRACKS: the whole pattern as the unit clears it (0x22d0b8 keeps its kit) */
+      uint8_t *b = malloc(MX_PATTERN_SIZE);
+      if (!b) return;
+      mx_pattern_clear(b);
+      b[XP_KIT] = atomic_load(&u->pat_kit[k]);
+      free(u->pat_raw[k]);   /* a cleared pattern goes out as one */
+      u->pat_raw[k] = NULL;
+      su_pat_take(u, k, b);
+      free(b);
+      atomic_store(&u->stale, true);
+   } else {   /* PER TRACK: this track's part of it */
+      SuSeq q;
+      su_seq_empty(&q);
+      su_seq_put(u, s->base / SU_STRIDE, k, &q, SU_CS_ALL);
+   }
+   su_copy_done(u, "Clear Pattern", false);
+}
+bool mt_ui_kit_clear(const clap_plugin_t *p, int n) {
+   Super *u = ((const Plugin *)p->plugin_data)->super;
+   if (!u || n < 0 || n >= SU_KITS) return false;
+   u->kit_has[n] = 0;   /* its bytes stay, as the unit's (Mono Extra's XO_KIT); a load of it is refused */
+   su_state_changed(u, "Clear Kit");
+   return true;
+}
+
 /* A track's slide (0) or swing (1) track of the pattern its editor shows, a bit a step; and a step of it switched, an
  * undo step. */
 uint64_t mt_ui_track_mask(const clap_plugin_t *p, int which) {
@@ -2060,6 +2245,7 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    /* As in mx_pattern_clear, pages 3 and 4 get their swing when SCALE fills them. */
    for (int k = 0; k < UI_PATTERNS; ++k) for (int t = 0; t < SU_TRACKS; ++t) { atomic_init(&u->swing[k][t], 0xaaaaaaaaull); atomic_init(&u->slide[k][t], 0); }
    u->scene_at = -1;
+   memset(u->cp_from, -1, sizeof u->cp_from);
    for (int t = 0; t < SU_TRACKS; ++t) for (int j = 0; j < SU_JOY_PER; ++j) u->joy_set[t][j] = (int8_t)su_joy_def[j];
    atomic_init(&u->joy_fresh, false);
    atomic_init(&u->pat_told, 0);

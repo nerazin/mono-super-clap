@@ -161,6 +161,9 @@ here.
 - **The pattern grid's CPY and PST** take the whole pattern at PATTERNS = ALL TRACKS: all six tracks' steps and
   locks, their swing and slide tracks and arpeggiators, TRANSPOSE's settings, the swing amount and the pattern's
   kit, as the unit's PATTERN COPY does. At PER TRACK they take the track shown's alone, as in Mono Track.
+  **CLR** beside them (since 0.23.0) is the unit's CLEAR PATTERN for the pattern under the frame: at ALL TRACKS all six
+  tracks and the pattern's own settings, as a cleared pattern of the unit's, its kit kept; at PER TRACK the track shown's
+  part alone.
 
 A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`.
 
@@ -170,7 +173,19 @@ Everything above is on the editor; nothing is left to the host's parameter list 
 pages, as before, and under the pads **the six tracks' band**:
 
 - **A track's cell**: its number, its machine's icon and name. A click on it brings that track's editor (the EDIT
-  TRACK parameter); the cell of the track shown has a bright frame.
+  TRACK parameter); the cell of the track shown has a bright frame. **A right-click** opens the unit's SUPER COPY for
+  that track (since 0.23.0), in the pattern playing, which is the one shown. Ctrl-click still brings the track's
+  editor.
+  - **Copy Track / Paste Track / Clear Track**: its steps with their notes, locks, slide and swing tracks, the
+    track's TRANSPOSE and its arpeggiator with its rhythm track, and its machine with its pages, KIT ASSIGN's rows
+    and KIT > TRIG's settings. A clear takes the steps and leaves the machine.
+  - **Copy Melody / Paste Melody / Clear Locks**: a paste clears the track's locks first, then takes the trigs and
+    notes alone. Clear Locks is the unit's CLEAR LOCKS: the locks, the slide and swing tracks, the transpose and the
+    arpeggiator; the trigs and notes stay.
+  - **Copy Machine / Paste Machine / Clear Machine**: the machine, its pages, KIT ASSIGN's rows and KIT > TRIG's
+    settings; a clear is GND SIN at a new kit's values. The steps stay.
+  - A paste names the track it was copied from; each paste and clear is one undo step. The unit's own UNDO (the
+    same key again) is the host's undo here. Outputs, input and LEVEL are not copied (as in Mono Extra).
   - **MUTE**, amber while the track's sequencer is muted.
   - **OUT AB, CD, EF**: the buses the track is on.
   - **ARP**: bright while the track's arpeggiator is on; a click opens that track's ARP window.
@@ -269,8 +284,8 @@ and WAVE (whose list a double-click on the value opens: hold its second press) s
 longer dragged to change it; a scroll still turns it.
 
 **KIT**, where the track buttons were, shows the number of the kit being played; a press opens the menu of the
-unit's memory: Load Kit…, Save Kit As…, Import SysEx…, Export Kit as SysEx…, Export Pattern as SysEx… (the size
-sign's menu has them too).
+unit's memory: Load Kit…, Save Kit As…, Clear Kit…, Import SysEx…, Export Kit as SysEx…, Export Pattern as SysEx…
+(the size sign's menu has them too).
 
 ### The kit memory, patterns and SysEx
 
@@ -285,7 +300,8 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
   - **Export Kit as SysEx…** saves the kit being played at its place in the memory and writes its dump to a file.
   - **Export Pattern as SysEx…** writes the dump of the pattern the editor shows.
   - **Load Kit…** and **Save Kit As…** ask for a number, 1 to 128: a kit of the memory becomes the one being
-    played (nothing happens if nothing was put there), or the kit being played is saved there.
+    played (nothing happens if nothing was put there), or the kit being played is saved there. **Clear Kit…**
+    (since 0.23.0) empties a kit of the memory, as the unit's CLEAR KIT does; the kit being played stays as it is.
 - **From MIDI** (where the host passes SysEx to a plug-in; the answers go out on the plug-in's MIDI Out), the
   unit's own messages: a kit's dump (ID `52`) goes into the memory at its number and is not played until loaded,
   as on the unit; **load kit** (`58`) puts a kit of the memory into the parameters; **save kit** (`59`) puts the
@@ -397,10 +413,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   stick's value until the stick next crosses to that side, so the two rows cancel each other meanwhile. The unit
   does this (its setter hands the first direction's value to the second), and so does the plug-in.
 - **TRANSPOSE at PER TRACK** is that of track 1's pattern for all six; SWING is each track's own pattern's.
-- **The arpeggiators' rhythm tracks cannot be edited in the editor yet**: unless a pattern's dump brought one, an
-  arpeggiator plays every step with no offset. (The swing and slide tracks have their lanes since 0.14.0.)
-- **The unit's TRACK COPY, CLEAR TRACK, CLEAR PATTERN and SUPER COPY's choices** (melody, machine) are not built.
-  The editor copies and pastes a step, a page and a pattern; pasting a pattern that has nothing clears one.
+- **SUPER COPY acts on the pattern playing** of the track whose cell was right-clicked, as the unit's does. It is
+  chosen from a menu rather than by holding a key, and the unit's UNDO is the host's.
 - **No arpeggiator for the MIDI tracks** (there are none yet). In POLY the arpeggiators work since 0.14.4.
 - **An arpeggiator's first note on track 1 or 4 opens MULTI ENV**, as on the unit: the OS writes its "first note"
   mark where the DSP of tracks 1-3 or 4-6 reads MULTI ENV's command.
@@ -428,7 +442,7 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   and stop its sequencer, at a step and with a loop of their choosing. The plug-in's sequencers are placed by the
   host's transport and have no transport of their own to start. The DSP's part of them is in: the second pitch
   glide, to the transpose those modes send, at MULTI ENV's PORT speed. Nothing sends that transpose yet.
-- Not built yet: songs, kits, the MIDI sequencer and sysex.
+- Not built yet: songs, the MIDI sequencer, and SysEx for songs and the global settings.
 - **User DigiPRO waveforms** are not taken: DDRW and DENS play the factory Digibank (Mono Extra imports them).
 - **A SID or WAVE on track 1** follows track 6's pitch and on track 4 track 3's (PRCH), which the main CPU fetches
   from the other DSP. That is modelled a block late; the OS's own timing of it was read, not traced.
@@ -643,6 +657,14 @@ both ends and across the gap between the two halves, a pointer wandering over th
 an empty cell, ctrl, the missing third lane and the undo count. Nine planted bugs each failed it. The events came
 from the test, not from a mouse, and the lanes have not been tried in Bitwig. Only the editor changed, so the
 firmware comparison was not run again.
+
+0.23.0 adds the unit's copy and clear between tracks: SUPER COPY's TRACK, MELODY and MACHINE from a right-click on
+a track's cell, CLR (CLEAR PATTERN) in the pattern grid and Clear Kit… in KIT's menu. The rules are Mono Extra's,
+whose copy, paste and clear were compared there with emulated OS 1.32B's memory; Super's port of them was not
+compared with the unit itself. The offscreen AppKit test pastes and clears each of the three between tracks and
+reads the result back from the pattern's dump, the parameters and the locks, with CLR at ALL TRACKS and PER TRACK,
+Clear Kit, and the undo steps. Five planted bugs each failed it. The menu was opened by the test, not a mouse, and
+none of this has been tried in Bitwig. Neither the DSP nor the main CPU's model changed.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

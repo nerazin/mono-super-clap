@@ -151,6 +151,14 @@ void mt_ui_track_toggle(const clap_plugin_t *p, int which, int step);   /* a ste
 int mt_ui_kit(const clap_plugin_t *p);                 /* the number of the kit being played, 0-127; -1 for a plug-in of one track */
 bool mt_ui_kit_load(const clap_plugin_t *p, int n);    /* kit n of the memory is played; false if nothing was put there. The editor is made anew soon after */
 bool mt_ui_kit_save(const clap_plugin_t *p, int n);    /* the kit being played is saved as kit n */
+bool mt_ui_kit_clear(const clap_plugin_t *p, int n);   /* kit n of the memory is emptied (the unit's CLEAR KIT); the kit being played stays */
+/* The unit's SUPER COPY between tracks: t is the track whose cell was used, in the pattern its editor shows. */
+enum { MT_CP_TRACK, MT_CP_MELODY, MT_CP_MACHINE, MT_CP_KINDS };
+int mt_ui_track_clip(const clap_plugin_t *p, int what);   /* the track it was copied from, 0-5; -1 nothing copied */
+void mt_ui_track_copy(const clap_plugin_t *p, int t, int what);
+void mt_ui_track_paste(const clap_plugin_t *p, int t, int what);   /* MELODY: trigs and notes, its locks cleared first */
+void mt_ui_track_clear(const clap_plugin_t *p, int t, int what);   /* TRACK: its steps; MELODY: CLEAR LOCKS; MACHINE: GND SIN anew */
+void mt_ui_clear_pattern(const clap_plugin_t *p, int k);   /* CLEAR PATTERN, its kit kept; at PER TRACK this track's part only */
 int mt_ui_sysex_pattern(const clap_plugin_t *p, uint8_t *out);   /* the pattern playing as its dump (MT_UI_SYSEX bytes at most); 0 for a plug-in of one track */
 /* Mono Super's own parameter k (SU_..), from any track's editor; for a plug-in of one track there is none (hi 0). */
 int mt_ui_own_hi(const clap_plugin_t *p, int k);       /* its largest value; they all start at 0 and go by whole steps */

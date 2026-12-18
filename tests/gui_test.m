@@ -3132,6 +3132,152 @@ int main(int argc, char **argv) {
             CHECK(undoSteps == shorter, "visiting a short track made an edit");
             click(1041 + 2 * 24, SCALEY);
          }
+         {  /* 0.23.0: SUPER COPY from a track's cell in the band (a right-click): TRACK, MELODY and MACHINE; the grid's CLR;
+               Clear Kit. Each paste and clear is one undo step, a copy none. */
+            static uint8_t pat[MX_PATTERN_SIZE];
+            __block int version = 0, number = 0;
+            BOOL (^image)(void) = ^BOOL { NSData *d = [V valueForKey:@"patternSysex"]; return d && mx_open(d.bytes, (int)d.length, &version, &number, pat, MX_PATTERN_SIZE) == MX_PATTERN_SIZE; };
+            BOOL (^putPattern)(int) = ^BOOL(int k) {
+               static uint8_t msg[MX_MESSAGE(MX_PATTERN_SIZE)], runs[2 * MX_PATTERN_SIZE];
+               BOOL (*import)(id, SEL, NSData *) = (BOOL (*)(id, SEL, NSData *))objc_msgSend;
+               const int n = mx_dump(MX_PATTERN, MX_PATTERN_VERSION, k, pat, MX_PATTERN_SIZE, msg, runs);
+               return import(V, sel_registerName("importSysexData:"), [NSData dataWithBytes:msg length:(NSUInteger)n]);
+            };
+            __block NSMenu *shown = nil;
+            Method mp = class_getInstanceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:));
+            IMP was = method_setImplementation(mp, imp_implementationWithBlock(^BOOL(NSMenu *m, NSMenuItem *it, NSPoint o, NSView *vw) { (void)it; (void)o; (void)vw; shown = m; return YES; }));
+            void (^show)(int) = ^(int t) { setp(EDIT, t); P->on_main_thread(P); V = W.contentView.subviews.firstObject; pump(); };
+            NSMenuItem *(^item)(int, NSString *) = ^NSMenuItem *(int t, NSString *title) {
+               shown = nil;
+               right(sx(t) + 70, sy + 14);
+               NSMenuItem *it = [shown itemWithTitle:title];
+               CHECK(it, "track %d's cell: no %s in its menu", t + 1, title.UTF8String);
+               return it;
+            };
+            void (^choose)(int, NSString *) = ^(int t, NSString *title) {
+               NSMenuItem *it = item(t, title);
+               CHECK(it.enabled, "%s is off", title.UTF8String);
+               ((void (*)(id, SEL, id))objc_msgSend)(it.target, it.action, it);
+               P->on_main_thread(P);
+               V = W.contentView.subviews.firstObject;
+               pump();
+            };
+            int (^lock)(int, int, int) = ^int(int t, int step, int id) { show(t); const MtUi *u = ui_of(); return atomic_load(&u->pat[u->cur].lock[step][id]); };
+            NSData *before = saveSuper();   /* put back at the end: what comes next counts on it */
+            setp(OWN + SU_PAT_LINK, 1);
+            show(1);
+            CHECK(ui_of()->cur == 0, "A01 plays: %d", ui_of()->cur);
+            CHECK(!item(1, @"Paste Track").enabled && !item(1, @"Paste Melody").enabled && !item(1, @"Paste Machine").enabled && item(1, @"Clear Track").enabled,
+                  "a paste with nothing copied");
+            CHECK([[shown itemAtIndex:0].title isEqualToString:@"Track 2"] && ![shown itemAtIndex:0].enabled, "the menu's heading");
+            /* track 2: trigs on steps 1 and 9, a note, slide, swing, its arpeggiator and transpose; track 6 its own */
+            CHECK(image(), "the pattern");
+            const uint8_t kitb = pat[XP_KIT];
+            mx_pattern_clear(pat);
+            pat[XP_KIT] = kitb;
+            mx_put_mask(pat + XP_AMP + 8, 0x101);
+            mx_put_mask(pat + XP_FILT + 8, 0x101);
+            mx_put_mask(pat + XP_SLIDE + 8, 0x100);
+            mx_put_mask(pat + XP_SWING + 8, 0x2);
+            pat[XP_PITCH + 64] = 62;
+            pat[XP_ARP_MODE + 1] = 2;
+            pat[XP_TR_TRACK + 1] = 5;
+            mx_put_mask(pat + XP_AMP + 8 * 5, 0x8);
+            pat[XP_ARP_MODE + 5] = 1;
+            CHECK(putPattern(0), "taken");
+            setp(OWN + SU_PER * 1 + SU_MACHINE, 2);   /* SWAVE SAW */
+            P->on_main_thread(P);
+            setp(256 + 17, 99);
+            const double porta = val(OWN + SU_PORTA + 1), machine6 = val(OWN + SU_PER * 5 + SU_MACHINE);
+            setp(OWN + SU_PORTA + 1, 1 - porta);
+            for (int t = 2; t <= 3; ++t) {   /* tracks 3 and 4 differ from track 2 in each thing checked after a paste */
+               setp(OWN + SU_PER * t + SU_MACHINE, 0);
+               P->on_main_thread(P);
+               setp(OWN + SU_PORTA + t, porta);
+               setp(t * 256 + 17, 11);
+            }
+            show(1);
+            atomic_store(&ui_of()->pat[0].lock[0][16], 40);
+            show(5);
+            atomic_store(&ui_of()->pat[0].lock[3][8], 50);
+            undoSteps = 0;
+            choose(1, @"Copy Track");
+            CHECK(undoSteps == 0, "a copy is an undo step");
+            choose(3, @"Paste Track from Track 2");
+            CHECK(undoSteps == 1 && !strcmp(undoName, "Paste Track"), "TRACK pasted: %d, %s", undoSteps, undoName);
+            CHECK(image() && mx_mask(pat + XP_AMP + 8 * 3) == 0x101 && mx_mask(pat + XP_FILT + 8 * 3) == 0x101 && mx_mask(pat + XP_SLIDE + 8 * 3) == 0x100 &&
+                  mx_mask(pat + XP_SWING + 8 * 3) == 0x2 && pat[XP_PITCH + 64 * 3] == 62 && pat[XP_ARP_MODE + 3] == 2 && pat[XP_TR_TRACK + 3] == 5,
+                  "track 4 has track 2's steps, slide, swing, arpeggiator and transpose: %llx %llx %d %d", (unsigned long long)mx_mask(pat + XP_AMP + 8 * 3),
+                  (unsigned long long)mx_mask(pat + XP_SWING + 8 * 3), pat[XP_ARP_MODE + 3], pat[XP_TR_TRACK + 3]);
+            CHECK(val(OWN + SU_PER * 3 + SU_MACHINE) == 2 && val(3 * 256 + 17) == 99 && val(OWN + SU_PORTA + 3) == 1 - porta, "and its machine, pages and trig settings");
+            CHECK(lock(3, 0, 16) == 40, "and its lock");
+            choose(1, @"Copy Melody");
+            choose(5, @"Paste Melody from Track 2");
+            CHECK(undoSteps == 2 && !strcmp(undoName, "Paste Melody"), "MELODY pasted: %d, %s", undoSteps, undoName);
+            CHECK(image() && mx_mask(pat + XP_AMP + 8 * 5) == 0x101 && pat[XP_PITCH + 64 * 5] == 62 && !mx_mask(pat + XP_SLIDE + 8 * 5) && !mx_mask(pat + XP_SWING + 8 * 5) &&
+                  !pat[XP_ARP_MODE + 5] && !pat[XP_TR_TRACK + 5], "track 6: track 2's trigs and notes, its own locks' companions cleared");
+            CHECK(lock(5, 3, 8) == -1 && lock(5, 0, 16) == -1 && val(OWN + SU_PER * 5 + SU_MACHINE) == machine6, "track 6: no lock, its own or track 2's; its machine stays");
+            choose(1, @"Clear Locks");
+            CHECK(undoSteps == 3 && !strcmp(undoName, "Clear Locks"), "CLEAR LOCKS: %d, %s", undoSteps, undoName);
+            CHECK(image() && mx_mask(pat + XP_AMP + 8) == 0x101 && pat[XP_PITCH + 64] == 62 && !mx_mask(pat + XP_SLIDE + 8) && !mx_mask(pat + XP_SWING + 8) &&
+                  !pat[XP_ARP_MODE + 1] && !pat[XP_TR_TRACK + 1] && lock(1, 0, 16) == -1, "track 2 keeps its trigs and notes alone");
+            choose(3, @"Clear Track");
+            CHECK(undoSteps == 4 && !strcmp(undoName, "Clear Track"), "CLEAR TRACK: %d, %s", undoSteps, undoName);
+            CHECK(image() && !mx_mask(pat + XP_AMP + 8 * 3) && pat[XP_PITCH + 64 * 3] == 0xff && mx_mask(pat + XP_SWING + 8 * 3) == 0xaaaaaaaaull && !mx_mask(pat + XP_SLIDE + 8 * 3) &&
+                  !pat[XP_ARP_MODE + 3] && lock(3, 0, 16) == -1, "track 4's steps cleared, as a cleared pattern's");
+            CHECK(val(OWN + SU_PER * 3 + SU_MACHINE) == 2 && val(3 * 256 + 17) == 99, "track 4's machine stays");
+            CHECK(image(), "the pattern");
+            const uint64_t trigs3 = mx_mask(pat + XP_AMP + 16);
+            choose(1, @"Copy Machine");
+            CHECK(undoSteps == 4, "a copy is an undo step");
+            choose(2, @"Paste Machine from Track 2");
+            CHECK(undoSteps == 5 && !strcmp(undoName, "Paste Machine") && val(OWN + SU_PER * 2 + SU_MACHINE) == 2 && val(2 * 256 + 17) == 99 && val(OWN + SU_PORTA + 2) == 1 - porta,
+                  "MACHINE pasted: %d, %s, machine %g", undoSteps, undoName, val(OWN + SU_PER * 2 + SU_MACHINE));
+            CHECK(image() && mx_mask(pat + XP_AMP + 16) == trigs3, "track 3's steps stay");
+            choose(2, @"Clear Machine");
+            CHECK(undoSteps == 6 && !strcmp(undoName, "Clear Machine") && val(OWN + SU_PER * 2 + SU_MACHINE) == 0 && val(2 * 256 + 10) == 64 && val(2 * 256 + 11) == 64 &&
+                  val(OWN + SU_PORTA + 2) == 1, "CLEAR MACHINE: GND SIN with the unit's DEC and REL: %g %g %g", val(OWN + SU_PER * 2 + SU_MACHINE), val(2 * 256 + 10), val(2 * 256 + 11));
+            /* CLR in the grid: at ALL TRACKS the whole pattern, its kit kept; at PER TRACK the track's part */
+            CGFloat (^cx)(int) = ^CGFloat(int k) { return 1214 - 484 + 8 + 22 + k % 16 * 28 + 14; };
+            CGFloat (^cy)(int) = ^CGFloat(int k) { return 12 + 38 + k / 16 * 22 + 11; };
+            const CGFloat clrX = 1214 - 484 + 100 + 15, bY = 12 + 254 - 30 + 9;
+            show(1);
+            click(1288, PATTERN_Y);
+            right(cx(0), cy(0));
+            click(clrX, bY);
+            CHECK(undoSteps == 7 && !strcmp(undoName, "Clear Pattern"), "CLEAR PATTERN: %d, %s", undoSteps, undoName);
+            CHECK(image() && pat[XP_KIT] == kitb && pat[XP_LENGTH] == 16, "the pattern cleared, its kit kept: %d", pat[XP_KIT]);
+            for (int t = 0; t < SU_TRACKS; ++t)
+               CHECK(!mx_mask(pat + XP_AMP + 8 * t) && mx_mask(pat + XP_SWING + 8 * t) == 0xaaaaaaaaull && pat[XP_PITCH + 64 * t] == 0xff, "track %d cleared", t + 1);
+            click(1288, PATTERN_Y);
+            mx_put_mask(pat + XP_AMP, 0x1);
+            mx_put_mask(pat + XP_AMP + 8, 0x2);
+            CHECK(putPattern(0), "two trigs");
+            setp(OWN + SU_PAT_LINK, 0);
+            show(1);
+            click(1288, PATTERN_Y);
+            right(cx(0), cy(0));
+            undoSteps = 0;
+            click(clrX, bY);
+            CHECK(undoSteps == 1 && image() && mx_mask(pat + XP_AMP) == 0x1 && !mx_mask(pat + XP_AMP + 8), "PER TRACK: track 2's part alone: %llx %llx",
+                  (unsigned long long)mx_mask(pat + XP_AMP), (unsigned long long)mx_mask(pat + XP_AMP + 8));
+            click(1288, PATTERN_Y);
+            /* Clear Kit: in both menus; a cleared kit is not loaded */
+            shown = nil;
+            click(200, 7);
+            CHECK([shown itemWithTitle:@"Clear Kit…"].enabled, "the size sign's menu has Clear Kit…");
+            shown = nil;
+            click(1288, 12 + 53 * 5 + 29);
+            CHECK([shown itemWithTitle:@"Clear Kit…"].enabled, "KIT's menu has Clear Kit…");
+            BOOL (*kitn)(id, SEL, int) = (BOOL (*)(id, SEL, int))objc_msgSend;
+            undoSteps = 0;
+            CHECK(kitn(V, sel_registerName("saveKitNumber:"), 30) && kitn(V, sel_registerName("clearKitNumber:"), 30) && undoSteps == 2 && !strcmp(undoName, "Clear Kit"),
+                  "kit 30 saved and cleared: %d, %s", undoSteps, undoName);
+            CHECK(!kitn(V, sel_registerName("loadKitNumber:"), 30) && !kitn(V, sel_registerName("clearKitNumber:"), 129) && undoSteps == 2, "a cleared kit loaded, or no such kit cleared");
+            method_setImplementation(mp, was);
+            restoreSuper(before);
+            click(1041 + 2 * 24, SCALEY);   /* page 3 again, as the block before left it */
+         }
          superState = false;
       }
       /* Even if the editor disappears mid-drag, close the right track's gesture. */

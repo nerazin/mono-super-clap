@@ -35,12 +35,13 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_22_0
+#define MTEditorView MonoSuperEditorView_0_23_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
        C_RHYTHM,   /* the arpeggiator's rhythm and offset track (0.17.0) */
        C_FADER,    /* the LEVEL slider on each track strip */
+       C_GCLEAR,   /* CLEAR PATTERN beside the grid's CPY and PST (0.23.0) */
        C_MAX = 420 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
 enum { S_VEL = 5, S_KEY = 6, S_PAT = 7, S_JOY, S_MULTI, S_TRIG, S_ARP, S_TRN };
@@ -502,6 +503,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    [self add:C_GRID id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 8, pw.origin.y + 38, 22 + 16 * kCellW, 8 * kCellH) label:NULL];
    [self add:C_GCOPY id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 32, NSMaxY(pw) - 30, 30, 18) label:"CPY"];
    [self add:C_GPASTE id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 66, NSMaxY(pw) - 30, 30, 18) label:"PST"];
+   if (_track >= 0) [self add:C_GCLEAR id:0 section:S_PAT rect:NSMakeRect(pw.origin.x + 100, NSMaxY(pw) - 30, 30, 18) label:"CLR"];
    [self add:C_PCHANGE id:0 section:S_PAT rect:NSMakeRect(NSMaxX(pw) - 106, NSMaxY(pw) - 30, 54, 18) label:"AT END"];   /* PATTERN CHANGE, named beside them */
    [self add:C_PCHANGE id:1 section:S_PAT rect:NSMakeRect(NSMaxX(pw) - 48, NSMaxY(pw) - 30, 40, 18) label:"NOW"];
    const NSRect key = [self setupRect:1];
@@ -842,7 +844,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       case C_KEEP: [self drawKeep:c]; break;
       case C_PAD: [self drawPad:c]; break;
       case C_CLEAR: [self drawClear:c]; break;
-      case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: case C_GCOPY: case C_GPASTE: [self drawCopyButton:c index:i]; break;
+      case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: case C_GCOPY: case C_GPASTE: case C_GCLEAR: [self drawCopyButton:c index:i]; break;
       case C_PATTERN: [self drawPatternButton:c]; break;
       case C_GRID: [self drawGrid:c]; break;
       case C_PCHANGE: [self drawChange:c]; break;
@@ -1058,6 +1060,9 @@ static NSRect faderRail(const Ctl *c) {
    NSMenuItem *save = [menu addItemWithTitle:@"Save Kit As…" action:@selector(askKit:) keyEquivalent:@""];
    save.target = self;
    save.tag = 1;
+   NSMenuItem *clear = [menu addItemWithTitle:@"Clear Kit…" action:@selector(askKit:) keyEquivalent:@""];
+   clear.target = self;
+   clear.tag = 2;
    [menu addItem:NSMenuItem.separatorItem];
    [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
    [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
@@ -1066,6 +1071,42 @@ static NSRect faderRail(const Ctl *c) {
    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(box), NSMaxY(box) + 2) inView:self];
    me->_menu = nil;
    [me setHover:-1];
+}
+/* SUPER COPY's choices for a track, from its cell in the band (a right-click): the unit's TRACK, MELODY and MACHINE. A
+ * paste names the track it was copied from. Tag: 64 x track + 3 x what + (copy 0, paste 1, clear 2). */
+- (void)openTrackMenu:(const Ctl *)c at:(NSPoint)pt {
+   static NSString *const kind[MT_CP_KINDS] = {@"Track", @"Melody", @"Machine"};
+   MTEditorView *me = self;   /* the host may destroy the editor while the menu is open */
+   [self closeField:2];
+   [self endScroll];
+   [self letKeysGo];
+   NSMenu *menu = [NSMenu new];
+   menu.autoenablesItems = NO;
+   [menu addItemWithTitle:[NSString stringWithFormat:@"Track %d", c->id + 1] action:nil keyEquivalent:@""].enabled = NO;
+   for (int w = 0; w < MT_CP_KINDS; ++w) {
+      const int from = mt_ui_track_clip(_p, w);
+      [menu addItem:NSMenuItem.separatorItem];
+      for (int a = 0; a < 3; ++a) {
+         NSString *title = a == 0 ? [NSString stringWithFormat:@"Copy %@", kind[w]]
+                         : a == 1 ? (from >= 0 ? [NSString stringWithFormat:@"Paste %@ from Track %d", kind[w], from + 1] : [NSString stringWithFormat:@"Paste %@", kind[w]])
+                         : w == MT_CP_MELODY ? @"Clear Locks" : [NSString stringWithFormat:@"Clear %@", kind[w]];
+         NSMenuItem *m = [menu addItemWithTitle:title action:@selector(trackCopy:) keyEquivalent:@""];
+         m.target = self;
+         m.tag = 64 * c->id + 3 * w + a;
+         m.enabled = a != 1 || from >= 0;
+         if (a == 2) m.toolTip = w == MT_CP_TRACK ? @"Its steps in the pattern playing. The machine and its settings stay."
+                               : w == MT_CP_MELODY ? @"As the unit's CLEAR LOCKS: the locks, the slide and swing tracks, the track's transpose and its arpeggiator."
+                               : @"GND SIN with every page at a new kit's values. The steps stay.";
+      }
+   }
+   _menu = menu;
+   [menu popUpMenuPositioningItem:nil atLocation:pt inView:self];
+   me->_menu = nil;
+   [me setHover:-1];
+}
+- (void)trackCopy:(NSMenuItem *)m {
+   const int t = (int)m.tag / 64, w = (int)m.tag % 64 / 3, a = (int)m.tag % 64 % 3;
+   if (a == 0) mt_ui_track_copy(_p, t, w); else if (a == 1) mt_ui_track_paste(_p, t, w); else mt_ui_track_clear(_p, t, w);
 }
 /* The list of an own parameter's values, under its box or over it: _listId -2 - k. */
 - (void)openOwnList:(int)i {
@@ -1833,7 +1874,7 @@ static const CGFloat kListRow = 18, kSynOnlyWidth = 94;
 }
 /* The same for a page, above the page buttons: shown while it is selected. */
 - (BOOL)copyButtonShown:(const Ctl *)c {
-   return c->kind == C_COPY || c->kind == C_PASTE ? [self padButtonsShown:c->id] : c->kind == C_GCOPY || c->kind == C_GPASTE || _pageSel;
+   return c->kind == C_COPY || c->kind == C_PASTE ? [self padButtonsShown:c->id] : c->kind == C_GCOPY || c->kind == C_GPASTE || c->kind == C_GCLEAR || _pageSel;
 }
 /* An empty step or page has nothing to copy, so it cannot replace what is on the clipboard. */
 - (BOOL)copyButtonEnabled:(const Ctl *)c {
@@ -1843,6 +1884,7 @@ static const CGFloat kListRow = 18, kSynOnlyWidth = 94;
    case C_PCOPY: return !mt_ui_page_empty(_p, _page);
    case C_GCOPY: return mt_ui_pattern_has(_p, _cursor);
    case C_GPASTE: return _ui->pat_full;
+   case C_GCLEAR: return YES;   /* at ALL TRACKS the other tracks' part is not this one's to judge */
    default: return _ui->page_full;
    }
 }
@@ -1996,6 +2038,9 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
       NSMenuItem *save = [menu addItemWithTitle:@"Save Kit As…" action:@selector(askKit:) keyEquivalent:@""];
       save.target = self;
       save.tag = 1;
+      NSMenuItem *clear = [menu addItemWithTitle:@"Clear Kit…" action:@selector(askKit:) keyEquivalent:@""];
+      clear.target = self;
+      clear.tag = 2;
    }
    _menu = menu;
    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(c->r), NSMaxY(c->r) + 2) inView:self];
@@ -2037,21 +2082,23 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
 /* The kit memory by number, 1 to 128 as the unit counts them. */
 - (BOOL)loadKitNumber:(int)n { return mt_ui_kit_load(_p, n - 1); }
 - (BOOL)saveKitNumber:(int)n { return mt_ui_kit_save(_p, n - 1); }
+- (BOOL)clearKitNumber:(int)n { return mt_ui_kit_clear(_p, n - 1); }
 - (void)askKit:(NSMenuItem *)m {
-   const BOOL save = m.tag == 1;
+   const BOOL save = m.tag == 1, clear = m.tag == 2;
    MTEditorView *me = self;
    NSAlert *ask = [NSAlert new];
-   ask.messageText = save ? @"Save the kit being played as kit number" : @"Load kit number";
-   ask.informativeText = save ? @"1 to 128. What that kit held is replaced." : @"1 to 128. What was changed in the kit being played and not saved is lost.";
+   ask.messageText = clear ? @"Clear kit number" : save ? @"Save the kit being played as kit number" : @"Load kit number";
+   ask.informativeText = clear ? @"1 to 128. That kit is emptied in the memory, as the unit's CLEAR KIT does. The kit being played stays as it is."
+                       : save ? @"1 to 128. What that kit held is replaced." : @"1 to 128. What was changed in the kit being played and not saved is lost.";
    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 80, 22)];
    field.integerValue = mt_ui_kit(_p) + 1;
    ask.accessoryView = field;
-   [ask addButtonWithTitle:save ? @"Save" : @"Load"];
+   [ask addButtonWithTitle:clear ? @"Clear" : save ? @"Save" : @"Load"];
    [ask addButtonWithTitle:@"Cancel"];
    ask.window.initialFirstResponder = field;
    if ([ask runModal] != NSAlertFirstButtonReturn || !me.superview) return;
    const int n = (int)field.integerValue;
-   if (!(save ? [me saveKitNumber:n] : [me loadKitNumber:n])) NSBeep();   /* no such number, or nothing was put there */
+   if (!(clear ? [me clearKitNumber:n] : save ? [me saveKitNumber:n] : [me loadKitNumber:n])) NSBeep();   /* no such number, or nothing was put there */
 }
 - (void)exportPattern:(NSMenuItem *)m {
    (void)m;
@@ -2376,7 +2423,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       return h;
    }
    case C_CLEAR: return mix(mix(h, [self canClear]), [self keysReach]);
-   case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: case C_GCOPY: case C_GPASTE: {
+   case C_COPY: case C_PASTE: case C_PCOPY: case C_PPASTE: case C_PLOCKS: case C_GCOPY: case C_GPASTE: case C_GCLEAR: {
       const BOOL shown = [self copyButtonShown:c];
       return mix(mix(h, shown), shown ? [self copyButtonEnabled:c] * 2 + [self flashing:(int)(c - _c)] : 0);
    }
@@ -2944,6 +2991,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    else if (i >= 0 && _c[i].kind == C_GRID) [self moveCursor:[self cellAt:pt]];
    else if (i >= 0 && _c[i].kind == C_LANE && _dragCtl < 0) { [self pressLane:&_c[i] at:pt right:YES]; [self tick:nil]; }
    else if (i >= 0 && _c[i].kind == C_SIZE && _dragCtl < 0) [self openSizes:&_c[i]];
+   else if (i >= 0 && _c[i].kind == C_STRIP && _dragCtl < 0) [self openTrackMenu:&_c[i] at:pt];
 }
 - (void)rightMouseDragged:(NSEvent *)e {   /* not a mouseMoved: the button may still be down */
    if (_pinLoose) [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
@@ -3033,9 +3081,11 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       else [self pickPattern:k];
       break;
    }
-   case C_GCOPY: case C_GPASTE:
+   case C_GCOPY: case C_GPASTE: case C_GCLEAR:
       if ([self copyButtonEnabled:c]) {
-         if (c->kind == C_GCOPY) mt_ui_copy_pattern(_p, _cursor); else mt_ui_paste_pattern(_p, _cursor);
+         if (c->kind == C_GCOPY) mt_ui_copy_pattern(_p, _cursor);
+         else if (c->kind == C_GPASTE) mt_ui_paste_pattern(_p, _cursor);
+         else mt_ui_clear_pattern(_p, _cursor);
          _hasAt = 0;
          _flashCtl = i;
          _flashAt = CACurrentMediaTime();
