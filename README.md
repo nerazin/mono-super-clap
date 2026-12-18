@@ -154,8 +154,10 @@ here.
   own channel first, so there the two never meet.)
 - **TRIGS / SLIDE SWING**, in the editor, under LANES: what the lanes over the pads are. At TRIGS they are the
   AMP, FILT and LFO trigs, as in Mono Track. At SLIDE SWING the first is the track's **slide track** and the second
-  its **swing track**: a click on a cell puts the step in or takes it out (an undo step). **SWING** beside them is
-  the pattern's swing amount.
+  its **swing track**. On every lane, as in FL Studio's step sequencer (since 0.22.0): a click switches a cell, and a
+  drag gives every cell it crosses on that lane the state the click gave it; a right-click clears a cell and a right
+  drag clears every cell it crosses. A drag stays on the lane it started on, and a press, with its drag, is one undo
+  step. Ctrl-click is a left click here. **SWING** beside them is the pattern's swing amount.
 - **The pattern grid's CPY and PST** take the whole pattern at PATTERNS = ALL TRACKS: all six tracks' steps and
   locks, their swing and slide tracks and arpeggiators, TRANSPOSE's settings, the swing amount and the pattern's
   kit, as the unit's PATTERN COPY does. At PER TRACK they take the track shown's alone, as in Mono Track.
@@ -634,6 +636,14 @@ moves at the unit's knob speed. Every other modulatable parameter already worked
 clap_test checks that a -127 offset silences the track and that 0 restores it; 0.21.0 fails it.
 It has not been tried in Bitwig.
 
+0.22.0 paints the lanes over the pads as FL Studio's step sequencer does, in both lane sets: a drag paints or
+clears every cell it crosses on its lane, a right drag clears, and each press is one undo step. The offscreen
+AppKit test drags on AMP, FILT and LFO and on the slide and swing tracks: a fast drag that skips cells, drags past
+both ends and across the gap between the two halves, a pointer wandering over the other lanes, a right drag from
+an empty cell, ctrl, the missing third lane and the undo count. Nine planted bugs each failed it. The events came
+from the test, not from a mouse, and the lanes have not been tried in Bitwig. Only the editor changed, so the
+firmware comparison was not run again.
+
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
 voice allocator. A note sent on by AUTO TRACK or MULTI TRIG reaches the allocator whatever its track, as on the unit.
@@ -683,8 +693,8 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   notes and automation across control boundaries and resets at 44.1, 48 and 96 kHz with different host buffers.
 - `tests/gui_test.m`'s part "super" also takes the kit being played from the editor as a dump, changes it and gives
   it back: it is played, as undo steps, and the editor is made anew only after the call. The same with the pattern
-  playing, which the editor then shows. The lanes as the slide and swing tracks (a cell, the third lane, a name,
-  what is drawn), the grid's CPY and PST with another track's trigs and the pattern's tracks, and a kit saved and
+  playing, which the editor then shows. The lanes as the slide and swing tracks (a cell, a drag and a right drag, the third
+  lane, a name, what is drawn), the grid's CPY and PST with another track's trigs and the pattern's tracks, and a kit saved and
   loaded by number.
 - `tests/clap_test.c` and `tests/gui_test.m` are Mono Track's: they check a single track and its editor. The
   bundle lists Mono Super alone; the tests reach the single tracks through a factory of their own

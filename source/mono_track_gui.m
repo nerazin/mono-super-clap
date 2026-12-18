@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_21_1
+#define MTEditorView MonoSuperEditorView_0_22_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -388,6 +388,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSRect _listFrom;    /* what was pressed to open it: let go there, the list stays open, for a click on a line */
    NSPoint _listAt;     /* and where: let go without a move, it stays open too, though a line may lie under the pointer (an LFO's list opens over its value) */
    BOOL _rhythmDrag;    /* a drag draws offsets in the rhythm and offset track */
+   int _laneDrag;       /* the lane a press paints, or -1; _laneOn what it paints, _lanePad the cell it was last on */
+   BOOL _laneOn;
+   int _lanePad;
    int _ownScroll;      /* the own parameter a scroll turns, or -1: one gesture, ended in tick */
    BOOL _ownScrolled;
    double _ownScrollValue;
@@ -410,7 +413,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _ui = ui;
    _params = plugin->get_extension(plugin, CLAP_EXT_PARAMS);
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
-   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _list = _gridHover = _ownDrag = _ownScroll = -1;
+   _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _list = _gridHover = _ownDrag = _ownScroll = _laneDrag = -1;
    _track = mt_ui_track(plugin);
    const int page = mt_ui_scale_page(plugin);
    _page = page <= [self lastPage] ? page : 0;   /* a shorter track leaves the window's choice intact */
@@ -1164,6 +1167,46 @@ static NSRect faderRail(const Ctl *c) {
       if (m >> t & 1) fillRound(cell, 2, C(TRIG, a));
       else strokeRound(NSInsetRect(cell, 0.5, 0.5), 2, 1, C(LINE, a));
    }
+}
+/* Pad k's step on lane `which` set on or off; a trig set either way takes its step's NOTE OFF away, as a click always did. */
+- (void)setLane:(int)which pad:(int)k on:(BOOL)on {
+   const int t = [self stepOf:k];
+   if (_laneSet) {
+      if (which < 2 && (BOOL)(mt_ui_track_mask(_p, which) >> t & 1) != on) mt_ui_track_toggle(_p, which, t);
+      return;
+   }
+   MtPattern *q = [self pat];
+   const uint64_t was = on ? atomic_fetch_or_explicit(&q->mask[which], 1ull << t, memory_order_relaxed)
+                           : atomic_fetch_and_explicit(&q->mask[which], ~(1ull << t), memory_order_relaxed);
+   if ((BOOL)(was >> t & 1) == on) return;
+   atomic_fetch_and_explicit(&q->mask[UI_OFF], ~(1ull << t), memory_order_relaxed);
+   static const char *const names[3] = {"AMP Trig", "FILT Trig", "LFO Trig"};
+   mt_ui_pattern_changed(_p, names[which]);
+}
+/* As FL Studio's step sequencer: a left press switches its cell, a right press clears it, and the drag gives every cell it
+ * crosses on that lane the same state, as one undo step. */
+- (void)pressLane:(const Ctl *)c at:(NSPoint)pt right:(BOOL)right {
+   const int pad = [self laneAt:pt];
+   if (pad < 0 || (_laneSet && c->id == 2)) return;
+   const uint64_t m = _laneSet ? mt_ui_track_mask(_p, c->id) : atomic_load_explicit(&[self pat]->mask[c->id], memory_order_relaxed);
+   mt_ui_change_begin(_p);   /* ended by mouseUp or rightMouseUp */
+   _laneDrag = c->id;
+   _laneOn = !right && !(m >> [self stepOf:pad] & 1);
+   _lanePad = pad;
+   [self setLane:c->id pad:pad on:_laneOn];
+}
+- (void)paintLane:(NSPoint)pt {
+   int pad = [self laneAt:pt];
+   if (pad < 0) pad = pt.x < 43 ? 0 : pt.x > 883 ? UI_PAGE - 1 : -1;   /* past either end it crossed the last cell; between two, none yet */
+   if (pad < 0) return;
+   for (int k = MIN(pad, _lanePad); k <= MAX(pad, _lanePad); ++k) [self setLane:_laneDrag pad:k on:_laneOn];   /* a fast drag skips cells */
+   _lanePad = pad;
+   [self tick:nil];
+}
+- (void)endLane {
+   if (_laneDrag < 0) return;
+   _laneDrag = -1;
+   mt_ui_change_end(_p);
 }
 - (int)cellAt:(NSPoint)pt {
    const NSRect r = _c[_grid].r;
@@ -2077,6 +2120,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    [self closeList];
    [self endOwn];
    if (_rhythmDrag) { _rhythmDrag = NO; mt_ui_change_end(_p); }
+   [self endLane];
    _winSeen = -1;
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
@@ -2499,6 +2543,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    [self endOwn];
    _listPress = NO;
    if (_rhythmDrag) { _rhythmDrag = NO; mt_ui_change_end(_p); }
+   [self endLane];
    mt_ui_rec(_p, NO);
    _erasing = 0;
    [self sizeSettled];
@@ -2897,11 +2942,14 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    else if (i >= 0 && _c[i].kind == C_PAD) _heldLatch ^= 1u << _c[i].id;
    else if (i >= 0 && _c[i].kind == C_PAGE && _dragCtl < 0) [self selectPage:_c[i].id];
    else if (i >= 0 && _c[i].kind == C_GRID) [self moveCursor:[self cellAt:pt]];
+   else if (i >= 0 && _c[i].kind == C_LANE && _dragCtl < 0) { [self pressLane:&_c[i] at:pt right:YES]; [self tick:nil]; }
    else if (i >= 0 && _c[i].kind == C_SIZE && _dragCtl < 0) [self openSizes:&_c[i]];
 }
 - (void)rightMouseDragged:(NSEvent *)e {   /* not a mouseMoved: the button may still be down */
    if (_pinLoose) [self movePin:[self convertPoint:e.locationInWindow fromView:nil]];
+   else if (_laneDrag >= 0) [self paintLane:[self convertPoint:e.locationInWindow fromView:nil]];
 }
+- (void)rightMouseUp:(NSEvent *)e { (void)e; [self endLane]; }
 - (void)mouseDown:(NSEvent *)e {
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
    if (_list >= 0) {   /* a click on a line picks it, anywhere else closes the list */
@@ -2977,21 +3025,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
    case C_PATTERN: [self showSetup:_setup == 2 ? -1 : 2]; break;
    case C_CLOSE: [self showSetup:-1]; break;
    case C_PCHANGE: mt_ui_set(_p, P_PAT_NOW, c->id); break;
-   case C_LANE: {   /* the one trig, as the unit's TRIG SELECT on AMP, FILTER or LFO: no pitch comes with it; a NOTE OFF goes */
-      const int pad = [self laneAt:pt];
-      if (pad < 0) break;
-      const int t = [self stepOf:pad];
-      if (_laneSet) {   /* the step in the track's slide or swing track */
-         if (c->id < 2) mt_ui_track_toggle(_p, c->id, t);
-         break;
-      }
-      MtPattern *q = [self pat];
-      atomic_fetch_and_explicit(&q->mask[UI_OFF], ~(1ull << t), memory_order_relaxed);
-      atomic_fetch_xor_explicit(&q->mask[c->id], 1ull << t, memory_order_relaxed);
-      static const char *const names[3] = {"AMP Trig", "FILT Trig", "LFO Trig"};
-      mt_ui_pattern_changed(_p, names[c->id]);
-      break;
-   }
+   case C_LANE: [self pressLane:c at:pt right:NO]; break;   /* the one trig, as the unit's TRIG SELECT on AMP, FILTER or LFO, or the step in the track's slide or swing track; ctrl-click too (the user's choice) */
    case C_GRID: {   /* a click picks one; ctrl-click, as right-click, only puts CPY and PST there */
       const int k = [self cellAt:pt];
       if (k < 0) break;
@@ -3086,6 +3120,7 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       [self tick:nil];
       return;
    }
+   if (_laneDrag >= 0) { [self paintLane:pt]; return; }
    if (_pin >= 0) { [self movePin:pt]; return; }
    if (_ownDrag >= 0) {   /* an own parameter: its range, or twenty steps of it, over 200 points */
       const int k = _c[_ownDrag].id, hi = mt_ui_own_hi(_p, k);
@@ -3140,7 +3175,8 @@ static double lfoShape(int wave, double x, const int8_t *rnd) {
       [self tick:nil];
       return;
    }
-   _rhythmDrag = NO;   /* its undo step ends below */
+   _rhythmDrag = NO;   /* its undo step ends below, and a lane's */
+   _laneDrag = -1;
    [self checkHolds];
    [self erase:NO by:1];
    [self rec:NO by:1];

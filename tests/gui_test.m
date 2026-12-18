@@ -307,6 +307,15 @@ static void mouse(NSEventType t, CGFloat x, CGFloat y, NSEventModifierFlags m, i
    else if (t == NSEventTypeLeftMouseDragged) [V mouseDragged:e];
    else if (t == NSEventTypeLeftMouseUp) [V mouseUp:e];
    else if (t == NSEventTypeRightMouseDown) [V rightMouseDown:e];
+   else if (t == NSEventTypeRightMouseDragged) [V rightMouseDragged:e];
+   else if (t == NSEventTypeRightMouseUp) [V rightMouseUp:e];
+}
+/* A press at the first of n points, a drag through the others, let go at the last; with the right button if `r`. */
+static void stroke(BOOL r, NSEventModifierFlags m, int n, const CGFloat *xy) {
+   mouse(r ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown, xy[0], xy[1], m, 1);
+   for (int i = 1; i < n; ++i) mouse(r ? NSEventTypeRightMouseDragged : NSEventTypeLeftMouseDragged, xy[2 * i], xy[2 * i + 1], m, 1);
+   mouse(r ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp, xy[2 * n - 2], xy[2 * n - 1], m, 1);
+   pump();
 }
 static void click(CGFloat x, CGFloat y) { mouse(NSEventTypeLeftMouseDown, x, y, 0, 1); mouse(NSEventTypeLeftMouseUp, x, y, 0, 1); pump(); }
 static void dbl(CGFloat x, CGFloat y) { click(x, y); mouse(NSEventTypeLeftMouseDown, x, y, 0, 2); mouse(NSEventTypeLeftMouseUp, x, y, 0, 2); pump(); }
@@ -2620,6 +2629,24 @@ int main(int argc, char **argv) {
          CHECK(undoSteps == 2 && !strcmp(undoName, "Swing Track") && atomic_load(&ui->pat[0].mask[UI_AMP]) == amp, "two undo steps, no trig moved: %d, %s", undoSteps, undoName);
          CHECK(image() && pat[XP_SLIDE + 8 * 2 + 7] == 0x04 && pat[XP_SWING + 8 * 2 + 7] == (0xaa & ~0x20) && pat[XP_SWING + 8 * 3 + 7] == 0xaa && !pat[XP_SLIDE + 8 * 3 + 7],
                "track 3's slide and swing tracks in the pattern: %02x %02x", pat[XP_SLIDE + 8 * 2 + 7], pat[XP_SWING + 8 * 2 + 7]);
+         {   /* a drag paints the slide track across the halves' gap, over the swing track's row; a right drag clears the swing track */
+            undoSteps = 0;
+            const CGFloat slide[] = {padx(6), 281 + 6, padx(9), 281 + 14 + 6}, swing[] = {padx(0), 281 + 14 + 6, padx(3), 281 + 6};
+            stroke(NO, 0, 2, slide);
+            stroke(YES, 0, 2, swing);
+            CHECK(undoSteps == 2 && !strcmp(undoName, "Swing Track") && !undoOpen && image() && pat[XP_SLIDE + 8 * 2 + 7] == 0xc4 && pat[XP_SLIDE + 8 * 2 + 6] == 0x03 &&
+                  pat[XP_SWING + 8 * 2 + 7] == 0x80 && pat[XP_SWING + 8 * 2 + 6] == 0xaa && atomic_load(&ui->pat[0].mask[UI_AMP]) == amp,
+                  "slide and swing by drags: %d steps, %02x%02x %02x%02x", undoSteps, pat[XP_SLIDE + 8 * 2 + 6], pat[XP_SLIDE + 8 * 2 + 7], pat[XP_SWING + 8 * 2 + 6], pat[XP_SWING + 8 * 2 + 7]);
+            const CGFloat unslide[] = {padx(9), 281 + 6, padx(6), 281 + 6};   /* from a lit cell: off */
+            stroke(NO, 0, 2, unslide);
+            click(padx(1), 281 + 14 + 6);
+            click(padx(3), 281 + 14 + 6);
+            const CGFloat third[] = {padx(0), 281 + 28 + 6, padx(5), 281 + 28 + 6};   /* no third track */
+            stroke(NO, 0, 2, third);
+            stroke(YES, 0, 2, third);
+            CHECK(undoSteps == 5 && image() && pat[XP_SLIDE + 8 * 2 + 7] == 0x04 && !pat[XP_SLIDE + 8 * 2 + 6] && pat[XP_SWING + 8 * 2 + 7] == (0xaa & ~0x20),
+                  "back as they were: %d steps, %02x %02x", undoSteps, pat[XP_SLIDE + 8 * 2 + 7], pat[XP_SWING + 8 * 2 + 7]);
+         }
          click(936 + 27, 408);           /* the trigs again */
          click(padx(2), 281 + 6);
          CHECK(atomic_load(&ui->pat[0].mask[UI_AMP]) == (amp ^ 4) && !strcmp(undoName, "AMP Trig"), "AMP's lane again: %s", undoName);
@@ -5467,6 +5494,38 @@ int main(int argc, char **argv) {
       CHECK(before.n == after.n && !memcmp(before.d, after.d, before.n), "a lane's name or a gap pressed something");
       const uint64_t cellOn = rectHash(NSMakeRect(padx(12) - 21, 295, 42, 13)), cellOff = rectHash(NSMakeRect(padx(14) - 21, 295, 42, 13));   /* FILT's row */
       CHECK(cellOn != cellOff, "a lane's trig is not drawn");
+      {   /* the lanes as FL Studio's step sequencer (0.22.0): a left press switches its cell and the drag gives every cell it
+           * crosses on that lane the same state, whatever row the pointer wanders over; a right press and drag clear; ctrl is
+           * the left button (the user's choice); each press one undo step */
+         uint64_t keep[UI_MASKS];
+         for (int m = 0; m < UI_MASKS; ++m) { keep[m] = atomic_load(&q->mask[m]); atomic_store(&q->mask[m], 0); }
+         atomic_store(&q->mask[UI_OFF], 1ull << 3);   /* a NOTE OFF, which a trig painted there takes away */
+         uint64_t (^lane)(int) = ^uint64_t(int k) { return atomic_load(&q->mask[k]) & 0xffff; };
+         steps0 = undoSteps;
+         const CGFloat on[] = {padx(1), laneY(0), padx(1) + 30, laneY(1), padx(5), laneY(0) - 20, padx(5), laneY(2)};   /* a gap, then cells 2-4 skipped, off the lanes and over LFO's row */
+         stroke(NO, 0, 4, on);
+         CHECK(lane(UI_AMP) == 0x3e && !lane(UI_FILT) && !lane(UI_LFO) && !atomic_load(&q->mask[UI_OFF]) && undoSteps == steps0 + 1 && !strcmp(undoName, "AMP Trig") && !undoOpen,
+               "a drag paints AMP 2-6 alone, one undo step: %llx %llx %llx %llx, %d", lane(UI_AMP), lane(UI_FILT), lane(UI_LFO), atomic_load(&q->mask[UI_OFF]), undoSteps - steps0);
+         const CGFloat end[] = {padx(9), laneY(2), 1000, laneY(2)};
+         stroke(NO, 0, 2, end);
+         CHECK(lane(UI_LFO) == 0xfe00 && undoSteps == steps0 + 2 && !strcmp(undoName, "LFO Trig"), "past the right end: %llx", lane(UI_LFO));
+         const CGFloat off[] = {padx(12), laneY(2), padx(10), laneY(2), padx(7), laneY(1)};   /* from a lit cell, across the halves' gap */
+         stroke(NO, 0, 3, off);
+         CHECK(lane(UI_LFO) == 0xe000 && lane(UI_AMP) == 0x3e && !lane(UI_FILT) && undoSteps == steps0 + 3, "a drag from a lit cell clears: %llx", lane(UI_LFO));
+         const CGFloat erase[] = {padx(0), laneY(0), padx(3), laneY(1), padx(4), laneY(0)};   /* from an empty cell too */
+         stroke(YES, 0, 3, erase);
+         CHECK(lane(UI_AMP) == 0x20 && undoSteps == steps0 + 4 && !strcmp(undoName, "AMP Trig") && !undoOpen, "a right drag clears AMP 1-5: %llx, %d", lane(UI_AMP), undoSteps - steps0);
+         right(padx(2), laneY(1));
+         CHECK(!lane(UI_FILT) && undoSteps == steps0 + 4 && !undoOpen, "a right-click on an empty cell: %llx, %d", lane(UI_FILT), undoSteps - steps0);
+         const CGFloat back[] = {padx(15), laneY(2), -50, laneY(2)};   /* past the left end */
+         stroke(YES, 0, 2, back);
+         CHECK(!lane(UI_LFO) && undoSteps == steps0 + 5, "a right drag past the left end: %llx", lane(UI_LFO));
+         const CGFloat ctrl[] = {padx(3), laneY(0), padx(4), laneY(0)};
+         stroke(NO, NSEventModifierFlagControl, 2, ctrl);
+         CHECK(lane(UI_AMP) == 0x38 && undoSteps == steps0 + 6, "a ctrl drag paints as the left button: %llx", lane(UI_AMP));
+         for (int m = 0; m < UI_MASKS; ++m) atomic_store(&q->mask[m], keep[m]);
+         pump();
+      }
       {   /* on page 2 the lanes are steps 17-32's */
          atomic_store(&q->length, 32);
          atomic_store(&q->mask[UI_AMP], atomic_load(&q->mask[UI_AMP]) | 1ull << 28);
