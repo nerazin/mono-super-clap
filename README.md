@@ -628,6 +628,12 @@ It also checked fine adjustments, typed dB values, reset, host modulation, track
 strips, mixing with ARP open and closing mid-drag. The firmware comparison matched for 240,000 blocks
 with fixed machines and two 12,000-block runs, one in POLY. The sliders have not been tried in Bitwig.
 
+0.21.1 applies host modulation of TRK LV, including the LV sliders, in the next 48-sample frame.
+Earlier it went through the unit's knob smoothing and took about 30 ms. The stored level still
+moves at the unit's knob speed. Every other modulatable parameter already worked this way.
+clap_test checks that a -127 offset silences the track and that 0 restores it; 0.21.0 fails it.
+It has not been tried in Bitwig.
+
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
 voice allocator. A note sent on by AUTO TRACK or MULTI TRIG reaches the allocator whatever its track, as on the unit.
