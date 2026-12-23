@@ -489,7 +489,41 @@ int main(int argc, char **argv) {
       free(b.data);
       done(p);
    }
-   {  /* 0.27.0: the project switch reinterprets FB, leaving host and kit positions alone. */
+   {  /* 0.28.1: positive feedback keeps the wet signal. The final
+       * resampler must stay in range even with hot, fully wet repeats. */
+      const int rates[] = {44100, 48000, 96000};
+      for (int r = 0; r < 3; ++r) {
+         const clap_plugin_t *p = create(rates[r]);
+         const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);
+         Buffer a = {0};
+         clap_ostream_t os = {&a, buf_write};
+         clap_istream_t is = {&a, buf_read};
+         set(p, O(0, MACHINE), 10);
+         set(p, O(0, INPUT), 3);
+         set(p, 0, 0); set(p, 1, 0); set(p, 3, 127); set(p, 6, 127); set(p, 7, 64);
+         CHECK(st->save(p, &os) && a.data[7] == 13, "normal chorus");
+         uint8_t tail[2 + 24 + 128*6*48] = {0, 2};
+         for (int i = 0; i < 12; ++i) tail[2+2*i] = 200;
+         memset(tail + 26, 64, sizeof tail - 26);
+         a.data[7] = 16;
+         buf_write(&os, tail, sizeof tail);
+         CHECK(st->load(p, &is), "extended chorus");
+         double level[2];
+         for (int i = 0; i < 2; ++i) {
+            set(p, 4, i ? 127 : 0);
+            p->reset(p);
+            render(p, 0, -1, 1);
+            for (int c = 0; c < 2; ++c) {
+               if (!i) level[c] = rms(c);
+               else CHECK(level[c] > 0.01 && fabs(20*log10(rms(c)/level[c])) < 1.5,
+                          "chorus at %d, channel %d: -99%% %g, +99%% %g", rates[r], c, level[c], rms(c));
+            }
+         }
+         free(a.data);
+         done(p);
+      }
+   }
+   {  /* 0.27.0: a saved chorus-only project keeps its original positions and gain law. */
       const clap_plugin_t *p = create(44100), *q = create(44100);
       const clap_plugin_params_t *pa = p->get_extension(p, CLAP_EXT_PARAMS);
       const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);

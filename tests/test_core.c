@@ -1414,16 +1414,30 @@ static void check_machine_units(void) {
 /* Extended Ranges. Check the coefficient across the travel and measure what
  * the ring really feeds back, including the low-pass's one sample of delay. */
 static void check_chorus_range(void) {
+   /* A downward slide in hardware FB turns upward on the bipolar dial. */
+   int8_t lock[MT_STEPS];
+   memset(lock, -1, sizeof lock);
+   lock[0] = 96;
+   lock[2] = 32;
+   MtSlide slide = {0};
+   mt_slide_set(&slide, lock, 0, 16, 6, 0, 0);
+   for (int i = 0; i < 6; ++i) mt_slide_clock(&slide);
+   near_to("FB slide destination", 0, slide.next, 2, 0);
+   mt_slide_retarget(&slide, 31, 47);
+   near_to("FB clocks remaining", 0, slide.count, 6, 0);
+   for (int i = 0; i < 6; ++i) mt_slide_clock(&slide);
+   near_to("FB slide remapped", 0, slide.value / 65536.0, 47, 0.0001);
    for (int k = 0; k <= 1270; ++k) {
       const double x = k / 10.0, want = 99 * (x - 64) / (x < 64 ? 64 : 63);
       near_to("extended FB", k, mu_value(MU_FB_CH_EXT, (int32_t)lrint(x * 65536), 0), want, 0.00004);
    }
    const int at[] = {0, 32, 63, 64, 65, 96, 127};
-   for (unsigned k = 0; k < sizeof at / sizeof *at; ++k) {
+   for (int wide = 0; wide <= 1; ++wide) for (unsigned k = 0; k < sizeof at / sizeof *at; ++k) {
       const int x = at[k];
       const double want = 0.99 * (x - 64) / (x < 64 ? 64 : 63);
       MonoChorus h;
       mh_reset(&h, 0);
+      h.wide = wide;
       h.delay = mh_w(-16);   /* settled DEL 0, after the glide */
       h.blocks = MH_GATE;
       const int32_t ctl[8] = {0, 0, 0, 0x7f0000, mh_bipolar_control(x << 16), 0, 0x7f0000, 0x400000};
@@ -1433,7 +1447,7 @@ static void check_chorus_range(void) {
       mh_block(&h, ctl, quiet, out);
       for (int c = 0; c < 2; ++c) {
          first[c] = out[c][0];
-         near_to("extended FB first tap", x, first[c] / 2097152.0, (1 - want) * 0.5 * 127 / 128, 0.00001);
+         near_to("extended FB first tap", x, first[c] / 2097152.0, (1 + (wide ? fabs(want) : -want)) * 0.5 * 127 / 128, 0.00001);
       }
       /* Even fully open, LP shapes the impulse. Check its first sample on each pass. */
       const double peak = want * md_coef[127] / 8388608.0;

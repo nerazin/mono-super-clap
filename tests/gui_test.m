@@ -3435,13 +3435,42 @@ int main(int argc, char **argv) {
                setp(OWN + SU_MACHINE, 10);   /* FX CHORUS */
                P->on_main_thread(P);
                V = W.contentView.subviews.firstObject;
-               setp(4, 96);
+               /* 0.28.1: preserve physical values, including the other
+                * five tracks, the sounding lock and an inactive pattern. */
+               const int machines[] = {10, 11, 16, 9, 3, 10};
+               for (int t = 1; t < 6; ++t) setp(OWN + SU_PER*t + SU_MACHINE, machines[t]);
+               setp(256+5, 0); setp(512, 32); setp(512+1, 0);
+               setp(768, 127); setp(1024+7, 0); setp(1280+4, 0);
+               setp(0, 64); setp(3, 64); setp(4, 63);   /* -50% */
+               setp(29, 0); setp(P_LFO+5, 1); setp(P_LFO+7, 64);
+               setp(OWN+SU_SWING, 0); setp(OWN+SU_ARP+A_LEN, 15); setp(OWN+SU_ARP+A_SPD, 95);
+               setp(P_ASSIGN, 1); setp(P_ASSIGN+2, 88);
+               setp(OWN+SU_JOY+12, 1); setp(OWN+SU_JOY+14, 26);
+               P->on_main_thread(P);
+               V = W.contentView.subviews.firstObject;
+               MtUi *track = ui_of();
+               const int other = (track->cur + 1) % UI_PATTERNS;
+               atomic_store(&track->pat[track->cur].lock[2][4], 63);
+               atomic_store(&track->pat[other].lock[61][29], 64);
+               atomic_store(&track->active[4], 63);
+               char fb[64];
+               CHECK(PA->value_to_text(P, 4, val(4), fb, sizeof fb) && strstr(fb, "−50.0%"), "standard FB: %s", fb);
                NSMenuItem *item = rangeItem();
                CHECK(item.state == NSControlStateValueOff, "extended by default");
                NSData *normal = saveSuper();
                undoSteps = 0;
                [NSApp sendAction:item.action to:item.target from:item];
-               CHECK(undoSteps == 1 && !strcmp(undoName, "Extended Ranges") && val(4) == 96, "range change moved FB or missed undo");
+               const double mapped = val(4);
+               CHECK(undoSteps == 1 && !strcmp(undoName, "Extended Ranges"), "range change missed undo");
+               CHECK(mapped > 31.67 && mapped < 31.70 && PA->value_to_text(P, 4, mapped, fb, sizeof fb)
+                     && strstr(fb, "−50.0%"), "extended FB: %g %s", mapped, fb);
+               CHECK(heard(2, 4) == 32 && track->active[4] == 32 && track->pat[other].lock[61][29] == 96, "lock conversion");
+               CHECK(fabs(val(0)-28.78) < .02 && val(3) == 63.5 && val(29) == 64, "DEL MIX DFB %g %g %g", val(0), val(3), val(29));
+               CHECK(val(256+5) == 64 && val(512) == 31.75 && val(512+1) == 64 && val(768) == 92 &&
+                     fabs(val(1024+7)-53.33) < .02 && fabs(val(1280+4)-63.5) < .01, "range on tracks 2–6");
+               CHECK(val(P_LFO+5) == 5 && val(P_LFO+7) == 96 && val(OWN+SU_SWING) == 15 &&
+                     val(OWN+SU_ARP+A_LEN) == 12 && val(OWN+SU_ARP+A_SPD) == 73, "LFO or pattern timing");
+               CHECK(val(P_ASSIGN+2) == 76 && val(OWN+SU_JOY+14) == 45, "assignment amounts");
                NSData *extended = saveSuper();
                CHECK(((const uint8_t *)extended.bytes)[7] == 16 && rangeItem().state == NSControlStateValueOn, "no check or v16 state");
                int (^playedSpeed)(void) = ^int(void) { const MtUi *u = ui_of(); return atomic_load(&u->pat[u->cur].speed); };
@@ -3474,18 +3503,43 @@ int main(int argc, char **argv) {
                CHECK(val(OWN + SU_JOY + 1) == 2 && val(OWN + SU_JOY + 2) == 109 && val(OWN + SU_JOY + 8) == 19, "five semitone bend");
                restoreSuper(edited);
                CHECK(playedSpeed() == 5 && [edited isEqualToData:saveSuper()], "lost extended bank or speed on restore");
+               setp(4, 127); setp(29, 0); setp(P_LFO+7, 1); setp(OWN+SU_SWING, 2);
+               setp(256+5, 0); setp(512+1, 0); setp(768, 127); setp(1024+7, 127);
+               setp(OWN+SU_ARP+A_SPD, 95);
+               item = rangeItem();
+               [NSApp sendAction:item.action to:item.target from:item];
+               CHECK(val(4) == 0 && val(29) == 0 && val(P_LFO+7) == 0 && val(OWN+SU_SWING) == 0, "nearest signed endpoints");
+               CHECK(val(256+5) == 0 && val(512+1) == 0 && val(768) == 127 && val(1024+7) == 127, "nearest machine endpoints");
+               CHECK(playedSpeed() == 2 && val(OWN+SU_ARP+A_LEN) == 15 && val(OWN+SU_ARP+A_SPD) == 95 && !val(P_HPKEY), "nearest clock or tracking");
                restoreSuper(extended);
                dbl(49, 207);
                CHECK(val(4) == 64, "double-click FB in extended range: %g", val(4));
                restoreSuper(normal);
-               CHECK(val(4) == 96 && rangeItem().state == NSControlStateValueOff, "restore regular range");
+               CHECK(val(4) == 63 && rangeItem().state == NSControlStateValueOff, "restore regular range");
                restoreSuper(extended);
-               CHECK(val(4) == 96 && rangeItem().state == NSControlStateValueOn, "restore extended range");
+               CHECK(val(4) == mapped && rangeItem().state == NSControlStateValueOn, "restore extended range");
                item = rangeItem();
                [NSApp sendAction:item.action to:item.target from:item];
-               CHECK([normal isEqualToData:saveSuper()], "toggling the range changed saved knob or pattern data");
+               CHECK(fabs(val(4)-63) < .00004 && PA->value_to_text(P, 4, val(4), fb, sizeof fb)
+                     && strstr(fb, "−50.0%"), "restored FB: %g %s", val(4), fb);
+               CHECK(heard(2, 4) == 62 && val(29) == 0 && val(OWN+SU_SWING) == 0 &&
+                     val(OWN+SU_ARP+A_LEN) == 15 && val(OWN+SU_ARP+A_SPD) == 95, "return to whole stops");
+               CHECK(val(P_ASSIGN+2) == 88 && val(OWN+SU_JOY+14) == 26, "restored assignments");
                dbl(49, 207);
                CHECK(val(4) == 0, "double-click FB in normal range: %g", val(4));
+               /* A chorus-only project has no other ranges to convert. */
+               NSMutableData *legacy = [normal mutableCopy];
+               uint8_t *header = legacy.mutableBytes;
+               const uint8_t flag[] = {0, 1};
+               const int hasWaves = header[7] == 14;
+               header[7] = 15;
+               [legacy appendBytes:flag + hasWaves length:2-hasWaves];
+               restoreSuper(legacy);
+               setp(4, 32);
+               item = rangeItem();
+               [NSApp sendAction:item.action to:item.target from:item];
+               CHECK(fabs(val(4)-62.37) < .001 && val(0) == 64 && val(29) == 0 && val(256+5) == 0
+                     && val(OWN+SU_SWING) == 0, "leaving 0.27 chorus-only mode: %g", val(4));
             }
             method_setImplementation(mp, was);
             restoreSuper(before);

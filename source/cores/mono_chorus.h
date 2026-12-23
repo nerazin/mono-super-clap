@@ -220,9 +220,12 @@ static void mh_block(MonoChorus *h, const int32_t ctl[MH_CONTROLS],
    }
    h->y6d[0] = lp[1][6]; h->y6d[1] = lp[0][7]; h->y6d[2] = lp[1][7];
 
-   /* the rings: dry x (1 - fb) / 2 + fb x the low-passed wet, with signed fb */
+   /* The return is signed in both bipolar modes. */
    const mh_acc fb = mh_w(-ctl[MH_FEEDBACK]) - mh_w(MH_FB_OFFSET);
-   const int32_t back = mh_sat(fb), through = mh_sat((mh_w(MH_ONE) - fb) >> 1);
+   /* Match the hardware's first tap at the same feedback magnitude.
+    * Only the return changes polarity. Keep the 0.27 chorus-only sound. */
+   const mh_acc feed = h->wide && fb > 0 ? -fb : fb;
+   const int32_t back = mh_sat(fb), through = mh_sat((mh_w(MH_ONE) - feed) >> 1);
    for (int c = 0; c < 2; ++c)
       for (int i = 0; i < MH_FRAMES; ++i)
          h->ring[c][(base + i) & MH_MASK] = mh_sat(mh_mpy(dry[c][i], through) + mh_mpy(back, lp[c][i]));

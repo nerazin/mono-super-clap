@@ -355,11 +355,24 @@ Choose **Extended Ranges (experimental)** in the menu with **Import SysEx…**.
 It starts off and applies to all six tracks in this instance. Precise Values
 shows the new units. You can type a physical value such as `-50%` on DFB.
 
-**Turn down your monitors before switching.** Existing knobs, parameter locks,
-automation and SysEx keep their stored positions. Turning on Extended Ranges
-changes what those positions mean. A quiet delay can start to build up, and
-DYNAMIX can add 48 dB. The switch supports undo. Turning it off restores the
-hardware mappings. The changes you make to knobs and patterns stay in place.
+**Lower your monitoring level before opening a 0.28.0 patch with positive
+chorus feedback.** The wet signal can be much louder in 0.28.1, especially
+near +99%. Delay feedback can still exceed unity and DYNAMIX can add 48 dB.
+
+Starting with **0.28.1**, switching in either direction matches the physical
+settings of the current kit across all six tracks. For example, CHORUS FB at
+**−50.0%** stays at **−50.0%**. The knob moves because the two scales put
+that percentage at different positions. If a value is unavailable, Super
+uses the closest setting. Positive FB goes to the hardware minimum of
+about −0.8%. Turning off a ½× or ¼× pattern selects ¾×.
+
+The switch also converts pattern locks, arpeggiator timing, swing and
+assignment amounts. Locks and other stepped controls round to an available
+step. Switching back can therefore give a slightly different setting.
+**Undo** restores the whole edit. The sound can still change with modulation,
+and the host can send new values from existing automation lanes. Super leaves
+those lanes and the original bytes in saved kit slots and SysEx files alone.
+Recalling a stored kit uses its knob positions in the selected range.
 
 #### Shared controls
 
@@ -384,8 +397,10 @@ hardware mappings. The changes you make to knobs and patterns stay in place.
 
 CHORUS, FLANGER, PHASER, DYNAMIX and REVERB reach wet only at maximum MIX.
 On CHORUS, a newly assigned machine starts at zero feedback. Double-click FB ±
-to reset it. Positive feedback preserves polarity, and the input to the delay
-lines scales by `(1 − feedback) / 2`. High positive values give a quieter first tap.
+to reset it. With full Extended Ranges, the first wet tap now has the same
+level for positive and negative feedback of equal magnitude. Positive
+feedback preserves polarity. The output after sample-rate conversion is
+bounded at full scale in this mode. Strong feedback can still clip.
 
 #### Synthesis
 
@@ -429,13 +444,15 @@ rates below reverse direction below 64 and stop at 64.
 
 Full Extended Ranges needs **Super 0.28.0 or later**. The project or preset
 stores the switch, filter tracking percentages and extra arpeggio steps.
-Version 16 also retains those edits and the two slower speeds when you switch
-off. In that case the longer rhythms and tracking amounts are inactive and the
-two slower speeds play at 1×. With the switch off and no extended data, Super
-continues to save version 13, or 14 with user waveforms.
+Version 16 retains the extra rhythm steps while the switch is off.
+When leaving Extended Ranges, enabled filter tracking rounds to off below
+50% and to 100% otherwise. A project saved with the switch off in 0.28.0
+can still contain a hidden slow speed. It plays at 1× as before. With the
+switch off and no extended data, Super continues to save version 13, or 14 with user waveforms.
 
 A 0.27.0 project saved with Extended Ranges on keeps **bipolar chorus only**
-and saves as version 15. Switch off and back on to opt into the full set.
+with the original gain law and saves as version 15. Switch off and back on
+to opt into the full set.
 Projects from before 0.27.0 start with the switch off.
 
 Kit and pattern SysEx carry the hardware knob numbers and the first 16
@@ -858,6 +875,20 @@ all 21 machines with SYN controls. GND GND has none. The audio comparison
 with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
+
+0.28.1 matches values when switching [Extended Ranges](#extended-ranges-experimental).
+Offscreen AppKit tests cover the six tracks, a sounding lock, an inactive
+pattern, timing, nearest endpoints and state recall. In a separate playback
+test at 44.1, 48 and 96 kHz, six switches at each of six feedback settings
+held the coefficient within one 24-bit unit. Stereo impulse tests check the
+first tap and the polarity of two repeats. With low-level noise, minimum DEL,
+zero DEP and fully wet MIX, +99% feedback measured about 46 dB louder than
+in 0.28.0, within 0.7 dB of −99% on each channel at those rates. The effect
+depends on the input and settings. The 66 chorus-only version 15 renders
+matched 0.28.0 byte for byte. With the switch off, all 25,344,000 output
+words matched emulated OS 1.32B across 264,000 blocks, including POLY.
+The extended sound has no hardware reference. I have not tried this build
+in Bitwig.
 
 0.28.0 expands the same [Extended Ranges switch](#extended-ranges-experimental).
 With it off, all 25,344,000 output words matched emulated OS 1.32B across

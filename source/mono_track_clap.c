@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.28.0"
+#define MT_VERSION "0.28.1"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -232,6 +232,7 @@ static Frame rs_pop(Resampler *r) {
 enum { PEND_ON = 1, PEND_OFF = 2, PEND_FILT = 4, PEND_LFO = 8 };   /* ON/OFF share the firmware's AMP cell: the last wins */
 typedef struct {
    MtHost cpu;
+   uint8_t ranges;                    /* encoding of the words being slewed */
    MonoTrack track;
    bool settled, quick, reload;       /* quick: assigned by POLY, so the machine starts from its init */
    bool assign;                       /* another machine was assigned: it starts at the next frame, the track going on */
@@ -501,8 +502,11 @@ static void publish_lfos(Plugin *s) {
 
 static void su_assign(void *super, const Plugin *s, const Voice *v, MtHost *h);   /* in Mono Super: KIT ASSIGN's twelve rows, the joystick's from SUPER */
 /* Start of a control frame (three blocks): the words the main CPU sends. */
-static void control_frame(Plugin *s, Voice *v, VoiceInit *init) {
+static void control_frame(Plugin *s, Voice *v, VoiceInit *init, uint8_t ranges) {
    MtHost *h = &v->cpu;
+   h->wide = ranges == XR_ALL;
+   const bool remapped = v->ranges != ranges;
+   v->ranges = ranges;
    int32_t mod[MT_KNOBS + 24];
    bool any = false;
    for (int p = 0; p < P_LEVEL; ++p) {
@@ -535,8 +539,19 @@ static void control_frame(Plugin *s, Voice *v, VoiceInit *init) {
    h->word[W_FTRIG] = (news & PEND_FILT) != 0;
    if (news & PEND_LFO) h->lfo_trig = 1;
    v->pending = 0;
-   if (v->reload && (news & PEND_ON)) {   /* POLY: the voice takes the sound at its next note, with no slew (0x24b998) */
-      v->reload = false;
+   if (remapped && !start) {
+      /* The active lock and the next step already use the new range.
+       * Keep the remaining slide time and any pending LFO triggers. */
+      for (int id = 0; id < MT_LOCKS; ++id) {
+         MtSlide *slide = &s->slide[id];
+         if (!slide->count && s->queue[id] == QUEUE_NONE) continue;
+         const int8_t now = atomic_load(&s->ui.active[id]);
+         if (s->queue[id] != QUEUE_NONE) s->queue[id] = now;
+         if (slide->count) mt_slide_retarget(slide, now, atomic_load(&s->ui.pat[s->seq.pat].lock[slide->next][id]));
+      }
+   }
+   if (remapped || (v->reload && (news & PEND_ON))) {   /* POLY: the voice takes the sound at its next note, with no slew (0x24b998) */
+      if (news & PEND_ON) v->reload = false;
       for (int k = 0; k < MT_KNOBS; ++k) h->word[k < 8 ? W_SYN + k : k - 8] = h->knob[k];
       h->word[W_LEVEL] = h->level;
    }
@@ -616,7 +631,7 @@ static void native_frame(Plugin *s, const double in[4], double out[2]) {
          Voice *v = &s->voice[n];
          if (frame_start) {
             VoiceInit init;
-            control_frame(s, v, &init);
+            control_frame(s, v, &init, XR_NORMAL);
             apply_init(s, v, &init, v->cpu.block);
          }
          if (fx) {
@@ -1693,6 +1708,8 @@ static void unit_text(const Plugin *s, int id, double v, double by, char *out, u
    const int step = mu_step(kind, knob_word(v), side), reads = mu_step(kind, knob_word(x), side);
    x += step < reads ? -0.1 : step > reads ? 0.1 : 0;   /* 63.96 plays as 63 and reads 63.9 */
    char n[32], t[32];
+   /* The first active position can be less than half a displayed tenth. */
+   if (expanded(s) && (kind == MU_BASE || kind == MU_CVOL) && !x && knob_word(v) >= 256) x = 0.1;
    number_text(s, id, x, n, sizeof n);
    if (!expanded(s) && kind == MU_WID_DD) mu_dd_text(knob_word(x), side, t, sizeof t);
    else real_text(s, kind, mu_scaled(expanded(s),kind, knob_word(x), side), t, sizeof t);

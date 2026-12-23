@@ -447,7 +447,10 @@ static int mt_step_msgs(unsigned bits, int pitch, const uint8_t chord[MT_CHORD],
  * A parameter locked on a step of the track's slide track moves to the value it is next locked to, a step each MIDI
  * clock: the lock routine 0x2313c4 sets it up, the clock routine 0x23901e steps it. What moves is the knob's target
  * (value >> 16), which the word then follows by the slew; the next locked step sets the word itself. */
-typedef struct { int32_t inc, value, count; } MtSlide;   /* 0x2bc7f6 + 0x300 x track + 12 x parameter */
+typedef struct {
+   int32_t inc, value, count;   /* 0x2bc7f6 + 0x300 x track + 12 x parameter */
+   int next;                    /* destination step, for a range change in flight */
+} MtSlide;
 /* lock: the parameter's lock on each step of the pattern playing, -1 none; step: the step now, in the slide track;
  * clocks: MIDI clocks a step; amount, swing: the pattern's swing amount and the track's swing mask, since a swung step
  * is that much later. Nothing is set up when no other step locks the parameter. */
@@ -460,10 +463,18 @@ static void mt_slide_set(MtSlide *q, const int8_t lock[MT_STEPS], int step, int 
       const int now = (int)(swing >> step & 1), then = (int)(swing >> next & 1);
       if (now != then) n += (now ? -1 : 1) * (amount * clocks / 50);
       q->inc = (int32_t)(((n < 0 ? n + 1 : n) >> 1) + (lock[next] - lock[step]) * 65536) / n;
+      q->next = next;
       q->value = lock[step] * 65536;
       q->count = n;
       return;
    }
+}
+/* Keep the time left on a slide when its two endpoints are re-encoded. */
+static void mt_slide_retarget(MtSlide *q, int now, int end) {
+   if (now < 0 || end < 0) { q->count = 0; return; }
+   if (!q->count || (now == (q->value >> 16) && end == (q->value + q->inc*q->count + 32768) >> 16)) return;
+   q->value = now * 65536;
+   q->inc = ((end-now)*65536 + q->count/2) / q->count;
 }
 /* One MIDI clock of a slide. Returns the knob's new target, or -1 when it is not sliding. */
 static int mt_slide_clock(MtSlide *q) {

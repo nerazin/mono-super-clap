@@ -85,7 +85,8 @@ typedef struct {
    Plugin *track[SU_TRACKS];
    _Atomic uint64_t value[SU_PARAMS];
    _Atomic int16_t tracking[SU_TRACKS][2];
-   _Atomic uint8_t extended;             /* experimental ranges, saved only in the project or preset */
+   _Atomic uint8_t extended;          /* experimental ranges, saved only in the project or preset */
+   _Atomic bool changing_ranges;      /* publishing the converted controls */
    _Atomic bool changed;              /* a machine or EDIT TRACK changed: the host rescans, the editor follows */
    _Atomic uint8_t own_flag[SU_PARAMS];   /* the editor's moves of SUPER's own parameters, as a track's ui_flag */
    _Atomic bool own_any;              /* one of them is set */
@@ -100,6 +101,7 @@ typedef struct {
    bool active, direct;
    uint32_t latency;
    uint64_t captured, rendered;
+   uint8_t frame_ranges;             /* one encoding for a whole control frame */
    SuBlock pipe[SU_PIPE];
    int pos;
    MonoSix six;
@@ -945,8 +947,11 @@ static void su_poly_sync(Super *u) {
  * to match Monomodule One's FX phase after its 80-block warm-up. */
 static void su_capture(Super *u) {
    SuBlock *p = &u->pipe[u->captured % SU_PIPE];
-   p->extended = atomic_load_explicit(&u->extended, memory_order_relaxed);
-   const bool frame_start = p->frame_start = u->captured == 0 || u->captured % 3 == 1;
+   /* Reuse the last control frame while the editor publishes the six
+    * tracks. The DSP can keep rendering without waiting on the editor. */
+   const bool frame_start = p->frame_start = !u->captured || (u->captured % 3 == 1 && !atomic_load(&u->changing_ranges));
+   if (frame_start) u->frame_ranges = atomic_load(&u->extended);
+   p->extended = u->frame_ranges;
    if (frame_start) { su_cpu_sync(u); su_poly_sync(u); su_scene_sync(u); su_pattern_sync(u); su_joy_sync_all(u); }
    if (frame_start && u->track[0]->seq.pat != u->pat_played) {   /* another pattern began: its kit, if it names one (0x233dc0, 0x23913c) */
       const int kit = atomic_load_explicit(&u->pat_kit[u->pat_played = u->track[0]->seq.pat], memory_order_relaxed);
@@ -963,9 +968,8 @@ static void su_capture(Super *u) {
       Plugin *s = p->owner[t] = u->track[track];
       Voice *v = p->voice[t] = &s->voice[u->poly ? t : 0];
       if (frame_start) {   /* PORTAMENTO ONLY LEGATO's flag: a note sets it, the frame's slew ends it */
-         v->cpu.wide = p->extended == XR_ALL;
          v->cpu.no_port = u->cpu.no_port[t];
-         control_frame(s, v, &p->init[t]);
+         control_frame(s, v, &p->init[t], p->extended);
          u->cpu.no_port[t] = v->cpu.no_port;
       }
       memcpy(w[t], v->cpu.block, sizeof w[t]);
@@ -1000,8 +1004,8 @@ static void su_render(Super *u) {
       }
       if (p->extended && v->track.machine == MT_CHORUS) {
          /* Locks, slew, assignment and LFOs have all run. Convert only this
-          * block's copy. mh_block subtracts the offset and negates FB, then
-          * uses the signed coefficient for both the loop and the dry feed. */
+          * block's copy. mh_block decodes the signed coefficient and
+          * sets the input level for this project's range mode. */
          int32_t *fb = &w[t][W_SYN + MH_FEEDBACK];
          *fb = mh_bipolar_control(*fb);
       }
@@ -1060,8 +1064,10 @@ static void su_frame(Super *u, const double in[2], double out[3][2]) {
     * startup where negative indices in rs_pop read as silence. */
    for (int b = 0; b < 3; ++b) {
       const Frame f = rs_pop(&u->down[b]);
-      out[b][0] = f.x[0];
-      out[b][1] = f.x[1];
+      /* A hot feedback tail can reach the 24-bit rails. Bound any
+       * overshoot the output FIR adds in full Extended Ranges. */
+      for (int c = 0; c < 2; ++c)
+         out[b][c] = u->frame_ranges == XR_ALL ? clamp(f.x[c], -1, 1) : f.x[c];
    }
 }
 
@@ -2031,14 +2037,17 @@ bool mt_ui_extended(const clap_plugin_t *p) {
    return u && atomic_load_explicit(&u->extended, memory_order_relaxed);
 }
 bool mt_ui_extended_knob(const clap_plugin_t *p, int id) { return extended_chorus(p->plugin_data, id); }
+#include "mono_range_convert.h"
 void mt_ui_set_extended(const clap_plugin_t *p, bool enabled) {
    const Plugin *s = p->plugin_data;
    Super *u = s->super;
    const uint8_t mode = enabled ? XR_ALL : XR_NORMAL;
-   if (!u || atomic_exchange(&u->extended, mode) == mode) return;
-   atomic_store(&u->scene_fresh,true);
+   if (!u) return;
+   const uint8_t from = atomic_load(&u->extended);
+   if (mode == from) return;
+   xr_change(u, from, mode);
    su_state_changed(u, "Extended Ranges");
-   rescan(s, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT);
+   rescan(s, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM_RESCAN_VALUES);
 }
 int mt_ui_track(const clap_plugin_t *p) { const Plugin *s = p->plugin_data; return s->super ? s->base / SU_STRIDE : -1; }
 const clap_plugin_t *mt_ui_channel(const clap_plugin_t *p, int t) {
@@ -2576,6 +2585,7 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    for (int k = 0; k < SU_PARAMS; ++k) atomic_init(&u->value[k], to_bits(su_def(k)));
    atomic_init(&u->changed, false);
    atomic_init(&u->extended, XR_NORMAL);
+   atomic_init(&u->changing_ranges, false);
    for (int t = 0; t < SU_TRACKS; ++t) for (int j = 0; j < 2; ++j) atomic_init(&u->tracking[t][j],100);
    atomic_init(&u->stale, false);
    atomic_init(&u->pat_fresh, false);
