@@ -240,15 +240,17 @@ together, the last one in pattern order sets the pitch. Each track starts at C4 
 you use the arrows again or play a MIDI note on that track. This setting lasts for the life of the plug-in instance.
 
 **INTL on the LFO tabs.** Choose the TRI wave and TRIG mode. Set MULT to 4X, SPD to 64 and DPTH to 36.
-Play a note with INTL at 0, then at 6 and 12. The bright trace drops to the centre line
-roughly twice per cycle at 6 and four times at 12. The faint blue wave keeps going underneath.
-The dot moves to zero while the gate is closed and rejoins the wave when it opens.
+With INTL at 0 the dot follows the wave. Turn INTL up and the waveform itself scrolls
+left. The line falls to zero wherever INTL cuts the modulation. Play a note at INTL 6
+for about two cuts per cycle, then at 12 for about four.
 
-The graph projects one cycle at the current rates. The dot follows the live gate, including
-retriggers, locks and modulation. In HOLD, each voice's dot keeps its sampled position and
-drops to zero independently. With a stationary or very fast wave, the whole trace switches
-with the gate. A blue band shows the range down to zero when the cuts are too close to draw
-or the whole trace would flash too fast. The graphs update while the host processes audio.
+The graph previews one cycle using the current speed and INTL timer, including locks,
+retriggers and host modulation. A stopped wave or HOLD shows one second of pulses at
+the current or sampled level. If more than five pulses would fit, the graph zooms in
+to show five. To keep fast motion legible, the wave starts at a fixed phase from 4 Hz
+and the cuts line up with an opening edge above 12 Hz.
+In POLY, HOLD draws each voice's pulses separately. The newest voice is brightest.
+The graphs update while the host processes audio.
 
 **LFO destinations.** Each tab names its destination. For example, `LFO1 SPD` above LFO3 means
 that LFO3 controls the speed of LFO1. Click the caption to select its source tab. Hover over the
@@ -705,10 +707,11 @@ carried to another instance and played there) and a cut state refused; the offsc
 the knob, both menus' items, the export and the erase with their undo steps. Six planted bugs each failed one test or
 both. No real user waveform or C6 file was at hand, and nothing of it has been tried in Bitwig. The DSP did not change.
 
-0.25.0 shows INTL on all three LFO tabs. The gate and countdown used for the display matched
-emulated OS 1.32B across 50,000 control frames. Offscreen AppKit tests check the cuts, the dot,
-stationary and fast waves, host modulation and separate HOLD gates in POLY. The audio comparison
-matched all 25,344,000 output words in 264,000 blocks, including 12,000 in POLY. The graph
+0.25.0 added INTL to all three LFO tabs. In 0.25.1 the gated waveform scrolls in place of
+the dot. The gate and countdown used for the display matched emulated OS 1.32B across 50,000
+control frames. Offscreen AppKit tests check the moving cuts, dense pulses, stopped and fast
+waves, the 4 Hz transition, host modulation and separate HOLD traces in POLY. The 0.25.1 audio
+comparison matched all 25,344,000 output words in 264,000 blocks, including 12,000 in POLY. The graph
 is an editor preview. Its drawing has not been tested in Bitwig or against a physical unit.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
