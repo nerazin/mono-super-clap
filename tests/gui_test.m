@@ -3423,6 +3423,39 @@ int main(int argc, char **argv) {
                V = W.contentView.subviews.firstObject;
                CHECK(![wav1() isEqualToString:@"MINE"] && !lit(@"Export User Waveforms") && ![V valueForKey:@"wavesSysex"], "erased: %s", wav1().UTF8String);
             }
+            {  /* 0.27.0: the size/SysEx menu, the per-instance switch and the FB default. */
+               NSMenuItem *(^rangeItem)(void) = ^NSMenuItem *{
+                  shown = nil;
+                  click(200, 7);
+                  NSMenuItem *item = [shown itemWithTitle:@"Extended Ranges (experimental)"];
+                  CHECK(item.enabled && [shown itemWithTitle:@"Import SysEx…"], "extended ranges missing from the size menu");
+                  return item;
+               };
+               show(0);
+               setp(OWN + SU_MACHINE, 10);   /* FX CHORUS */
+               P->on_main_thread(P);
+               V = W.contentView.subviews.firstObject;
+               setp(4, 96);
+               NSMenuItem *item = rangeItem();
+               CHECK(item.state == NSControlStateValueOff, "extended by default");
+               NSData *normal = saveSuper();
+               undoSteps = 0;
+               [NSApp sendAction:item.action to:item.target from:item];
+               CHECK(undoSteps == 1 && !strcmp(undoName, "Extended Ranges") && val(4) == 96, "range change moved FB or missed undo");
+               NSData *extended = saveSuper();
+               CHECK(((const uint8_t *)extended.bytes)[7] == 15 && rangeItem().state == NSControlStateValueOn, "no check or v15 state");
+               dbl(49, 207);
+               CHECK(val(4) == 64, "double-click FB in extended range: %g", val(4));
+               restoreSuper(normal);
+               CHECK(val(4) == 96 && rangeItem().state == NSControlStateValueOff, "restore regular range");
+               restoreSuper(extended);
+               CHECK(val(4) == 96 && rangeItem().state == NSControlStateValueOn, "restore extended range");
+               item = rangeItem();
+               [NSApp sendAction:item.action to:item.target from:item];
+               CHECK([normal isEqualToData:saveSuper()], "toggling the range changed saved knob or pattern data");
+               dbl(49, 207);
+               CHECK(val(4) == 0, "double-click FB in normal range: %g", val(4));
+            }
             method_setImplementation(mp, was);
             restoreSuper(before);
             click(1041 + 2 * 24, SCALEY);   /* page 3 again, as the block before left it */

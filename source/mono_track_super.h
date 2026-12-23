@@ -65,7 +65,7 @@ typedef struct {
    Plugin *owner[SU_TRACKS];
    VoiceInit init[SU_TRACKS];
    int32_t w[SU_TRACKS][MT_WORDS];
-   bool frame_start;
+   bool frame_start, extended;
 } SuBlock;
 
 /* What SUPER COPY copies of a track: its steps in a pattern with what the pattern keeps for it, and its machine. */
@@ -82,6 +82,7 @@ typedef struct {
    const clap_host_t *host;
    Plugin *track[SU_TRACKS];
    _Atomic uint64_t value[SU_PARAMS];
+   _Atomic bool extended;             /* experimental ranges, saved only in the project or preset */
    _Atomic bool changed;              /* a machine or EDIT TRACK changed: the host rescans, the editor follows */
    _Atomic uint8_t own_flag[SU_PARAMS];   /* the editor's moves of SUPER's own parameters, as a track's ui_flag */
    _Atomic bool own_any;              /* one of them is set */
@@ -157,6 +158,11 @@ typedef struct {
    char wave_name[64][4];
 } Super;
 
+static bool extended_chorus(const Plugin *s, int id) {
+   const Super *u = s->super;
+   return id == P_SYN + MH_FEEDBACK && s->machine == MT_CHORUS && u && atomic_load_explicit(&u->extended, memory_order_relaxed);
+}
+
 #ifdef MT_CHECK   /* the lab's firmware comparison sees every block of the six */
 void (*mt_super_hook)(const int32_t words[SU_TRACKS][MT_WORDS], const int32_t *adc, const int32_t bus[3][MK_BUS]);
 #endif
@@ -191,7 +197,7 @@ static bool assign_machine(Plugin *s, int m, MachineInit init) {
    const int end = init == MACHINE_SYN ? P_AMP : P_LEVEL;
    for (int id = 0; id < end; ++id) {
       /* A full editor reset gives FX the unit's envelope. Host automation retains Super's open FX defaults. */
-      const double v = init == MACHINE_ALL && id >= P_AMP && id < P_FILT ? knob_def[0][id - P_AMP] : def_of(m, id);
+      const double v = init == MACHINE_ALL && id >= P_AMP && id < P_FILT ? knob_def[0][id - P_AMP] : current_default(s, id);
       edited = edited || value(s, id) != v;
       set_value(s, id, v);
       atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);
@@ -915,6 +921,7 @@ static void su_poly_sync(Super *u) {
  * to match Monomodule One's FX phase after its 80-block warm-up. */
 static void su_capture(Super *u) {
    SuBlock *p = &u->pipe[u->captured % SU_PIPE];
+   p->extended = atomic_load_explicit(&u->extended, memory_order_relaxed);
    const bool frame_start = p->frame_start = u->captured == 0 || u->captured % 3 == 1;
    if (frame_start) { su_cpu_sync(u); su_poly_sync(u); su_scene_sync(u); su_pattern_sync(u); su_joy_sync_all(u); }
    if (frame_start && u->track[0]->seq.pat != u->pat_played) {   /* another pattern began: its kit, if it names one (0x233dc0, 0x23913c) */
@@ -958,6 +965,13 @@ static void su_render(Super *u) {
    for (int t = 0; t < SU_TRACKS; ++t) {
       Voice *v = p->voice[t];
       if (p->frame_start) apply_init(p->owner[t], v, &p->init[t], w[t]);
+      if (p->extended && v->track.machine == MT_CHORUS) {
+         /* Locks, slew, assignment and LFOs have all run. Convert only this
+          * block's copy. mh_block subtracts the offset and negates FB, then
+          * uses the signed coefficient for both the loop and the dry feed. */
+         int32_t *fb = &w[t][W_SYN + MH_FEEDBACK];
+         *fb = mh_bipolar_control(*fb);
+      }
       memcpy(v->track.ext, u->ext, sizeof u->ext);
       (t < MK_TRACKS ? u->six.b.track : u->six.a.track)[t % MK_TRACKS] = &v->track;
    }
@@ -1568,9 +1582,10 @@ static const clap_plugin_params_t su_params = {su_params_count, su_params_info, 
  * bytes). A version 11 loads with no kit in the memory. Version 13 adds, behind the kits, each pattern's kit (128
  * bytes, 0xff none), then how many patterns' images follow and each image a pattern was received as, behind its number
  * and packed size. A version 12 loads with no pattern naming a kit. Version 14 (Mono Super 0.24.0) adds, behind the
- * patterns' images, how many of the user's DigiPRO waveforms follow and each one's place, name of four and 6132 bytes; it
- * is written only when there is one, so a state without them stays a version 13, which older builds open. A version 13
- * loads with the factory's waveforms. A state before version 4 was made
+ * patterns' images, how many of the user's DigiPRO waveforms follow and each one's place, name of four and 6132 bytes.
+ * Version 15 (0.27.0) is written only for Extended Ranges. It keeps the count (even zero) and adds one flag byte after
+ * the waveforms. With the switch off, a state with user waveforms stays version 14 and one without stays version 13.
+ * Versions through 14 always restore the original ranges. A state before version 4 was made
  * when a key let go retrigged the key held under it; from 0.4.0 that key sounds on with no trig, as on the unit. ------ */
 
 typedef struct { uint8_t *at; uint64_t left; } SuBytes;
@@ -1590,8 +1605,9 @@ static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32
    if (!head || !buf) { free(head); free(buf); return false; }
    int waves = 0;
    for (int k = 0; k < 64; ++k) waves += u->wave[k] != NULL;
-   memcpy(head, "MTSU\0\0\0\015", 8);   /* version 13, or 14 with the user's waveforms */
-   head[7] = (uint8_t)(waves ? 14 : 13);
+   const uint8_t extended = atomic_load_explicit(&u->extended, memory_order_relaxed);
+   memcpy(head, "MTSU", 4);   /* keep version 13 or 14 byte for byte with the extension off */
+   head[7] = (uint8_t)(extended ? 15 : waves ? 14 : 13);
    head[SU_HEAD] = (uint8_t)(SU_RECORD & 0xff);
    head[SU_HEAD + 1] = (uint8_t)(SU_RECORD >> 8);
    for (int k = 0; k < UI_PATTERNS; ++k) {
@@ -1652,19 +1668,20 @@ static bool su_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uint32
    }
    /* the user's DigiPRO waveforms, from version 14 */
    const uint8_t count_waves = (uint8_t)waves;
-   if (waves) ok = ok && put(st, &count_waves, 1);
+   if (waves || extended) ok = ok && put(st, &count_waves, 1);
    for (int k = 0; k < 64 && ok; ++k) {
       if (!u->wave[k]) continue;
       const uint8_t place = (uint8_t)k;
       ok = put(st, &place, 1) && put(st, (const uint8_t *)u->wave_name[k], 4) && put(st, u->wave[k], MX_WAVE_BYTES);
    }
+   if (extended) ok = ok && put(st, &extended, 1);
    return ok;
 }
 static void su_main(const clap_plugin_t *p);
 static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32_t context) {
    Super *u = p->plugin_data;
    const uint64_t cap = SU_HEAD + 1 + UI_PATTERNS * 1023 + SU_TRACKS * (4 + (uint64_t)STATE_MAX) + 2 + (SU_KITS + 1) * (3 + MX_PACKED(MX_KIT_SIZE))
-                      + UI_PATTERNS + 1 + UI_PATTERNS * (3 + (uint64_t)MX_PACKED(MX_PATTERN_SIZE)) + 1 + 64 * (5 + (uint64_t)MX_WAVE_BYTES);
+                      + UI_PATTERNS + 1 + UI_PATTERNS * (3 + (uint64_t)MX_PACKED(MX_PATTERN_SIZE)) + 1 + 64 * (5 + (uint64_t)MX_WAVE_BYTES) + 1;
    uint8_t *buf = malloc(cap + 1);   /* one more: a longer state is no state */
    uint64_t got = 0;
    while (buf && got < cap + 1) {
@@ -1676,7 +1693,7 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
    const int count = buf && got >= 8 && buf[7] == 1 ? SU_PARAMS_V1 : buf && got >= 8 && buf[7] == 2 ? SU_PARAMS_V2 : buf && got >= 8 && buf[7] == 3 ? SU_PARAMS_V3 : buf && got >= 8 && buf[7] == 4 ? SU_PARAMS_V4 : buf && got >= 8 && buf[7] == 5 ? SU_PARAMS_V5 : buf && got >= 8 && buf[7] == 6 ? SU_PARAMS_V6 : buf && got >= 8 && buf[7] == 7 ? SU_PARAMS_V7 : buf && got >= 8 && buf[7] == 8 ? SU_PARAMS_V8 : buf && got >= 8 && buf[7] <= 10 ? SU_PARAMS_V10 : SU_PARAMS;
    _Static_assert(SU_PARAMS == SU_ARP + SU_ARP_PER * SU_TRACKS, "a parameter added: a count for the versions before it");
    const uint64_t params = 8 + 8 * (uint64_t)count;
-   bool ok = buf && got >= params && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 14;
+   bool ok = buf && got >= params && got <= cap && !memcmp(buf, "MTSU\0\0\0", 7) && buf[7] >= 1 && buf[7] <= 15;
    /* the patterns' own settings, from version 7: a record's size, which may grow, then 128 records */
    /* a record's size is one byte up to version 10, two from 11 (low byte first) */
    const uint64_t wide = ok && buf[7] >= 11, record = ok && buf[7] >= 7 && got > params + wide ? buf[params] | (wide ? (uint64_t)buf[params + 1] << 8 : 0) : 0,
@@ -1776,6 +1793,9 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
          at += 5 + MX_WAVE_BYTES;
       }
    }
+   /* v15 always has the v14 wave count, then the experimental flag after the waves. */
+   const bool extended = ok && buf[7] == 15;
+   if (extended) ok = at < got && buf[at++] == 1;
    ok = ok && at == got;
    if (ok) {   /* from here on something is taken: a track's state that does not hold leaves the others loaded */
       for (int k = 0; k < UI_PATTERNS; ++k) {
@@ -1815,6 +1835,7 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
          atomic_store_explicit(&u->value[j + 12 + 2], to_bits(64), memory_order_relaxed);
          atomic_store_explicit(&u->value[j + 18 + 2], to_bits(64), memory_order_relaxed);
       }
+      if (ok) atomic_store(&u->extended, extended);
       atomic_store(&u->pat_fresh, true);
       atomic_store(&u->scene_fresh, true);
       atomic_store(&u->joy_fresh, true);
@@ -1880,6 +1901,19 @@ static const clap_plugin_gui_t su_gui_ext = {
    gui_supported, gui_preferred, su_gui_create, su_gui_destroy, gui_set_scale, su_gui_get_size, gui_can_resize, gui_hints,
    su_gui_adjust, su_gui_set_size, su_gui_set_parent, gui_set_transient, gui_suggest_title, su_gui_show, su_gui_hide,
 };
+bool mt_ui_extended(const clap_plugin_t *p) {
+   const Plugin *s = p->plugin_data;
+   const Super *u = s->super;
+   return u && atomic_load_explicit(&u->extended, memory_order_relaxed);
+}
+bool mt_ui_extended_knob(const clap_plugin_t *p, int id) { return extended_chorus(p->plugin_data, id); }
+void mt_ui_set_extended(const clap_plugin_t *p, bool enabled) {
+   const Plugin *s = p->plugin_data;
+   Super *u = s->super;
+   if (!u || atomic_exchange(&u->extended, enabled) == enabled) return;
+   su_state_changed(u, "Extended Ranges");
+   rescan(s, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT);
+}
 int mt_ui_track(const clap_plugin_t *p) { const Plugin *s = p->plugin_data; return s->super ? s->base / SU_STRIDE : -1; }
 const clap_plugin_t *mt_ui_channel(const clap_plugin_t *p, int t) {
    const Plugin *s = p->plugin_data;
@@ -2415,6 +2449,7 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    u->host = host;
    for (int k = 0; k < SU_PARAMS; ++k) atomic_init(&u->value[k], to_bits(su_def(k)));
    atomic_init(&u->changed, false);
+   atomic_init(&u->extended, false);
    atomic_init(&u->stale, false);
    atomic_init(&u->pat_fresh, false);
    atomic_init(&u->scale_fresh, false);

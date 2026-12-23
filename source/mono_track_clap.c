@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.26.0"
+#define MT_VERSION "0.27.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -315,6 +315,8 @@ void (*mt_check_hook)(void *track, const int32_t *words, const int32_t out[2][MT
 
 static double bits_to(uint64_t u) { double x; memcpy(&x, &u, sizeof x); return x; }
 static uint64_t to_bits(double x) { uint64_t u; memcpy(&u, &x, sizeof u); return u; }
+static bool extended_chorus(const Plugin *s, int id);   /* Super, per instance */
+static double current_default(const Plugin *s, int id) { return extended_chorus(s, id) ? 64 : def_of(s->machine, id); }
 static double value(const Plugin *s, int id) { return bits_to(atomic_load_explicit(&s->value[id], memory_order_relaxed)); }
 static void set_value(Plugin *s, int id, double x) { atomic_store_explicit(&s->value[id], to_bits(x), memory_order_relaxed); }
 
@@ -1355,7 +1357,7 @@ static bool params_info(const clap_plugin_t *p, uint32_t i, clap_param_info_t *p
    else snprintf(pi->module, sizeof pi->module, i < P_ASSIGN ? "TRACK" : i < P_BANK ? "ASSIGN" : "PATTERN");
    pi->min_value = lo_of((int)i);
    pi->max_value = hi_of((int)i);
-   pi->default_value = def_of(s->machine, (int)i);
+   pi->default_value = current_default(s, (int)i);
    return true;
 }
 static bool params_get(const clap_plugin_t *p, clap_id id, double *v) {
@@ -1420,7 +1422,9 @@ void mt_ui_lfo_spans(const clap_plugin_t *p, const MtLfoRoute routes[3], MtLfoSp
       out[id] = (MtLfoSpan){motion_pos(id, (v >> 23) & 0x7fffff), motion_pos(id, v & 0x7fffff), visible};
    }
 }
-static bool bipolar(int m, int id) {
+static bool bipolar(const Plugin *s, int id) {
+   if (extended_chorus(s, id)) return true;
+   const int m = s->machine;
    if (id < P_AMP) return machines[m].bipolar >> id & 1;
    if (id >= P_ASSIGN) return is_assign(id) && (id - P_ASSIGN) % 3 == 2;   /* ADD: knob - 64 */
    return id < P_LFO && (knob_bipolar[id / 8 - 1] >> (id % 8) & 1);
@@ -1604,13 +1608,14 @@ static int beside(int m, int id) {
    if (list_field(id) == L_SPD) return id - L_SPD + L_MULT;
    return kind == MU_DPTH ? id - L_DPTH + L_DEST : kind == MU_ADD ? id - 1 : mu_beside(kind);
 }
-static void number_text(int m, int id, double v, char *out, uint32_t cap) {
-   if (bipolar(m, id)) signed_text(out, cap, stepped(id) ? "%+.0f" : "%+.1f", v - 64);
+static void number_text(const Plugin *s, int id, double v, char *out, uint32_t cap) {
+   if (bipolar(s, id)) signed_text(out, cap, stepped(id) ? "%+.0f" : "%+.1f", v - 64);
    else snprintf(out, cap, stepped(id) ? "%.0f" : "%.1f", v);
 }
 /* What a knob's value is in: BASE's and WDTH's are to the note while the filter follows it; DPTH's and ADD's on PTCH alone. */
 static MuKind kind_of(const Plugin *s, int id) {
    const MuKind kind = mu_kind(s->machine, id);
+   if (kind == MU_FB_CH && extended_chorus(s, id)) return MU_FB_CH_EXT;
    if (kind == MU_DPTH || kind == MU_ADD) {
       const int wave = kind == MU_DPTH ? (int)lrint(value(s, id - L_DPTH + L_WAVE)) : 0;
       if (lrint(value(s, kind == MU_DPTH ? id - L_DPTH + L_PAGE : id - 2)) != 0) return MU_NONE;
@@ -1633,7 +1638,7 @@ static void unit_text(const Plugin *s, int id, double v, double by, char *out, u
    const int step = mu_step(kind, knob_word(v), side), reads = mu_step(kind, knob_word(x), side);
    x += step < reads ? -0.1 : step > reads ? 0.1 : 0;   /* 63.96 plays as 63 and reads 63.9 */
    char n[32], t[32];
-   number_text(s->machine, id, x, n, sizeof n);
+   number_text(s, id, x, n, sizeof n);
    if (kind == MU_WID_DD) mu_dd_text(knob_word(x), side, t, sizeof t);
    else real_text(s, kind, mu_value(kind, knob_word(x), side), t, sizeof t);
    snprintf(out, cap, "%s (%s)", n, t);
@@ -1689,7 +1694,7 @@ static void text_of(const Plugin *s, int id, double v, double by, char *out, uin
    } else if (id == P_BEND) snprintf(out, cap, "%s", range_name[(int)lrint(clamp(v, 0, 7))]);
    else if (id == P_MTUNE) snprintf(out, cap, "%.1f Hz", lrint(clamp(v, 400, 499.9) * 10) / 10.0);
    else if (id == P_DTIM && !hide) echo_text(s, v, out, cap);
-   else number_text(m, id, v, out, cap);
+   else number_text(s, id, v, out, cap);
 }
 static bool params_to_text(const clap_plugin_t *p, clap_id cid, double v, char *out, uint32_t cap) {
    const Plugin *s = p->plugin_data;
@@ -1818,7 +1823,7 @@ static bool value_of(const Plugin *s, int id, const char *text, double by, doubl
       *v = clamp(w / 65536, 0, 127);
       return true;
    }
-   *v = clamp(bipolar(m, id) ? x + 64 : x, lo_of(id), hi_of(id));
+   *v = clamp(bipolar(s, id) ? x + 64 : x, lo_of(id), hi_of(id));
    return true;
 }
 static bool params_from_text(const clap_plugin_t *p, clap_id cid, const char *text, double *v) {
@@ -2325,7 +2330,7 @@ void mt_ui_paste_pattern(const clap_plugin_t *p, int k) {
    if (!s->super || !su_paste_pattern(s->super, k)) pat_load(&s->ui.pat[k], s->ui.pat_clip, MT_STEPS, 10, true, true);
    mt_ui_pattern_changed(p, "Paste Pattern");
 }
-int mt_ui_bipolar(const clap_plugin_t *p, int id) { return bipolar(((const Plugin *)p->plugin_data)->machine, id); }
+int mt_ui_bipolar(const clap_plugin_t *p, int id) { return bipolar(p->plugin_data, id); }
 int mt_ui_machine(const clap_plugin_t *p) { return ((const Plugin *)p->plugin_data)->machine; }
 int mt_ui_unused(const clap_plugin_t *p, int id) { return hidden(((const Plugin *)p->plugin_data)->machine, id); }
 

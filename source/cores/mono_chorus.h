@@ -42,6 +42,7 @@
 #define MH_MASK (MH_RING - 1)
 #define MH_GATE 128               /* blocks before the taps come in */
 #define MH_ONE 0x7fffff
+#define MH_FB_OFFSET 0xfd71       /* hardware feedback = -FB - this offset */
 
 enum { MH_DELAY, MH_DEPTH, MH_SPEED, MH_MIX, MH_FEEDBACK, MH_WIDTH, MH_LOWPASS, MH_INPUT, MH_CONTROLS };   /* DEL DEP SPD MIX FB WID LP INP */
 
@@ -99,6 +100,18 @@ typedef struct {
    int32_t ring[2][MH_RING];
    int32_t y6d[3];               /* Y:$6d..$6f after the block: low-pass outputs, interleaved at Y:$60.. */
 } MonoChorus;
+
+/* Super's experimental chorus. Keep the 0..127 positions used by locks and the
+ * host. The two halves meet at 64 and each reaches 99% (as on the flanger). */
+static int32_t mh_bipolar_feedback(int32_t w) {
+   const int32_t delta = (w < 0 ? 0 : w > 0x7f0000 ? 0x7f0000 : w) - 0x400000;
+   return (int32_t)((int64_t)delta * 0x7eb852 / (delta < 0 ? 0x400000 : 0x3f0000));
+}
+
+/* Encode that coefficient as an input to the original feedback calculation. */
+static int32_t mh_bipolar_control(int32_t w) {
+   return -mh_bipolar_feedback(w) - MH_FB_OFFSET;
+}
 
 /* The machine's init routine: LFO at -1, the delay at DEL (without the
  * block's -16), the rest at 0. */
@@ -206,8 +219,8 @@ static void mh_block(MonoChorus *h, const int32_t ctl[MH_CONTROLS],
    }
    h->y6d[0] = lp[1][6]; h->y6d[1] = lp[0][7]; h->y6d[2] = lp[1][7];
 
-   /* the rings: dry x (1 + FB') / 2 - FB' x the low-passed wet */
-   const mh_acc fb = mh_w(-ctl[MH_FEEDBACK]) - mh_w(0xfd71);
+   /* the rings: dry x (1 - fb) / 2 + fb x the low-passed wet, with signed fb */
+   const mh_acc fb = mh_w(-ctl[MH_FEEDBACK]) - mh_w(MH_FB_OFFSET);
    const int32_t back = mh_sat(fb), through = mh_sat((mh_w(MH_ONE) - fb) >> 1);
    for (int c = 0; c < 2; ++c)
       for (int i = 0; i < MH_FRAMES; ++i)

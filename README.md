@@ -348,6 +348,32 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
   loaded as a GND SIN at level 0). A kit naming a machine number the unit does not have loads that track empty.
 - The channels, ROUTING, POLY, the mutes and everything of the patterns are not the kit's, on the unit or here.
 
+### Extended Ranges (experimental)
+
+Click **DEFAULT SIZE** or **SIZE …%** at the top left to open the menu that also contains **Import SysEx…**.
+**Extended Ranges (experimental)** turns on bipolar **FB ±** for every FX CHORUS in
+this instance. It starts off. A newly assigned chorus starts at zero feedback when
+it is on. Double-click the dial to reset it, or type a value such as `+50%` or `-25%`.
+
+| Host or lock position | Normal FB | Extended readout | Extended feedback |
+| --- | --- | --- | --- |
+| 0 | −0.8% | −64 | −99% |
+| 64 | −50.8% | 0 | 0% |
+| 127 | −100% | +63 | +99% |
+
+**Switching changes the sound of existing choruses.** The stored numbers stay
+in place, including parameter locks and automation. LFOs, locks and host
+modulation can all cross zero. Negative feedback flips the polarity on each pass.
+Positive feedback keeps it. The original chorus feeds the delay lines with
+`(1 − feedback) / 2` times the input, so high positive settings give a quieter
+first wet tap. At zero you still hear the chorus, with no recirculation.
+
+The setting supports undo and is saved with the project or preset. With the
+switch on, state version 15 requires Mono Super 0.27.0 or later. Switch it off
+and save again to use the previous state format. Earlier projects open with
+the switch off. Kit and pattern SysEx keep the original numbers and carry no
+range setting. A kit imported while the switch is on uses the extended mapping.
+
 ### Precise values
 
 The knob keeps its original number. The second line shows what the setting
@@ -408,9 +434,9 @@ the plug-in computes nothing: it plays the words as they came, as the unit does.
 waveform's own four letters (USER when it has none). The waveforms are saved with the project and are part of the host's
 undo (an import and an erase are one step each). **Export User Waveforms as SysEx…** writes all of them to one file, as
 the dumps that came in, byte for byte. **Erase User Waveforms…**, after a question, gives up all of them for the
-factory's (the unit's ERASE ALL). There is no DIGIPRO MGR: no single erase, no renaming, no moving to another place. A
-project with a user's waveform is saved as state version 14, which builds before 0.24.0 do not open; one without stays
-version 13.
+factory's (the unit's ERASE ALL). There is no DIGIPRO MGR: no single erase, no renaming, no moving to another place. With Extended Ranges off,
+a project with a user's waveform uses state version 14, which requires 0.24.0 or later. One without stays at
+version 13. With Extended Ranges on, both use version 15.
 
 ### VO-6
 
@@ -764,6 +790,17 @@ all 21 machines with SYN controls. GND GND has none. The audio comparison
 with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
+
+0.27.0 adds [Extended Ranges](#extended-ranges-experimental). With the switch off,
+all 25,344,000 output words matched emulated OS 1.32B across 264,000 blocks.
+Bipolar chorus feedback goes beyond the hardware. Its tests check the coefficient
+at 1,271 positions and the polarity and level of stereo impulse repeats at seven
+settings, including silence after the first wet tap at zero. In a separate
+instrumented run at 44.1, 48 and 96 kHz, locks, LFOs, host parameter values and
+host modulation each drove the feedback through zero. CLAP tests check audio,
+typing, defaults, state with and without user waves, and isolation between
+instances. Offscreen AppKit tests check the menu, undo, redo and double-click
+defaults. The checks did not include a live Bitwig session.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the

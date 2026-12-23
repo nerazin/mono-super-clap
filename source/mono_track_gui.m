@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_26_0
+#define MTEditorView MonoSuperEditorView_0_27_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -1474,6 +1474,7 @@ static NSRect faderRail(const Ctl *c) {
    /* the label: inverted on a locked knob, as the unit's LCD inverts it */
    const char *name = strrchr(_info[ident].name, ' ');
    name = name ? name + 1 : _info[ident].name;
+   if (mt_ui_extended_knob(_p, ident)) name = "FB ±";
    const NSRect labelBox = NSMakeRect(c->r.origin.x + 4, c->r.origin.y + 4, c->r.size.width - 8, 16);
    if (lit) fillRound(labelBox, 3, C(LOCK, 1));
    else if (active >= 0) strokeRound(labelBox, 3, 1, C(LOCK, 0.9));
@@ -2056,6 +2057,10 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    h.target = self;
    h.state = mt_ui_precise_hidden() ? NSControlStateValueOn : NSControlStateValueOff;
    if (_track >= 0) {   /* the unit's memory, as files of its SysEx dumps */
+      NSMenuItem *ext = [menu addItemWithTitle:@"Extended Ranges (experimental)" action:@selector(toggleExtended:) keyEquivalent:@""];
+      ext.target = self;
+      ext.state = mt_ui_extended(_p) ? NSControlStateValueOn : NSControlStateValueOff;
+      ext.toolTip = @"Bipolar chorus feedback on all six tracks. Existing FB positions change sound. Saved with this instance.";
       [menu addItem:NSMenuItem.separatorItem];
       [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
       [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
@@ -2183,6 +2188,14 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
 - (void)setDefaultSize:(NSMenuItem *)m {
    (void)m;
    [self save:S_WIDTH value:(unsigned)lround(self.frame.size.width)];
+}
+- (void)toggleExtended:(NSMenuItem *)m {
+   (void)m;
+   if (!_p || _track < 0) return;
+   mt_ui_set_extended(_p, !mt_ui_extended(_p));
+   /* The default used by a double click changes with the range. */
+   for (int i = 0; i < 8; ++i) _params->get_info(_p, (clap_id)i, &_info[i]);
+   self.needsDisplay = YES;
 }
 /* Every instance's, at once in this process and a moment later in others. */
 - (void)hidePrecise:(NSMenuItem *)m {

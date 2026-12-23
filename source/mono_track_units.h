@@ -21,7 +21,7 @@ typedef enum {
    MU_MIX, MU_RING, MU_WIDE, MU_INTL, MU_DEP_PH,
    MU_DAMP, MU_CHRW, MU_SUBX, MU_RED, MU_RWAVE, MU_EWAVE, MU_FBFM, MU_FEN, MU_VEN,
    MU_VOC1, MU_VOC2, MU_VOIC, MU_CLEN, MU_CVOL, MU_SID_PW, MU_MFRQ, MU_WPM, MU_SFRQ,
-   MU_PTCH, MU_STRT, MU_RTRG, MU_RTIM, MU_DMIX, MU_DTIME, MU_BR, MU_WID_DD, MU_PAN, MU_MFALL, MU_MSUS
+   MU_PTCH, MU_STRT, MU_RTRG, MU_RTIM, MU_DMIX, MU_DTIME, MU_BR, MU_WID_DD, MU_PAN, MU_MFALL, MU_MSUS, MU_FB_CH_EXT
 } MuKind;
 /* MU_NOTE: a length in whole notes. MU_TIMES: to 1FRQ's ratio. MU_BLEND: from one sound to the next, 1 a step (white, pink, red).
  * MU_RANGE: the knob's row, whose text is the range of its delay lines' corners. */
@@ -112,7 +112,7 @@ static MuUnit mu_unit(MuKind kind) {
    case MU_FINE: return MU_TIMES;
    case MU_TUNE: case MU_UNIW: case MU_UNIW_PULS: return MU_CENTS;
    case MU_DPTH: case MU_DPTH_UP: case MU_DPTH_DOWN: case MU_DPTH_RND: case MU_ADD: return MU_ST;
-   case MU_FB_CH: case MU_FB_PH: case MU_FB_FL: return MU_PERCENT;
+   case MU_FB_CH: case MU_FB_CH_EXT: case MU_FB_PH: case MU_FB_FL: return MU_PERCENT;
    case MU_INP: case MU_THRS: case MU_GAIN: return MU_DB;
    case MU_WID: case MU_WID_CH: return MU_DEGREES;
    case MU_RAT: return MU_RATIO;
@@ -309,7 +309,8 @@ static double mu_value(MuKind kind, int32_t w, int32_t beside) {
    case MU_RING: return w <= 0 ? 0 : 100 * fmin(1, w / (double)0x7f0000);   /* the carrier at MIX, the input itself at 127/128 - MIX */
    case MU_INTL: return w >> 6 ? 2.0 * 96 * ((double)0x78f00000 / (w >> 6) + beside) / (44100.0 * 5760) : 0;   /* on and off once: the main OS's timer,
       every other frame, takes a step more at each turn; beside: the tick, 24 x BPM */
-   case MU_FB_CH: return -100 * (t + 0xfd71 / 8388608.0);
+   case MU_FB_CH: return -100 * (t + MH_FB_OFFSET / 8388608.0);
+   case MU_FB_CH_EXT: return mh_bipolar_feedback(w) * (100.0 / 8388608);
    case MU_FB_PH: return 100 * (2 * t - 1);
    case MU_FB_FL: return 99 * fmax(-1, fmin(1, (128 * t - 64) / 63));
    case MU_WID: return (w >> 12) * 180.0 / 2048;                                               /* both sides turn by half of it */
@@ -408,7 +409,7 @@ static void mu_text(MuKind kind, double x, char *out, size_t cap) {
       break;
    case MU_PERCENT:
       if (kind == MU_VOIC) snprintf(out, cap, "%.1f%% noise", x);
-      else snprintf(out, cap, "%s%.*f%%", fabs(x) >= 0.05 && (kind == MU_FB_CH || kind == MU_FB_PH || kind == MU_FB_FL) ? sign : "", fabs(x) < 99.95, fabs(x));
+      else snprintf(out, cap, "%s%.*f%%", fabs(x) >= 0.05 && (kind == MU_FB_CH || kind == MU_FB_CH_EXT || kind == MU_FB_PH || kind == MU_FB_FL) ? sign : "", fabs(x) < 99.95, fabs(x));
       break;
    case MU_BITS: snprintf(out, cap, "%.*f bits", fabs(x - round(x)) >= 0.05, x); break;
    case MU_HITS:
@@ -577,7 +578,7 @@ static bool mu_typed(MuKind kind, const char *text, int32_t beside, double *v) {
       mu_text(kind, mu_value(kind, k << 16, beside), t, sizeof t);
       if (!strcasecmp(text, t) && strcmp(t, "unused")) { *v = k; return true; }
    }
-   return mu_read(kind, text, &x) && mu_find(kind, x, beside, v);
+   return mu_read(kind, text, &x) && (kind != MU_FB_CH_EXT || fabs(x) <= 99) && mu_find(kind, x, beside, v);
 }
 
 #endif

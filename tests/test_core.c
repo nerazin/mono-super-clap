@@ -1411,10 +1411,47 @@ static void check_machine_units(void) {
    }
 }
 
+/* Extended Ranges. Check the coefficient across the travel and measure what
+ * the ring really feeds back, including the low-pass's one sample of delay. */
+static void check_chorus_range(void) {
+   for (int k = 0; k <= 1270; ++k) {
+      const double x = k / 10.0, want = 99 * (x - 64) / (x < 64 ? 64 : 63);
+      near_to("extended FB", k, mu_value(MU_FB_CH_EXT, (int32_t)lrint(x * 65536), 0), want, 0.00004);
+   }
+   const int at[] = {0, 32, 63, 64, 65, 96, 127};
+   for (unsigned k = 0; k < sizeof at / sizeof *at; ++k) {
+      const int x = at[k];
+      const double want = 0.99 * (x - 64) / (x < 64 ? 64 : 63);
+      MonoChorus h;
+      mh_reset(&h, 0);
+      h.delay = mh_w(-16);   /* settled DEL 0, after the glide */
+      h.blocks = MH_GATE;
+      const int32_t ctl[8] = {0, 0, 0, 0x7f0000, mh_bipolar_control(x << 16), 0, 0x7f0000, 0x400000};
+      const int32_t pulse[2][16] = {{0x200000}, {0x200000}}, quiet[2][16] = {{0}};
+      int32_t out[2][16], first[2];
+      mh_block(&h, ctl, pulse, out);
+      mh_block(&h, ctl, quiet, out);
+      for (int c = 0; c < 2; ++c) {
+         first[c] = out[c][0];
+         near_to("extended FB first tap", x, first[c] / 2097152.0, (1 - want) * 0.5 * 127 / 128, 0.00001);
+      }
+      /* Even fully open, LP shapes the impulse. Check its first sample on each pass. */
+      const double peak = want * md_coef[127] / 8388608.0;
+      for (int i = 1; i <= 2; ++i) {
+         mh_block(&h, ctl, quiet, out);
+         for (int c = 0; c < 2; ++c) {
+            near_to("extended FB repeat", x, (double)out[c][i] / first[c], i == 1 ? peak : peak * peak, 0.0005);
+            if (x == 64) for (int j = 0; j < 16; ++j) near_to("extended FB silence", j, out[c][j], 0, 0);
+         }
+      }
+   }
+}
+
 int main(void) {
    mt_tables();
    check_motion();
    check_machine_units();
+   check_chorus_range();
    int bad = 0;
    uint32_t t = 2166136261u;
    for (int k = 0; k < 127; ++k) t = st_fnv(t, mt_fdecay[k]);
