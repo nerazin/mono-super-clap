@@ -239,9 +239,9 @@ or Left or Right to move it an octave. Tap another pad to place a trig at that p
 together, the last one in pattern order sets the pitch. Each track starts at C4 and remembers its own pitch until
 you use the arrows again or play a MIDI note on that track. This setting lasts for the life of the plug-in instance.
 
-**HALF on the LFO tabs.** With TRIG set to HALF, RMP stops at its peak and IRMP at its lowest
-point. With INTL off, the dot stays there and the line continues at the held level. In ONE
-the ramp passes the midpoint and returns to zero.
+**HALF on the LFO tabs.** With INTL off, the ramp keeps its full outline, including the
+drop to zero at the midpoint. In HALF the dot stops at the tip, at the top for RMP and
+the bottom for IRMP. In ONE the dot continues along the zero line.
 
 **INTL on the LFO tabs.** Choose the TRI wave and TRIG mode. Set MULT to 4X, SPD to 64 and DPTH to 36.
 With INTL at 0 the dot follows the wave. Turn INTL up and the waveform itself scrolls
@@ -716,8 +716,9 @@ the dot. The gate and countdown used for the display matched emulated OS 1.32B a
 control frames. Offscreen AppKit tests check the moving cuts, dense pulses, stopped and fast
 waves, the 4 Hz transition, host modulation and separate HOLD traces in POLY.
 
-0.25.2 corrects the HALF marker for RMP and IRMP. The offscreen test checks both endpoints,
-a fast ramp and the return to zero in ONE. The LFO model matched emulated OS 1.32B across
+0.25.3 keeps the HALF marker correction from 0.25.2 and restores the original ramp outline.
+The offscreen test checks the outline, both endpoints, a fast ramp and the return to zero
+in ONE. The LFO model matched emulated OS 1.32B across
 6,144 control frames with INTL off and on. Audio matched all 25,344,000 output words in
 264,000 blocks, including 12,000 in POLY. The drawing was checked offscreen only.
 
