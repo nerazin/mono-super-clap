@@ -239,6 +239,17 @@ or Left or Right to move it an octave. Tap another pad to place a trig at that p
 together, the last one in pattern order sets the pitch. Each track starts at C4 and remembers its own pitch until
 you use the arrows again or play a MIDI note on that track. This setting lasts for the life of the plug-in instance.
 
+**INTL on the LFO tabs.** Choose the TRI wave and TRIG mode. Set MULT to 4X, SPD to 64 and DPTH to 36.
+Play a note with INTL at 0, then at 6 and 12. The bright trace drops to the centre line
+roughly twice per cycle at 6 and four times at 12. The faint blue wave keeps going underneath.
+The dot moves to zero while the gate is closed and rejoins the wave when it opens.
+
+The graph projects one cycle at the current rates. The dot follows the live gate, including
+retriggers, locks and modulation. In HOLD, each voice's dot keeps its sampled position and
+drops to zero independently. With a stationary or very fast wave, the whole trace switches
+with the gate. A blue band shows the range down to zero when the cuts are too close to draw
+or the whole trace would flash too fast. The graphs update while the host processes audio.
+
 **LFO destinations.** Each tab names its destination. For example, `LFO1 SPD` above LFO3 means
 that LFO3 controls the speed of LFO1. Click the caption to select its source tab. Hover over the
 caption or tab to see the depth and highlight the target. An underline points to a target on
@@ -693,6 +704,12 @@ the factory's, the answer to a request, a damaged dump refused, the state (versi
 carried to another instance and played there) and a cut state refused; the offscreen AppKit test imports a file, reads
 the knob, both menus' items, the export and the erase with their undo steps. Six planted bugs each failed one test or
 both. No real user waveform or C6 file was at hand, and nothing of it has been tried in Bitwig. The DSP did not change.
+
+0.25.0 shows INTL on all three LFO tabs. The gate and countdown used for the display matched
+emulated OS 1.32B across 50,000 control frames. Offscreen AppKit tests check the cuts, the dot,
+stationary and fast waves, host modulation and separate HOLD gates in POLY. The audio comparison
+matched all 25,344,000 output words in 264,000 blocks, including 12,000 in POLY. The graph
+is an editor preview. Its drawing has not been tested in Bitwig or against a physical unit.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
