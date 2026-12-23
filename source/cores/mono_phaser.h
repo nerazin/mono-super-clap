@@ -132,8 +132,8 @@ static void mp_block(MonoPhaser *p, const int32_t ctl[MP_CONTROLS],
    p->width = mp_sat(a);
    const int k = p->width >> 12;
    const int32_t old_s = p->rot_sin, old_c = p->rot_cos;
-   p->rot_sin = mp_sine[k];
-   p->rot_cos = mp_sine[k + 0x800];
+   p->rot_sin = xr_signed_phase(mp_sine, k);
+   p->rot_cos = xr_signed_phase(mp_sine, k + 0x800);
    mp_ramp(mp_w(old_s), p->rot_sin, rs);
    mp_ramp(mp_w(old_c), p->rot_cos, rc);
    for (int i = 0; i < MP_FRAMES; ++i) {

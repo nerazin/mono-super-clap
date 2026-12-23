@@ -50,17 +50,18 @@ static void mk_reset(MonoKernel *k, int rings, MonoTrack *const track[MK_TRACKS]
  * DEC, SUS and REL, read through the AMP envelope's tables. Any other stage,
  * the one at power-on too, holds it at full. */
 static void mk_env(MonoKernel *k, const int32_t *w) {
+   const int wide = k->track[0] && k->track[0]->wide;
    if (w[W_MCMD]) k->stage = w[W_MCMD];
    if (k->stage == 1) {
-      const mc_acc a = mc_w(k->env) + mc_w(mf_attack[(w[W_MATK] >> 16) & 127]);
+      const mc_acc a = mc_w(k->env) + mc_w(wide && w[W_MATK] < 65536 ? 8388608 : mf_attack[(w[W_MATK] >> 16) & 127]);
       k->env = mc_sat(a);
       if (a >> 47 != 0 && a >> 47 != -1) k->stage = 4;   /* past full: decay */
    } else if (k->stage == 4) {
-      const mc_acc a = -mc_mpy(k->env, mf_decay[(w[W_MDEC] >> 16) & 127]);
+      const mc_acc a = -mc_mpy(k->env, (wide ? xr_multi : mf_decay)[(w[W_MDEC] >> 16) & 127]);
       if (a > mc_mpy(w[W_MSUS], w[W_MSUS])) k->env = mc_sat(a);
       else k->stage = 5;                                  /* sustain, from the next block */
    } else if (k->stage == 5) k->env = mc_sat(mc_mpy(w[W_MSUS], w[W_MSUS]));
-   else if (k->stage == 2) k->env = mc_sat(-mc_mpy(k->env, mf_decay[(w[W_MREL] >> 16) & 127]));
+   else if (k->stage == 2) k->env = mc_sat(-mc_mpy(k->env, (wide ? xr_multi : mf_decay)[(w[W_MREL] >> 16) & 127]));
    else k->env = MC_ONE;
 }
 

@@ -29,6 +29,7 @@ typedef struct {
 typedef struct { int page, dest; int32_t value; } MtAssign;
 
 typedef struct {
+   int wide;
    int32_t knob[MT_KNOBS];  /* what each knob sends (value << 16): SYN 0-7, AMP 8-15, FILT 16-23, EFX 24-31 */
    int32_t level;           /* LEVEL << 16 */
    int32_t level_mod;       /* the host's modulation of LEVEL (word units), added after the slew as the knobs' is */
@@ -90,16 +91,17 @@ static void mt_wave(MtLfo *s, int wave, int restart, int32_t inc) {
 static void mt_lfo_evaluate(MtHost *h, int l, int restart, int32_t inc) {
    MtLfo *s = &h->lfo[l];
    const int32_t *sh = h->shadow[l];
+   const int32_t depth = h->wide ? xr_depth(sh[L_DPTH]) : sh[L_DPTH];
    const int wave = mt_list(sh[L_WAVE], 11), mode = mt_list(sh[L_TRIG], 5);
    mt_wave(s, wave & 15, restart, inc);
    const int32_t src = mode == MT_HOLD ? s->hold : s->out, st = mt_lfo_start[wave & 15];
    const int retrig = mode != MT_FREE && mode != MT_HOLD;
    if (mt_list(sh[L_PAGE], 9) == 0) {
-      const int32_t range = mt_lfo_range[mt_dest(sh[L_DEST]) & 7], d = mt_hi16(sh[L_DPTH]);
+      const int32_t range = mt_lfo_range[mt_dest(sh[L_DEST]) & 7], d = mt_hi16(depth);
       s->delta = mt_i32((int64_t)mt_i32((int64_t)(mt_i32((int64_t)d * mt_hi16(src)) >> 2) * range) - s->acc) >> 2;
       if (retrig) s->start = mt_i32((int64_t)(mt_i32((int64_t)mt_hi16(st) * d) >> 2) * range);
    } else {
-      const int32_t d = sh[L_DPTH] >> 11;
+      const int32_t d = depth >> 11;
       s->delta = mt_i32((int64_t)mt_i32((int64_t)(src >> 12) * d) - s->acc) >> 2;
       if (retrig) s->start = mt_i32((int64_t)(st >> 12) * d);
    }
@@ -116,7 +118,7 @@ static void mt_lfo_step(MtHost *h, int32_t elapsed, int32_t tick) {
       const int32_t *sh = h->shadow[l];
       const int mode = mt_list(sh[L_TRIG], 5);
       int restart = mode == MT_HOLD ? 0 : trig;
-      const int32_t d = mt_i32((int64_t)mt_i32((int64_t)(sh[L_SPD] >> 10) * tick) * elapsed);
+      const int32_t d = mt_i32((int64_t)mt_i32((int64_t)(h->wide ? xr_speed(sh[L_SPD]) : sh[L_SPD] >> 10) * tick) * elapsed);
       const int32_t q = mt_i32((int64_t)s->rem + d + 496125) / 992250;
       s->rem = mt_i32((int64_t)d + s->rem - (int64_t)q * 992250);
       const int32_t inc = mt_i32((int64_t)((uint64_t)(uint32_t)q << (6 + mt_list(sh[L_MULT], 7))));
@@ -291,7 +293,7 @@ static void mt_host_frame(MtHost *h, const int32_t *mod) {
    if (!(f & 1)) {   /* interlace timers, then every LFO moves a quarter of the way */
       for (int l = 0; l < 3; ++l) {
          MtLfo *s = &h->lfo[l];
-         const int32_t intl = h->shadow[l][L_INTL];
+         const int32_t intl = h->wide ? xr_intl(h->shadow[l][L_INTL]) : h->shadow[l][L_INTL];
          if (!intl) s->gate = 1;
          else if (s->count < 0) {
             s->count = mt_i32((int64_t)s->count + 0x78f00000);
@@ -320,7 +322,7 @@ static void mt_host_frame(MtHost *h, const int32_t *mod) {
 /* ---- the pattern's length and speed (SCALE SETUP) -------------------------------
  * A pattern is 2-64 steps, in pages of 16 (length: pattern byte 0x424). Its speed
  * (0x425) is 1X, 2X, 3/4X or 3/2X: 6, 3, 8 or 4 MIDI clocks a step (0x257e94). */
-static const int mt_clocks[4] = {6, 3, 8, 4};
+static const int mt_clocks[6] = {6, 3, 8, 4, 12, 24};
 
 /* The playhead as the sequencer's clock routine 0x23901e moves it, one MIDI clock at
  * a time (24 a beat; swing is not modelled). A step's routines run from a timer the
@@ -350,7 +352,7 @@ static void mt_seq_at(MtSeq *q, int64_t c, int length, int speed) {
    q->speed = speed;
    q->end = length;
    q->wait = q->clock ? n - q->clock : 0;
-   q->rec = q->clock > (speed ? 2 : 3) ? (q->step + 1) % length : q->step;
+   q->rec = q->clock > (speed>3 ? n/2 : speed ? 2 : 3) ? (q->step + 1) % length : q->step;
 }
 /* One clock. speed: the playing pattern's; next_length, next_speed: q->next's. Returns the step whose routines run, or -1.
  * Live recording turns to the next step in the middle of this one: at 1X after 3 of its 6 clocks, else after 2, of 3, 8
@@ -360,7 +362,7 @@ static void mt_seq_at(MtSeq *q, int64_t c, int length, int speed) {
  * each pattern keeps its own. */
 static int mt_seq_clock(MtSeq *q, int speed, int next_length, int next_speed) {
    const int run = q->wait < 1 ? q->step : -1;
-   if (q->clock == (q->speed ? 2 : 3)) q->rec = q->step == q->end - 1 ? 0 : q->step + 1;
+   if (q->clock == (q->speed>3 ? mt_clocks[q->speed]/2 : q->speed ? 2 : 3)) q->rec = q->step == q->end - 1 ? 0 : q->step + 1;
    if (++q->clock >= mt_clocks[q->speed]) {
       q->clock = 0;
       q->speed = speed;

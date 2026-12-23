@@ -148,8 +148,8 @@ static void mfl_block(MonoFlanger *f, const int32_t ctl[MFL_CONTROLS],
    f->width = mfl_sat(mfl_w(f->width) + mfl_mpy(ctl[MFL_WIDTH], mfl_glide) - mfl_mpy(f->width, mfl_glide));
    const int k = f->width >> 12;
    const int32_t old_s = f->rot_sin, old_c = f->rot_cos;
-   f->rot_sin = mfl_sine[k];
-   f->rot_cos = mfl_sine[k + 0x800];
+   f->rot_sin = xr_signed_phase(mfl_sine, k);
+   f->rot_cos = xr_signed_phase(mfl_sine, k + 0x800);
    mfl_ramp(mfl_w(old_s), f->rot_sin, rs);
    mfl_ramp(mfl_w(old_c), f->rot_cos, rc);
    for (int i = 0; i < MFL_FRAMES; ++i) {

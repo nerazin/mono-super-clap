@@ -320,6 +320,15 @@ static inline int32_t mf_dyn_rate(int32_t knob) {
    return mf_decay[mf_hi(mf_w(0x80) - b)];
 }
 
+/* Equal pitch offsets use equal time constants either side of centre.
+ * The last part of the level contour uses the faster extended AMP law. */
+static inline int32_t mf_contour_rate(int32_t w, int wide, int level) {
+   if (!wide) return mf_dyn_rate(w);
+   const int32_t d = xr_signed(w, 0x3f0000);
+   const int i = 128 - ((d < 0 ? -d : d) + 32767) / 32768;
+   return level ? xr_decay[i] : mf_decay[i];
+}
+
 /* Two stages of allpass pairs, then the two branches averaged: 32 samples to 16. */
 static void mf_decimate(MfDecim *d, const int32_t c[MF_N], int32_t out[MF_FRAMES]) {
    int32_t v[MF_N + 2];
@@ -357,6 +366,7 @@ typedef struct {
    int32_t mod;      /* the modulator's low-pass */
    int32_t env[3];   /* STAT: 1ENV's; PAR: 1ENV 2ENV 3ENV; DYN: 2ENV's, 1VEN's and 1FEN's amounts */
    MfDecim dec;
+   int wide;
 } MonoFm;
 
 /* The machine's init routine (on assignment). */
@@ -375,25 +385,55 @@ static void mf_trig(MonoFm *f, const int32_t syn[8]) {
    const int32_t x = mf_sat(mf_mpy(mf_sat(a), syn[2]));
    f->env[1] = mf_sat(mf_shl(a < 0 ? mf_w(x) : a, 2));
    mf_acc b = mf_w(syn[1]) - mf_w(0x400000);         /* 1FEN, its square with its sign, halved below 64 */
-   if (b < 0) b >>= 1;
+   if (f->wide) b = mf_w(xr_signed(syn[1],0x3f0000));
+   else if (b < 0) b >>= 1;
    const int32_t s = mf_sat(b);
    f->env[2] = mf_sat(mf_mpy(mf_sat(b < 0 ? -b : b), s));
 }
 
+/* Keep the 24 hardware ratios, then add seven upper harmonics. In the
+ * extended mode use a wider product, limited just below the operator Nyquist. */
+static inline int32_t mf_listed(int32_t w, int wide) {
+   static const int high[] = {5,6,7,8,10,12,16};
+   if (!wide) return mf_ratio_of(w);
+   const int n = (int)((int64_t)w * 31 >> 23);
+   return n < 24 ? mf_ratio[n] : high[n-24]*1048576;
+}
+static inline int32_t mf_fine_ext(int32_t w) { return w < XR_MID ? 2097152+w/2 : XR_MID + xr_signed(w,XR_MID); }
+static inline mf_acc mf_limit_inc(mf_acc v) {
+   return v > mf_w(4095) ? mf_w(4095) : v < mf_w(-4095) ? mf_w(-4095) : v;
+}
+static inline mf_acc mf_list_inc(mf_acc base, int32_t w, int wide) {
+   const mf_acc v = mf_shl(mf_dmul(mf_listed(w,wide),base),3);
+   return wide ? mf_limit_inc(v) : v;
+}
+static inline int32_t mf_ext_env(int32_t w) {
+   if (w <= 96*65536) return mf_decay_env(MF_ONE,w);
+   const int32_t q = xr_scale(w-96*65536, 0x7f0000);
+   const int32_t d = (int32_t)((int64_t)q*XR_ONE/(31*65536));
+   return mf_decay_env(MF_ONE,96*65536) - (int32_t)((int64_t)mf_sat(mf_mpy(d,d))*4650000/8388608);
+}
+static inline int32_t mf_fall(int32_t env,int32_t knob,int wide) {
+   return wide && knob > 96*65536 ? mf_sat(mf_mpy(env,mf_ext_env(knob))) : mf_decay_env(env,knob);
+}
+static inline int32_t mf_fb_amount(int32_t w, int wide) { return wide ? xr_signed(w,4064) : w >> 11; }
+static int32_t mf_dark[128];
+
 static void mf_stat(MonoFm *f, const int32_t syn[8], mf_acc base, int32_t mod[MF_N]) {
    int32_t o2[MF_N], o1[MF_N];
-   const int32_t tone = mf_tone[(syn[6] >> 16) & 127];
-   mf_osc(&f->op[0], mf_shl(mf_dmul(mf_ratio_of(syn[4]), base), 3), o2);
+   const int32_t tone = (f->wide ? mf_dark : mf_tone)[(syn[6] >> 16) & 127];
+   mf_osc(&f->op[0], mf_list_inc(base,syn[4],f->wide), o2);
    mf_diff(&f->diff[0], o2);
    mf_lowpass(&f->lp[0], tone, o2);
    mf_feedback(&f->fb[0], mf_above(syn[5]), o2);
    const int32_t fine = mf_sat(((mf_w(syn[1]) - mf_w(0x400000)) >> 2) + mf_w(0x400000));
-   const int32_t ratio = mf_sat(mf_shl(mf_mpy(fine, mf_ratio_of(syn[0])), 1));
-   mf_fb_osc(&f->fbo, mf_raw(mf_shl(mf_dmul(ratio, base), 3)), mf_sat(mf_w(syn[3]) >> 11), o1);
+   const int32_t ratio = f->wide ? (int32_t)((int64_t)mf_fine_ext(syn[1])*mf_listed(syn[0],1)/XR_MID)
+      : mf_sat(mf_shl(mf_mpy(fine, mf_ratio_of(syn[0])), 1));
+   mf_fb_osc(&f->fbo, f->wide ? mf_limit_inc(8*mf_dmul(ratio,base)) : mf_raw(mf_shl(mf_dmul(ratio, base), 3)), mf_fb_amount(syn[3], f->wide), o1);
    mf_diff(&f->diff[1], o1);
    mf_lowpass(&f->lp[1], tone, o1);
    const int32_t g2 = mf_square4(syn[5]);
-   f->env[0] = mf_decay_env(f->env[0], syn[2]);
+   f->env[0] = mf_fall(f->env[0], syn[2], f->wide);
    const int32_t g1 = mf_sat(mf_mpy(mf_square4(syn[2]), f->env[0]));
    for (int i = 0; i < MF_N; ++i) mod[i] = mf_sat(mf_mpy(g2, o2[i]) + mf_mpy(g1, o1[i]));
    mf_lowpass(&f->mod, tone, mod);
@@ -401,16 +441,16 @@ static void mf_stat(MonoFm *f, const int32_t syn[8], mf_acc base, int32_t mod[MF
 
 static void mf_par(MonoFm *f, const int32_t syn[8], mf_acc base, int32_t mod[MF_N]) {
    int32_t o[3][MF_N];
-   const int32_t tone = mf_tone[(syn[6] >> 16) & 127];
+   const int32_t tone = (f->wide ? mf_dark : mf_tone)[(syn[6] >> 16) & 127];
    for (int k = 0; k < 3; ++k) {
-      mf_osc(&f->op[k], mf_shl(mf_dmul(mf_ratio_of(syn[2 * k]), base), 3), o[k]);
+      mf_osc(&f->op[k], mf_list_inc(base,syn[2*k],f->wide), o[k]);
       mf_diff(&f->diff[k], o[k]);
       mf_lowpass(&f->lp[k], tone, o[k]);
       mf_feedback(&f->fb[k], mf_above(syn[2 * k + 1]), o[k]);
    }
    int32_t g[3];
    for (int k = 0; k < 3; ++k) {
-      f->env[k] = mf_decay_env(f->env[k], syn[2 * k + 1]);
+      f->env[k] = mf_fall(f->env[k], syn[2 * k + 1], f->wide);
       g[k] = mf_sat(mf_mpy(mf_square4(syn[2 * k + 1]), f->env[k]));
    }
    for (int i = 0; i < MF_N; ++i)
@@ -421,24 +461,25 @@ static void mf_par(MonoFm *f, const int32_t syn[8], mf_acc base, int32_t mod[MF_
 static void mf_dyn(MonoFm *f, const int32_t syn[8], mf_acc base, int32_t mod[MF_N]) {
    int32_t o1[MF_N], o2[MF_N];
    /* operator 1: its pitch envelope (1FEN) added to the frequency, x 1FRQ x 2 */
-   const mf_acc pe = mf_mpy(-mf_dyn_rate(syn[1]), f->env[2]);
+   const mf_acc pe = mf_mpy(-mf_contour_rate(syn[1], f->wide, 0), f->env[2]);
    f->env[2] = mf_sat(pe);
    const int32_t r1 = syn[0] > 0x7effff ? MF_ONE : syn[0];
-   mf_osc(&f->op[0], mf_shl(mf_dmul(r1, mf_raw(base + (pe >> 12))), 1), o1);
+   const mf_acc step = mf_shl(mf_dmul(r1, mf_raw(base + (pe >> 12))), 1);
+   mf_osc(&f->op[0], f->wide ? mf_limit_inc(2*step) : step, o1);
    mf_diff(&f->diff[0], o1);
    mf_lowpass(&f->lp[0], 0x400000, o1);
    /* its level envelope (1VEN) around 1VOL */
-   const mf_acc ve = mf_mpy(-mf_dyn_rate(syn[3]), f->env[1]);
+   const mf_acc ve = mf_mpy(-mf_contour_rate(syn[3], f->wide, 1), f->env[1]);
    f->env[1] = mf_sat(ve);
    const mf_acc above = mf_w(syn[2]) + ve - mf_w(0x400000);
    mf_feedback(&f->fb[0], above >= 0 ? mf_sat(above) : 0, o1);
    /* operator 2: 2FRQ squared x 4, fed back by 2FB */
    const int32_t r2 = mf_sat(mf_mpy(syn[4] > 0x7effff ? MF_ONE : syn[4], syn[4] > 0x7effff ? MF_ONE : syn[4]));
-   mf_fb_osc(&f->fbo, mf_raw(mf_shl(mf_dmul(r2, base), 2)), mf_sat(mf_w(syn[6]) >> 11), o2);
+   mf_fb_osc(&f->fbo, f->wide ? mf_limit_inc(8*mf_dmul(r2,base)) : mf_raw(mf_shl(mf_dmul(r2, base), 2)), mf_fb_amount(syn[6], f->wide), o2);
    mf_diff(&f->diff[1], o2);
    mf_lowpass(&f->lp[1], 0x400000, o2);
    const int32_t g1 = mf_sat(mf_shl(mf_mpy(syn[2], syn[2]) + mf_w(f->env[1]), 2));
-   f->env[0] = mf_decay_env(f->env[0], syn[5]);
+   f->env[0] = mf_fall(f->env[0], syn[5], f->wide);
    const int32_t g2 = mf_sat(mf_mpy(mf_square4(syn[5]), f->env[0]));
    for (int i = 0; i < MF_N; ++i) mod[i] = mf_sat(mf_mpy(g1, o1[i]) + mf_mpy(g2, o2[i]));
    mf_lowpass(&f->mod, 0x400000, mod);
@@ -465,6 +506,7 @@ typedef struct {
    int stage;            /* 0 attack, 1 hold, 2 decay, 3 release, 4 quick release */
    int32_t level, held;  /* the envelope, and blocks held */
    int32_t gain[2];      /* left and right at the end of the last block */
+   int wide;
 } MfAmp;
 
 /* One block of the envelope and the gains. note: the low bits of the trig
@@ -475,23 +517,24 @@ static void mf_amp(MfAmp *e, int note, const int32_t amp[8], int32_t tick_recip,
    if (note == 1) e->stage = 0;
    else if (note >= 2) e->stage = note == 3 ? 4 : 3;
    if (e->stage == 0) {
-      const mf_acc a = mf_w(e->level) + mf_w(mf_attack[(amp[MF_ATK] >> 16) & 127]);
+      const mf_acc a = mf_w(e->level) + mf_w(e->wide && amp[MF_ATK] < 65536 ? 8388608 : mf_attack[(amp[MF_ATK] >> 16) & 127]);
       e->level = mf_sat(a);
       if (a > mf_w(MF_ONE) + 0xffffff) e->stage = e->held = 1;
    } else if (e->stage == 1) {
-      const int32_t hold = amp[MF_HOLD] < 0x10000 ? 0 : amp[MF_HOLD];
+      const int32_t hold = amp[MF_HOLD] < 0x10000 ? 0 : e->wide ? xr_hold(amp[MF_HOLD]) : amp[MF_HOLD];
       const mf_acc limit = mf_shl(mf_mpy(mf_sat(mf_mpy(tick_recip, hold)), 0x791fd0), 1), a = mf_w(e->held) + mf_w(1);
       if (a > limit) e->stage = 2;
       else e->held = mf_sat(a);
    } else {
       const int32_t knob = e->stage == 2 ? amp[MF_DEC] : e->stage == 3 ? amp[MF_REL] : 0x200000;
       const int k = mf_hi(mf_rnd((mf_w(knob) + mf_w(0x7fff)) >> 16));
-      e->level = mf_sat(-mf_mpy(e->level, mf_decay[k < 0 ? 0 : k > 128 ? 128 : k]));
+      e->level = mf_sat(-mf_mpy(e->level, (e->wide && e->stage != 4 ? xr_decay : mf_decay)[k < 0 ? 0 : k > 128 ? 128 : k]));
    }
    /* VOL squared, and PAN along a quarter sine */
-   const int p = mf_sat(mf_shl(mf_mpy(0x408e05, amp[MF_PAN]), 1)) >> 12;
-   const int32_t g = mf_sat(mf_mpy(e->level, mf_sat(mf_mpy(amp[MF_VOL], amp[MF_VOL]))));
-   const mf_acc to[2] = {mf_mpy(g, mf_sine[(p + 0x801) & 0x1fff]), mf_mpy(mf_sine[p & 0x1fff], g)};
+   const int p = e->wide ? 1024 + xr_signed(amp[MF_PAN],1024) : mf_sat(mf_shl(mf_mpy(0x408e05, amp[MF_PAN]), 1)) >> 12;
+   const int32_t g = e->wide && amp[MF_VOL] == XR_ONE ? e->level
+      : mf_sat(mf_mpy(e->level, mf_sat(mf_mpy(amp[MF_VOL], amp[MF_VOL]))));
+   const mf_acc to[2] = {mf_mpy(g, mf_sine[(p + (e->wide ? 0x800 : 0x801)) & 0x1fff]), mf_mpy(mf_sine[p & 0x1fff], g)};
    for (int c = 0; c < 2; ++c) {
       const int32_t step = mf_sat(to[c] - mf_w(e->gain[c]));
       mf_acc a = mf_w(e->gain[c]);

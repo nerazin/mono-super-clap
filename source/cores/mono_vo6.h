@@ -71,6 +71,7 @@ typedef struct {
    int32_t cons;                  /* CONS as the trig took it */
    int32_t rr_state, rr_level, rr_count;   /* RR's tremolo */
    ms_acc lev_b, lev_a;           /* the level follower */
+   int wide;
 } MonoVo6;
 
 /* The machine's init routine, from cleared memory. syn: the SYN words of the moment. */
@@ -139,7 +140,7 @@ static void mv_trig(MonoVo6 *v, const int32_t syn[8], int32_t amp) {
    v->cons = syn[MV_CONS];
    int32_t q = ms_sat(ms_mpy(syn[MV_CLEN], syn[MV_CLEN]));
    q = ms_sat(ms_mpy(q, q));
-   const ms_acc len = ms_mpy(0x562, q);       /* CLEN^4, in blocks */
+   const ms_acc len = ms_mpy(v->wide ? 5690 : 0x562, q);       /* CLEN^4, in blocks */
    const int32_t clen = ms_sat(len);
    const MvSetup *s = &mv_setup[mv_index(v->cons)];
    v->c_atk = s->atk;
@@ -156,7 +157,7 @@ static void mv_trig(MonoVo6 *v, const int32_t syn[8], int32_t amp) {
    }
    if (s->count == 1) v->t_count = s->count_n;
    else if (s->count == 2) v->t_count = ms_sat(ms_w(clen) + ms_w(s->count_n));
-   v->c_vol = ms_sat(ms_w(s->vol) + ms_mpy(s->vol_cvol, syn[MV_CVOL]));
+   v->c_vol = v->wide && syn[MV_CVOL] < 256 && s->vol_cvol ? 0 : ms_sat(ms_w(s->vol) + ms_mpy(s->vol_cvol, syn[MV_CVOL]));
 }
 
 /* A biquad over 16 samples (P:$1471ac): y = 2 (c0 x + c1 x[-1] + c2 x[-2] - c3 y[-1] - c4 y[-2]). */
@@ -203,8 +204,8 @@ static void mv_block(MonoVo6 *v, const int32_t syn[8], ms_acc freq, int32_t amp,
    if (trig) mv_trig(v, syn, amp);
    const int32_t fq = ms_sat(freq);
    int32_t o[8] = {0}, F[4];
-   F[0] = ms_sat(ms_mpy(0x1300a8, syn[MV_VOC1]) + ms_w(0x3c0d29));
-   F[1] = ms_sat(ms_w(0x49f427) + ms_mpy(0x19aa73, syn[MV_VOC2]));
+   F[0] = v->wide ? xr_form[0][xr_round(syn[MV_VOC1])] : ms_sat(ms_mpy(0x1300a8, syn[MV_VOC1]) + ms_w(0x3c0d29));
+   F[1] = v->wide ? xr_form[1][xr_round(syn[MV_VOC2])] : ms_sat(ms_w(0x49f427) + ms_mpy(0x19aa73, syn[MV_VOC2]));
    F[2] = 0x6277c6;
    F[3] = 0x679171;
    if (ms_w(F[2]) - ms_w(F[1]) < ms_w(0x1a52f)) F[2] = ms_sat(ms_w(F[1]) + ms_w(0x1a52f));

@@ -113,6 +113,7 @@ typedef struct {
    md_acc time, rate, wpos;        /* 24.24: read distance, line rate, write position */
    int32_t hp_y[2], hp_x[2], lp[2], aa[2], hist[2];
    int32_t y62[32];                /* Y:$62..: the last pass's L/R pairs, which the next block's AMP stage reads as low words */
+   int wide;
 } MonoDelay;
 
 /* The firmware's power-on state: an empty line, 8192 samples, rate 1. */
@@ -139,6 +140,15 @@ static void md_target(int32_t dtim, uint32_t tick, md_acc *time, md_acc *rate) {
 
 /* Jump straight to the settled time and rate (not a hardware behaviour; for a
  * fresh plug-in instance, so it does not glide in from 8192 samples). */
+static void md_extended_target(int32_t dtim, uint32_t tick, md_acc *time, md_acc *rate) {
+   const int64_t n = (int64_t)xr_echo(xr_round(dtim)) * 330750;
+   *time = n * (1LL << 24) / tick;
+   *rate = md_w(1);
+   if (*time > md_w(0x3ff0)) {
+      *time = md_w(0x3ff0);
+      *rate = *time * tick / n;
+   }
+}
 static void md_settle(MonoDelay *d, int32_t dtim, uint32_t tick) { md_target(dtim, tick, &d->time, &d->rate); }
 
 /* Linear interpolation, as the shared routine at P:$397: from X, 16 outputs
@@ -171,7 +181,8 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
                      const int32_t in[2][MD_FRAMES], int32_t out[2][MD_FRAMES]) {
    /* -- time and rate ------------------------------------------------------ */
    md_acc target, target_rate;
-   md_target(ctl[MD_TIME], tick, &target, &target_rate);
+   if (d->wide) md_extended_target(ctl[MD_TIME], tick, &target, &target_rate);
+   else md_target(ctl[MD_TIME], tick, &target, &target_rate);
    const md_acc cur = d->time;
    md_acc next = cur;
    int32_t speed = 0x400000, glide = 0x400000;   /* read speed / 2: 1x, 0.75x, 1.25x */
@@ -212,7 +223,7 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
    /* -- high-pass at DBAS, low-pass at DBAS + DWID ---------------------------
     * Each pole's output trails its input by a sample (the DSP stores the
     * state before updating it); states keep 24 bits between blocks. */
-   const int32_t c = md_coef[ctl[MD_BASE] >> 16];
+   const int32_t c = (d->wide ? xr_hp : md_coef)[ctl[MD_BASE] >> 16];
    const int32_t g = md_sat(-(((md_w(c) >> 1) + md_w(-0x800000))));   /* (1 + pole) / 2 */
    const int32_t cl = md_coef[md_sat(md_w(ctl[MD_BASE]) + md_w(ctl[MD_WIDTH])) >> 16];   /* the sum saturates: 127 at most */
    const int32_t ca = md_coef[129 + (int)md_lo(rate >> 17)];   /* rate x 128 */
@@ -220,8 +231,9 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
       md_acc h = md_w(d->hp_y[ch]), l = md_w(d->lp[ch]), a = md_w(d->aa[ch]);
       int32_t xp = d->hp_x[ch];
       for (int n = 0; n < 16; ++n) {
-         hp[ch][n] = md_sat(h);
+         hp[ch][n] = c ? md_sat(h) : ret[ch][n];
          h += md_mpy(ret[ch][n], g) - md_mpy(xp, g) - md_mpy(c, hp[ch][n]);
+         if (!c) h = md_w(ret[ch][n]);
          xp = ret[ch][n];
       }
       for (int n = 0; n < 16; ++n) {
@@ -251,7 +263,7 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
     * The first word lands at the write position; words past this block's
     * share are overwritten by the next block. */
    const int32_t inv_q = md_div(md_w(0x010000), (int32_t)md_lo(rate >> 2));
-   const md_acc inv = md_w(inv_q) >> 17;                    /* 1 / rate */
+   const md_acc inv = rate < md_w(1)/32 && rate > 0 ? (1LL<<48)/rate : md_w(inv_q) >> 17;                    /* 1 / rate */
    md_acc a = (md_mpyuu(md_lo(inv), md_lo(wpos)) >> 24) + md_mpysu(md_hi(inv), md_lo(wpos));
    a >>= 1;
    const md_acc first = (a == 0 ? 0 : inv) - a;

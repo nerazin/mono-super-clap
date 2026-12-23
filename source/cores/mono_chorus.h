@@ -38,7 +38,7 @@
 #include "mono_delay.h"
 
 #define MH_FRAMES 16
-#define MH_RING 0x800             /* words per channel */
+#define MH_RING 0x2000            /* words per channel */
 #define MH_MASK (MH_RING - 1)
 #define MH_GATE 128               /* blocks before the taps come in */
 #define MH_ONE 0x7fffff
@@ -99,6 +99,7 @@ typedef struct {
    int32_t pos;                  /* write position in the rings */
    int32_t ring[2][MH_RING];
    int32_t y6d[3];               /* Y:$6d..$6f after the block: low-pass outputs, interleaved at Y:$60.. */
+   int wide;
 } MonoChorus;
 
 /* Super's experimental chorus. Keep the 0..127 positions used by locks and the
@@ -145,7 +146,7 @@ static void mh_block(MonoChorus *h, const int32_t ctl[MH_CONTROLS],
 
    /* LFO: a coupled sine/cosine recurrence in saturation mode, as the flanger's
     * (the cosine update reads the sine of one sample earlier), 10x slower */
-   const int32_t rate = mh_sat(mh_mpy(mh_sat(mh_mpy(ctl[MH_SPEED], ctl[MH_SPEED])), 0x956));
+   const int32_t rate = h->wide ? xr_chorus_rate(ctl[MH_SPEED]) : mh_sat(mh_mpy(mh_sat(mh_mpy(ctl[MH_SPEED], ctl[MH_SPEED])), 0x956));
    mh_acc s = mh_w(h->lfo_sin), co = mh_w(h->lfo_cos);
    int32_t s_late = mh_sat(s);
    for (int i = 0; i < MH_FRAMES; ++i) {
@@ -160,10 +161,10 @@ static void mh_block(MonoChorus *h, const int32_t ctl[MH_CONTROLS],
 
    /* WID: the right side's LFO turned back by w */
    h->width = mh_sat(mh_w(h->width) + mh_mpy(ctl[MH_WIDTH], mh_glide) - mh_mpy(h->width, mh_glide));
-   const int k = h->width >> 12;
+   const int k = h->wide ? (h->width + 1024) >> 11 : h->width >> 12;
    const int32_t old_s = h->rot_sin, old_c = h->rot_cos;
-   h->rot_sin = mh_sine[k];
-   h->rot_cos = mh_sine[k + 0x800];
+   h->rot_sin = xr_signed_phase(mh_sine, k);
+   h->rot_cos = xr_signed_phase(mh_sine, k + 0x800);
    mh_ramp(mh_w(old_s), h->rot_sin, rs);
    mh_ramp(mh_w(old_c), h->rot_cos, rc);
 

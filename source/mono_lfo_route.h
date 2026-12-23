@@ -6,7 +6,8 @@
 #include <stdint.h>
 
 typedef struct {
-   uint8_t page, dest, depth;   /* PTCH 0, the seven knob pages 1-7, MIDI 8 */
+   uint8_t page, dest;
+   int8_t depth;   /* PTCH 0, the seven knob pages 1-7, MIDI 8 */
    bool available;
    char name[16];
 } MtLfoRoute;

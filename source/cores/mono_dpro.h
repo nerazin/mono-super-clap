@@ -36,12 +36,13 @@ static const int32_t dp_coef[10] = {0x3ce85f, (int32_t)0xfff9f156, (int32_t)0xff
  * SYN words: WAVE, WP, WPM, WPRS, SYNC, SFRQ, -, TUNE. Y: $10/$11 the phase (a sample and its fraction), $12/$13 its
  * step, $14 the waveform's address, $17 WPM's sum, $19 the sync's count of blocks, $1f-$21 the window's end,
  * $28-$2c the filter. */
-typedef struct { int32_t y[0x30]; } MonoWave;
+typedef struct { int32_t y[0x30]; uint32_t sync; int wide; } MonoWave;
 
 #define DP_WAVE_LEVEL 0x100000   /* what its init leaves in X:(r6-$1d), the level word of the track's distortion */
-static void dw_init(MonoWave *s) { s->y[0x10] = s->y[0x11] = s->y[0x17] = s->y[0x18] = 0; }
+static void dw_init(MonoWave *s) { s->sync = 0; s->y[0x10] = s->y[0x11] = s->y[0x17] = s->y[0x18] = 0; }
 static void dw_trig(MonoWave *s, const int32_t *syn) {
    s->y[0x19] = 0;
+   s->sync = 0;
    if (syn[3] >= 0x400000) s->y[0x17] = s->y[0x18] = 0;   /* WPRS: the position's sweep begins anew */
 }
 /* freq: the kernel's frequency word; nx, ny: the neighbour's pitch index X:(r6-1) and word 39 Y:(r6-1). */
@@ -53,14 +54,17 @@ static void dw_block(MonoWave *s, const int32_t *syn, ms_acc freq, int32_t nx, i
    if (syn[4] >= 0x555555) a = ms_w(nx ? nx : ny);   /* SYNC: the neighbour's pitch, or SFRQ, or none */
    else if (sync && syn[5]) a = ms_mpy(0x1a00, syn[5]) + ms_w(0x1000);
    else sync = 0;
-   if (sync) {   /* the phase begins anew every so many blocks: a whole number of them, so the sync is coarse */
+   /* Extended internal sync uses a phase accumulator at the 4x oscillator rate. */
+   const uint32_t rate = s->wide && sync && syn[4] < 0x555555 ? (uint32_t)xr_sync[xr_round(syn[5])]/4 : 0;
+   if (s->wide && syn[4] < 0x555555 && !rate) sync = 0;
+   if (sync && !rate) {   /* the phase begins anew every so many blocks: a whole number of them, so the sync is coarse */
       a = dp_div(ms_w(0xac44), ms_sat(ms_shl(dp_index_freq(a), 12)), 17);
       const int32_t blocks = (int32_t)(ms_lo(a) >> 4);
       a = ms_w(s->y[0x19]) + ms_w(1);
       if (a >= ms_w(blocks)) { a = 0; s->y[0x10] = s->y[0x11] = 0; }
       s->y[0x19] = ms_sat(a);
    }
-   a = dp_ulong(s->y[0x17], 0) + dp_lsr(ms_w(syn[2]), 10);
+   a = dp_ulong(s->y[0x17], 0) + (s->wide ? ms_w(xr_pulse_rate(syn[2])/2) : dp_lsr(ms_w(syn[2]), 10));
    s->y[0x17] = ms_hi(a);
    b = dp_ulong(s->y[0x17], 0) + ms_w(syn[1]);
    if (b > ms_w(0x7fffff)) { b = dp_ulong(0xffffff, 0) - b; if (b < 0) b = -b; }   /* WP and its sweep, folded back at the end */
@@ -78,6 +82,7 @@ static void dw_block(MonoWave *s, const int32_t *syn, ms_acc freq, int32_t nx, i
       X[2 * i] = ms_hi(b); X[2 * i + 1] = ms_lo(b);
       b += a;
       if (b >= ms_w(s->y[0x1f])) b -= ms_w(0x200);
+      if (rate && (s->sync += rate) < rate) b = 0;
    }
    s->y[0x10] = ms_hi(b); s->y[0x11] = dp_sx(ms_lo(b));
    for (int i = 0; i < 64; ++i) {
@@ -96,7 +101,7 @@ static void dw_block(MonoWave *s, const int32_t *syn, ms_acc freq, int32_t nx, i
  * SYN words: PTCH, STRT, -, -, RTRG, RTIM, -, -. Y: $10/$11 the phase, $12/$13 its step, $14 the sample's address,
  * $15 its length in words, $16 the gate (0 once the sample has ended), $19 the retriggers left, $1a the time to the
  * next one, $1b the note's two octaves, $1e-$22 the filter. */
-typedef struct { int32_t y[0x24]; } MonoBbox;
+typedef struct { int32_t y[0x24]; int wide; } MonoBbox;
 
 static const int32_t dp_drum[25] = {   /* Y:$147632: where each sample begins, and the last one's end */
    0x103e7b, 0x104211, 0x104634, 0x10598b, 0x10694c, 0x10750c, 0x107d0d, 0x10810e, 0x1086a9, 0x108aaa, 0x109e33, 0x10b1bc, 0x10d1ab,
@@ -114,6 +119,7 @@ static void db_trig(MonoBbox *s, const int32_t *syn, int32_t note) {
    x0 = dp_drum[n];
    b = ms_w(dp_drum[n + 1]) - ms_w(1) - ms_w(x0);
    a = dp_lsr(ms_mpy(ms_sat(b), syn[1]), 1);   /* STRT: so far into the sample */
+   if (s->wide) a = ms_w(xr_scale(syn[1],ms_sat(b)-1));  /* leave an interpolation pair */
    const int32_t y0 = ms_sat(a);
    s->y[0x14] = ms_sat(a + ms_w(x0));
    s->y[0x15] = ms_sat(b - ms_w(y0));
@@ -129,12 +135,12 @@ static void db_block(MonoBbox *s, const int32_t *syn, int32_t w30, int32_t *out)
    int32_t X[128], Y[64], gate;
    ms_acc a = ms_mpy(0x200, s->y[0x1b]), b;
    a = (a & ~((ms_acc)0xffffff << 24)) | ((ms_acc)ms_lo(a) << 24);
-   a += ms_mpy(0xb000, w30) - ms_w(0x5800) + ms_mpy(0x2000, syn[0]) + ms_w(0xd00);
+   a += ms_mpy(0xb000, w30) - ms_w(0x5800) + ms_mpy(0x2000, s->wide ? XR_MID + xr_signed(syn[0],0x600000) : syn[0]) + ms_w(0xd00);
    a = ms_dmul(0x2f8e, ms_mpy(0x1d22a, dp_exp(a)) >> 3);
    s->y[0x12] = ms_hi(a); s->y[0x13] = dp_sx(ms_lo(a));
    b = dp_ulong(s->y[0x10], s->y[0x11]);
    if (s->y[0x19]) {   /* retriggers left: RTIM's time runs down, and at its end the sample begins anew */
-      a = ms_w(s->y[0x1a]) - ms_w(ms_hi(ms_mpy(0x060000, syn[5]) + ms_w(0xc00)));
+      a = ms_w(s->y[0x1a]) - ms_w(s->wide ? xr_roll[xr_round(syn[5])] : ms_hi(ms_mpy(0x060000, syn[5]) + ms_w(0xc00)));
       const int again = a < 0;
       if (again) { a = ms_w(0x7fffff); b = 0; }
       s->y[0x1a] = ms_sat(a);
@@ -329,7 +335,7 @@ static void dp_half(int32_t *X, int32_t *Y, int32_t *sx, int32_t *sy, int32_t *o
  * +0 its phase step (X and Y), +1..+3 and +4..+6 its two levels (shift, address, length - 1), +9 the phase,
  * +$a the wave it plays (a slot's offset), +$b the one before, +$c how far the fade between them is, +$f the fade's
  * rate; $30/$31 BR's two gains, $32..$36 the half-band filter, Y:$37 MIX smoothed. */
-typedef struct { int32_t x[0x40], y[0x40]; const uint8_t *const *user; } MonoDdrw;   /* user: the user's waveforms (dp_bank_at), set before each block */
+typedef struct { int32_t x[0x40], y[0x40]; const uint8_t *const *user; int wide; } MonoDdrw;   /* user: the user's waveforms (dp_bank_at), set before each block */
 
 static void dd_init(MonoDdrw *s, const int32_t *syn) {
    s->x[0x19] = s->y[0x19] = s->x[0x29] = s->y[0x29] = 0;
@@ -353,6 +359,10 @@ static void dd_read(const uint8_t *const *user, int32_t *X, uint32_t cur, uint32
       a = ms_mpy(c, f) + ms_w(p) - ms_mpy(p, f);
    }
    X[r0] = ms_sat(a);
+   if (down == 1) {   /* last extended position: two equal, opposite levels */
+      for (int i = 0; i < n; ++i) X[0x20+i] = X[0x20+i] < 0 ? -0x400000 : 0x400000;
+      return;
+   }
    r0 = 0x20;
    int32_t x0 = X[r0++], y0;
    a = ms_mpy(down, x0); x0 = X[r0++];
@@ -401,8 +411,8 @@ static void dd_block(MonoDdrw *s, const int32_t *syn, ms_acc freq, int32_t tick,
    a = ms_shl(ms_w(syn[1]), 1) - ms_w(0x800000);
    if (a < 0) a = -a;
    const int32_t tri = ms_sat(ms_w(0x7fffff) - a);   /* MIX's middle is where the voices are furthest apart */
-   const int32_t r1 = ms_sat(ms_mpy(tri, ms_sat(ms_w(dp_ratio[1][wid > 128 ? 128 : wid]) - ms_w(0x400000))) + ms_w(0x400000));
-   const int32_t r2 = ms_sat(ms_mpy(ms_sat(ms_w(dp_ratio[2][wid > 128 ? 128 : wid]) - ms_w(0x400000)), tri) + ms_w(0x400000));
+   const int32_t r1 = ms_sat(ms_mpy(tri, ms_sat(ms_w(s->wide ? xr_detune[1][xr_round(syn[5])] : dp_ratio[1][wid > 128 ? 128 : wid]) - ms_w(0x400000))) + ms_w(0x400000));
+   const int32_t r2 = ms_sat(ms_mpy(ms_sat(ms_w(s->wide ? xr_detune[0][xr_round(syn[5])] : dp_ratio[2][wid > 128 ? 128 : wid]) - ms_w(0x400000)), tri) + ms_w(0x400000));
    DP_LS(0, ms_shl(ms_dmul(r1, ms_raw(freq)), 1));
    DP_LS(1, ms_shl(ms_dmul(r2, ms_raw(freq)), 1));
    for (int k = 0; k < 2; ++k) {   /* a new WAV1 or WAV2 is taken once the last fade is over */
@@ -415,6 +425,7 @@ static void dd_block(MonoDdrw *s, const int32_t *syn, ms_acc freq, int32_t tick,
       const int32_t rate = dp_rate[ms_sat(ms_w(syn[3]) >> 16) & 127];
       b = ms_mpy(by, rate);
       b = ms_shl((ms_mpysu(0x21d10, ms_lo(b)) >> 24) + ms_mpy(0x21d10, ms_hi(b)), 11);
+      if (s->wide) b = ms_w(xr_dd_time(syn[3],tick));
       s->x[0x1f] = s->x[0x2f] = ms_sat(b); s->y[0x1f] = s->y[0x2f] = dp_sx(ms_lo(b));
    }
    for (int k = 0; k < 2; ++k) {
@@ -429,7 +440,7 @@ static void dd_block(MonoDdrw *s, const int32_t *syn, ms_acc freq, int32_t tick,
    }
    for (int k = 0; k < 2; ++k) {
       const int o = 0x10 + 0x10 * k, ob = k ? 0x80 : 0x60;
-      dd_bright(s, syn[4 + 2 * k]);
+      dd_bright(s, s->wide ? xr_br(syn[4+2*k]) : syn[4 + 2 * k]);
       dd_level(s, X, Y, o, 0, 0xf8 + 2 * k, ob, 0x25);
       DP_SNAP();
       dd_level(s, X, Y, o, 1, 0xf9 + 2 * k, ob + 0x21, 0x16);
@@ -460,7 +471,7 @@ static void dd_block(MonoDdrw *s, const int32_t *syn, ms_acc freq, int32_t tick,
  * SYN words: PCH2, PCH3, PCH4, WAVE, -, CHRL, CHRW, TUNE. Memory by its offset from r6, four voices from $10, eight
  * words each: +0 the phase step, +1..+3 the level, +4 the phase; Y:$15 the wave's slot; Y:$39..$3b voices 2-4's
  * gains; $3c..$40 the half-band filter. The chorus it hangs on the track (P:$145c48) is ENS's: ms_chorus. */
-typedef struct { int32_t x[0x44], y[0x44]; const uint8_t *const *user; } MonoDens;
+typedef struct { int32_t x[0x44], y[0x44]; const uint8_t *const *user; int wide; } MonoDens;
 
 #define DP_DENS_LEVEL 0x280000   /* X:(r6-$1d), which its audio routine writes */
 static void de_init(MonoDens *s) {
@@ -506,7 +517,7 @@ static void de_block(MonoDens *s, const int32_t *syn, ms_acc freq, int32_t *out)
    ms_acc b;
    freq = ms_sat48(freq);
    DP_LS(0, freq);
-   for (int k = 0; k < 3; ++k) DP_LS(1 + k, ms_shl(ms_dmul(dp_ratio[0][ms_hi(ms_mpy(0x80, syn[k])) & 127], ms_raw(freq)), 2));
+   for (int k = 0; k < 3; ++k) DP_LS(1 + k, ms_shl(ms_dmul((s->wide ? xr_interval[1] : dp_ratio[0])[ms_hi(ms_mpy(0x80, syn[k])) & 127], ms_raw(freq)), 2));
    for (int k = 0; k < 3; ++k)   /* a voice too high, or at the first one's pitch, is silent */
       s->y[0x39 + k] = ms_w(X[1 + k]) >= ms_w(0x4e20) || X[1 + k] == X[0] ? 0 : 0x510625;
    s->y[0x15] = ms_hi(dp_and1(ms_w(syn[3]), 0x7e0000) >> 6);

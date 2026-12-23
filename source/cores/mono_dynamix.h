@@ -91,6 +91,7 @@ typedef struct {
    int32_t gain;                 /* the smoothed gain at the end of the last block */
    int32_t target;               /* the last sample's gain target */
    int32_t y6d[3];               /* Y:$6d..$6f after the block: the low words of the detector's levels 11..13 */
+   int wide;
 } MonoDynamix;
 
 static void mx_reset(MonoDynamix *x) { memset(x, 0, sizeof *x); }
@@ -125,7 +126,7 @@ static void mx_block(MonoDynamix *x, const int32_t ctl[MX_CONTROLS],
       const mx_acc l = mx_mpy(dry[0][i], dry[0][i]), r = mx_mpy(dry[1][i], dry[1][i]);
       peak[i] = mx_sat(l >= r ? l : r);
    }
-   const int32_t avg = mx_fast[mx_index(ctl[MX_RMS])];
+   const int32_t avg = (x->wide ? xr_fast : mx_fast)[mx_index(ctl[MX_RMS])];
    for (int i = 0; i < MX_FRAMES; ++i) {
       const int32_t prev = mx_sat(x->power);
       x->power += mx_mpy(avg, peak[i]) - mx_mpy(avg, prev);
@@ -134,7 +135,7 @@ static void mx_block(MonoDynamix *x, const int32_t ctl[MX_CONTROLS],
    for (int k = 0; k < 3; ++k) x->y6d[k] = (int32_t)(level[11 + k] & 0xffffff);   /* the levels went to L:$62.. */
 
    /* gain computer, in log2 / 64 (the louder, the smaller) */
-   const mx_acc thr = mx_mpy(ctl[MX_THRESHOLD], -0x300000) + mx_w(0x320000);
+   const mx_acc thr = x->wide ? mx_w(xr_scale(XR_TOP - ctl[MX_THRESHOLD],0x320000)) : mx_mpy(ctl[MX_THRESHOLD], -0x300000) + mx_w(0x320000);
    const int32_t slope = mx_sat((mx_w(0x400000) + mx_mpy(ctl[MX_RATIO], -0x3fc000)) * 2);   /* 1 / ratio */
    for (int i = 0; i < MX_FRAMES; ++i) {
       const mx_acc l = mx_log2(level[i]);
@@ -145,7 +146,7 @@ static void mx_block(MonoDynamix *x, const int32_t ctl[MX_CONTROLS],
    }
 
    /* the gain follows the target with ATK's coefficient, or REL's on a sample where the target has risen */
-   const int32_t atk = mx_fast[mx_index(ctl[MX_ATTACK])], rel = mx_slow[mx_index(ctl[MX_RELEASE])];
+   const int32_t atk = (x->wide ? xr_fast : mx_fast)[mx_index(ctl[MX_ATTACK])], rel = (x->wide ? xr_slow : mx_slow)[mx_index(ctl[MX_RELEASE])];
    mx_acc g = mx_w(x->gain);
    for (int i = 0; i < MX_FRAMES; ++i) {
       const int32_t c = x->target >= target[i] ? atk : rel, prev = mx_sat(g);
@@ -157,7 +158,7 @@ static void mx_block(MonoDynamix *x, const int32_t ctl[MX_CONTROLS],
 
    /* make-up gain (1 + 255 GAIN^2, up to +48 dB) and mix */
    const int32_t keep = mx_sat(mx_w(MX_ONE) - mx_w(ctl[MX_MIX]));
-   const int32_t makeup = mx_sat(mx_mpy(mx_sat(mx_mpy(ctl[MX_GAIN], ctl[MX_GAIN])), 0x7f8000) + mx_w(0x8000));
+   const int32_t makeup = x->wide ? xr_gain(xr_round(ctl[MX_GAIN])) : mx_sat(mx_mpy(mx_sat(mx_mpy(ctl[MX_GAIN], ctl[MX_GAIN])), 0x7f8000) + mx_w(0x8000));
    const int32_t wet = mx_sat(mx_mpy(ctl[MX_MIX], makeup));
    for (int c = 0; c < 2; ++c)
       for (int i = 0; i < MX_FRAMES; ++i) {

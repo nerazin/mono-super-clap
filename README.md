@@ -350,29 +350,98 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
 
 ### Extended Ranges (experimental)
 
-Click **DEFAULT SIZE** or **SIZE …%** at the top left to open the menu that also contains **Import SysEx…**.
-**Extended Ranges (experimental)** turns on bipolar **FB ±** for every FX CHORUS in
-this instance. It starts off. A newly assigned chorus starts at zero feedback when
-it is on. Double-click the dial to reset it, or type a value such as `+50%` or `-25%`.
+Click **DEFAULT SIZE** or **SIZE …%** at the top left, beside the version number.
+Choose **Extended Ranges (experimental)** in the menu with **Import SysEx…**.
+It starts off and applies to all six tracks in this instance. Precise Values
+shows the new units. You can type a physical value such as `-50%` on DFB.
 
-| Host or lock position | Normal FB | Extended readout | Extended feedback |
-| --- | --- | --- | --- |
-| 0 | −0.8% | −64 | −99% |
-| 64 | −50.8% | 0 | 0% |
-| 127 | −100% | +63 | +99% |
+**Turn down your monitors before switching.** Existing knobs, parameter locks,
+automation and SysEx keep their stored positions. Turning on Extended Ranges
+changes what those positions mean. A quiet delay can start to build up, and
+DYNAMIX can add 48 dB. The switch supports undo. Turning it off restores the
+hardware mappings. The changes you make to knobs and patterns stay in place.
 
-**Switching changes the sound of existing choruses.** The stored numbers stay
-in place, including parameter locks and automation. LFOs, locks and host
-modulation can all cross zero. Negative feedback flips the polarity on each pass.
-Positive feedback keeps it. The original chorus feeds the delay lines with
-`(1 − feedback) / 2` times the input, so high positive settings give a quieter
-first wet tap. At zero you still hear the chorus, with no recirculation.
+#### Shared controls
 
-The setting supports undo and is saved with the project or preset. With the
-switch on, state version 15 requires Mono Super 0.27.0 or later. Switch it off
-and save again to use the previous state format. Earlier projects open with
-the switch off. Kit and pattern SysEx keep the original numbers and carry no
-range setting. A kit imported while the switch is on uses the extended mapping.
+| Page | Extended behavior |
+| --- | --- |
+| EFX delay | DFB goes from −99% to +198.44%. Position 64 is off and 96 is unity. Negative feedback flips successive repeats. Both sides of DSND reach full send. DBAS ranges from off to about 18 kHz. |
+| EFX time | DTIM reaches two whole notes. The longer divisions include dotted and triplet times. Long echoes use a lower sample rate and lose some high frequencies. |
+| EFX tone | SRR reaches 250 Hz. EQF runs from about 15 Hz to 20 kHz and EQG cuts to about −60 dB. |
+| AMP and FILT | The shortest ATK takes one 16-sample block, about 0.36 ms. AMP DEC and REL, FILT DEC and MULTI ENV falls reach about 1.5 ms. Long settings retain their hold positions. AMP HOLD reaches eight whole notes. |
+| Mixer | AMP VOL and TRK LV reach unity. PAN is balanced at 64. |
+| KEY | Click HPF or LPF to enable tracking, then drag vertically on its percentage for −100% to +200%. Click again to disable it. With HPF tracking off, FILT BASE at zero bypasses the high-pass resonator. |
+
+#### Effects
+
+| Machine | Extended behavior |
+| --- | --- |
+| FX CHORUS | FB ± spans −99% to +99% with zero at 64. DEL reaches 50 ms, SPD 16 Hz and WID 180°. |
+| FX FLANGER and PHASER | WID spans −180° to +180° with either channel leading. FLANGER DEL reaches about 45 ms. |
+| FX REVERB | DEC spans 50 ms to 20 s at positions 0–126. Position 127 freezes the six delay lines. Turn DEC down to resume. HP goes from off to about 18 kHz. GATE reaches 8 s at 126 and stays open at 127. |
+| FX DYNAMIX | ATK and RMS span 0.05–200 ms. REL reaches 2 s and THRS reaches 0 dB. GAIN runs from −24 to +48 dB with unity at 64. |
+| FX RINGMOD | WAVE reaches a pure square at the top. |
+
+CHORUS, FLANGER, PHASER, DYNAMIX and REVERB reach wet only at maximum MIX.
+On CHORUS, a newly assigned machine starts at zero feedback. Double-click FB ±
+to reset it. Positive feedback preserves polarity, and the input to the delay
+lines scales by `(1 − feedback) / 2`. High positive values give a quieter first tap.
+
+#### Synthesis
+
+TUNE spans one octave each way on machines that have it. The signed sweep
+rates below reverse direction below 64 and stop at 64.
+
+| Machine | Extended behavior |
+| --- | --- |
+| GND NOIS | ST reaches full separation with STON on. RED reaches pure red noise. |
+| SWAVE SAW and PULS | The outer unison voices reach ±100 cents. SAW SUBX reaches a fully octave-down sub. PULS PWAD runs at ±16 Hz. |
+| SWAVE ENS and DPRO DENS | PCH2–4 reach ±24 semitones, retaining OFF and the pure intervals. CHRL reaches fully wet and CHRW removes all crossfeed at maximum. |
+| SID 6581 | Internal MFRQ spans about 8 Hz to 8 kHz. PW covers 0–100% duty at rest and PWAD runs at ±16 Hz. |
+| DPRO WAVE | WP covers the full window. WPM runs at ±8 Hz. Internal SFRQ is off at 0, then 1–500 Hz. SID and WAVE retain the previous-track pitch source. |
+| DPRO BBOX | STRT reaches the last playable pair of samples in each drum. PTCH spans ±36 semitones. RTIM runs from 2 s down to about 2 ms. |
+| DPRO DDRW | BR1 and BR2 reach two bits, then a one-bit sign quantizer at 127. TIME reaches about eight whole notes. WID reaches ±100 cents at center MIX. |
+| VO-6 | VOC1 spans about 100–1,200 Hz and VOC2 about 300–4,000 Hz. CLEN adds up to 2 s. CVOL can mute a consonant that responds to it. |
+| FM+ STAT and PAR | The listed ratios gain 5, 6, 7, 8, 10, 12 and 16. STAT 1FIN spans 0.5–2×. TONE goes down to about 2 Hz. |
+| FM+ DYN | 1FRQ reaches 4× and 2FRQ reaches 8×. 1FEN has symmetric positive and negative offsets. 1VEN can fall faster. |
+| FM+ envelopes and feedback | STAT 1FB and DYN 2FB span about ±3.12 radians. Operator envelope falls reach about 3 ms. High operator rates are limited just below half the internal sample rate. |
+
+#### Modulation and timing
+
+* **LFO 1–3** gain slow fractional speeds and dotted and triplet divisions.
+  INTL can take up to about eight whole notes for a full on/off cycle.
+  DPTH runs from full reverse at 1 through zero at 64 to full forward at 127.
+  Position 0 stays off for unused LFOs in existing kits.
+* **VEL, KEY and JOY** have twice the sensitivity on non-pitch assignments.
+  Pitch assignments retain their musical ranges. Click **BEND ▾** to set
+  the first right and left joystick rows to pitch, including three, five or
+  six semitones. Those three presets use the seven-semitone destination
+  with ADD of ±27, ±45 or ±54. The slider still edits the destination.
+* **ARP** has up to 384 MIDI clocks per step. LEN offers 1–12, 16, 24, 32
+  or 64 steps. The four tabs above the offset lane select pages of 16.
+  Click a cell to toggle a rest and drag in the lane to draw offsets.
+* **SCALE** adds ½× and ¼×. **SWING** runs from 20% to 80% in two-point steps.
+  Position 15 gives straight timing. Below 50%, selected steps sound early,
+  including on a loop. The first step after a start, seek or pattern change
+  plays on time if its early trigger would have preceded the change.
+
+#### Projects and SysEx
+
+Full Extended Ranges needs **Super 0.28.0 or later**. The project or preset
+stores the switch, filter tracking percentages and extra arpeggio steps.
+Version 16 also retains those edits and the two slower speeds when you switch
+off. In that case the longer rhythms and tracking amounts are inactive and the
+two slower speeds play at 1×. With the switch off and no extended data, Super
+continues to save version 13, or 14 with user waveforms.
+
+A 0.27.0 project saved with Extended Ranges on keeps **bipolar chorus only**
+and saves as version 15. Switch off and back on to opt into the full set.
+Projects from before 0.27.0 start with the switch off.
+
+Kit and pattern SysEx carry the hardware knob numbers and the first 16
+arpeggiator steps. They omit the switch and tracking percentages. A ½× or ¼×
+pattern exports as 1×. Save a Super project or preset to recall the complete
+sound. The experimental mappings are original to Super.
 
 ### Precise values
 
@@ -434,9 +503,8 @@ the plug-in computes nothing: it plays the words as they came, as the unit does.
 waveform's own four letters (USER when it has none). The waveforms are saved with the project and are part of the host's
 undo (an import and an erase are one step each). **Export User Waveforms as SysEx…** writes all of them to one file, as
 the dumps that came in, byte for byte. **Erase User Waveforms…**, after a question, gives up all of them for the
-factory's (the unit's ERASE ALL). There is no DIGIPRO MGR: no single erase, no renaming, no moving to another place. With Extended Ranges off,
-a project with a user's waveform uses state version 14, which requires 0.24.0 or later. One without stays at
-version 13. With Extended Ranges on, both use version 15.
+factory's (the unit's ERASE ALL). There is no DIGIPRO MGR: no single erase, no renaming, no moving to another place. A project with a user waveform uses at least state version 14, which requires
+0.24.0 or later. See [Extended Ranges](#projects-and-sysex) for newer formats.
 
 ### VO-6
 
@@ -790,6 +858,22 @@ all 21 machines with SYN controls. GND GND has none. The audio comparison
 with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
+
+0.28.0 expands the same [Extended Ranges switch](#extended-ranges-experimental).
+With it off, all 25,344,000 output words matched emulated OS 1.32B across
+264,000 blocks, including POLY. The experimental mode has no hardware
+reference. Its core tests exercise all 22 machines at extreme settings and
+switch back during playback. They measure three delay taps, the longest
+delay at 30, 120 and 300 BPM, frozen reverb lines and the final BBOX start
+position on all 24 drums. A separate timing check covered 672 swing schedules
+at six speeds. At 44.1, 48 and 96 kHz, locks, LFOs, host modulation and
+automation each drove DFB and chorus FB through zero. At those same rates,
+loading chorus-only version 15 states for all 22 machine choices gave
+byte-identical audio in 0.27.0 and 0.28.0 across 66 renders, including
+the silent GND machine. CLAP and offscreen editor tests cover typed values,
+version 16, filter tracking, slow playback, bend presets and edits on
+the fourth page of the arpeggiator. These tests do not establish the sound
+quality of every combination. I have not tried this version in Bitwig.
 
 0.27.0 adds [Extended Ranges](#extended-ranges-experimental). With the switch off,
 all 25,344,000 output words matched emulated OS 1.32B across 264,000 blocks.

@@ -15,6 +15,7 @@
 typedef struct {
    int32_t y[0x28];
    int32_t y6d[3], yad[3];   /* Y:$6d..$6f and Y:$ad..$af of its 192 samples: the track's AMP reads them as the low words of what it takes */
+   int wide;
 } MonoSid;   /* Y:(r6+$16..$24): $16 the step, $17/$18 the phases, $19 PWAD's sum, $1a/$24 the noise, $1b-$1f the filter, $22/$23 the noise's sampler */
 
 /* LSR and AND work on the accumulator's middle word alone. */
@@ -124,7 +125,7 @@ static void sid_block(MonoSid *s, const int32_t *syn, ms_acc freq, int32_t nx, i
    else a = ms_mpy(0x2000, syn[6]) + ms_w(0x800);
    a = dp_index_freq(a) >> 18;
    a = dp_lsr(dp_uu(ms_lo(a), 0xfd9fb3), 2);
-   y0 = ms_sat(a);
+   y0 = s->wide && syn[5] < XR_MID ? xr_mod[xr_round(syn[6])] : ms_sat(a);
    a = (ms_acc)(uint32_t)(s->y[0x17] & 0xffffff) << 24;
    b = (ms_acc)(uint32_t)(s->y[0x18] & 0xffffff) << 24;
    if (syn[4] >= 0x400000) {   /* sync: the counter that takes the oscillator's step resets the other when it turns */
@@ -160,12 +161,12 @@ static void sid_block(MonoSid *s, const int32_t *syn, ms_acc freq, int32_t nx, i
       for (int i = 0; i < 192; ++i) { a = ms_w(X[i]); if (a < 0) a = -a; Y[i] = ms_sat(ms_shl(a - ms_w(0x400000), 1)); }
    } else if (syn[3] < 0x333333) memcpy(Y, X, sizeof Y);   /* SAW */
    else if (syn[3] < 0x4ccccc) {   /* PULS */
-      a = (ms_w(syn[1]) >> 9) + ms_w(s->y[0x19]);
+      a = (s->wide ? ms_w(xr_pulse_rate(syn[1])) : ms_w(syn[1]) >> 9) + ms_w(s->y[0x19]);
       s->y[0x19] = ms_hi(a);
       a += ms_w(syn[0]); a += ms_w(syn[0]);
       b = ms_w(ms_hi(a));
       if (b < 0) b = -b;
-      const int32_t x1 = ms_sat(b);
+      const int32_t x1 = s->wide ? ms_sat(ms_w(XR_ONE) - ms_w(2*xr_full(syn[0])) + ms_w(s->y[0x19])) : ms_sat(b);
       for (int i = 0; i < 192; ++i) Y[i] = ms_sat(ms_shl(ms_w(X[i]) - ms_w(x1), 7));
    } else if (syn[3] < 0x666666) {   /* MIX: the table, with the first pair twice as the code's moves leave it */
       int n1 = (X[0] & 0xffffff) >> 12, n5 = (X[2] & 0xffffff) >> 12, r0 = 4, r4 = 0;

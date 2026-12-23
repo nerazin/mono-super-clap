@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_27_0
+#define MTEditorView MonoSuperEditorView_0_28_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -61,7 +61,7 @@ static void patternName(int k, char t[4]) { snprintf(t, 4, "%c%02d", 'A' + k / 1
 typedef struct { int kind, id, section; NSRect r; const char *label; } Ctl;
 
 static const char *const kSection[4] = {NULL, "AMP", "FILT", "EFX"};   /* the first section is titled with the machine */
-static const char *const kSpeed[4] = {"1X", "2X", "3/4X", "3/2X"};
+static const char *const kSpeed[6] = {"1X", "2X", "3/4X", "3/2X", "1/2X", "1/4X"};
 static const char *const kPadKey[16] = {"1", "2", "3", "4", "5", "6", "7", "8", "Q", "W", "E", "R", "T", "Y", "U", "I"};
 /* Physical keys, so Shift and non-Latin layouts do not change them. */
 enum { K_REC = 16, K_ERASE, K_CLEAR, K_COUNT };   /* after the trigs: A, S and D, the row under them */
@@ -393,6 +393,9 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    BOOL _listSynOnly;   /* pointer over a machine's RESET SYN button */
    NSRect _listFrom;    /* what was pressed to open it: let go there, the list stays open, for a click on a line */
    NSPoint _listAt;     /* and where: let go without a move, it stays open too, though a line may lie under the pointer (an LFO's list opens over its value) */
+   int _arpPage, _trackingId, _trackingStart;
+   CGFloat _trackingY;
+   BOOL _trackingMoved;
    BOOL _rhythmDrag;    /* a drag draws offsets in the rhythm and offset track */
    int _laneDrag;       /* the lane a press paints, or -1; _laneOn what it paints, _lanePad the cell it was last on */
    BOOL _laneOn;
@@ -821,7 +824,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       for (int st = -24; st <= 24; st += 12) {   /* the lane's octaves */
          char t[8];
          snprintf(t, sizeof t, st ? "%+d" : "0", st);
-         drawText(t, NSMakeRect(x + 258, y + 52 + kLaneH2 / 2 - kSemi * st - 6, 28, 12), 9, NSFontWeightRegular, C(MUTED, 0.8), NSTextAlignmentRight);
+         drawText(t, NSMakeRect(x + 258, y + 52 + kLaneH2 / 2 + (mt_ui_expanded(_p) ? 9 : 0) - kSemi * st - 6, 28, 12), 9, NSFontWeightRegular, C(MUTED, 0.8), NSTextAlignmentRight);
       }
       break;
    }
@@ -1031,31 +1034,40 @@ static NSRect faderRail(const Ctl *c) {
 }
 /* The arpeggiator's rhythm and offset track: a step that plays has a bar from the lane's middle to its offset in semitones
  * and a lit cell under it; one that rests has neither. The steps past LEN are dim: the track turns back before them. */
-- (int)rhythmStep:(NSPoint)pt in:(const Ctl *)c { const int i = (int)floor((pt.x - c->r.origin.x) / kStepW); return i < 0 ? 0 : i > 15 ? 15 : i; }
+- (int)rhythmStep:(NSPoint)pt in:(const Ctl *)c { const int i = (int)floor((pt.x - c->r.origin.x) / kStepW); return (i < 0 ? 0 : i > 15 ? 15 : i) + (mt_ui_expanded(_p) ? _arpPage * 16 : 0); }
 - (void)drawRhythm:(const Ctl *)c {
-   const CGFloat x = c->r.origin.x, y = c->r.origin.y, mid = y + kLaneH2 / 2;
-   const int len = mt_ui_own(_p, SU_ARP + SU_ARP_PER * _track + A_LEN) + 1;
-   fillRound(NSMakeRect(x, y, c->r.size.width, kLaneH2), 4, C(DARK, 0.6));
+   const BOOL wide = mt_ui_expanded(_p);
+   const int first = wide ? _arpPage * 16 : 0, len = mt_ui_arp_length(_p);
+   const CGFloat x = c->r.origin.x, y = c->r.origin.y + (wide ? 18 : 0);
+   const CGFloat height = kLaneH2 - (wide ? 18 : 0), mid = y + height / 2;
+   if (wide) for (int j = 0; j < 4; ++j) {
+      NSRect tab = NSMakeRect(x + 4 * kStepW * j + 1, c->r.origin.y, 4 * kStepW - 2, 16);
+      char range[16];
+      snprintf(range, sizeof range, "%d–%d", 16*j+1, 16*j+16);
+      fillRound(tab, 3, j == _arpPage ? C(VALUE, 1) : C(DARK, 0.6));
+      drawText(range, tab, 10, NSFontWeightMedium, j == _arpPage ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+   }
+   fillRound(NSMakeRect(x, y, c->r.size.width, height), 4, C(DARK, 0.6));
    [C(LINE, 0.7) setFill];
    for (int st = -24; st <= 24; st += 12) NSRectFill(NSMakeRect(x, mid - kSemi * st, c->r.size.width, st ? 0.5 : 1));
    for (int i = 0; i < 16; ++i) {
-      const int v = mt_ui_arp_step(_p, i);
-      const CGFloat cx = x + kStepW * i, a = i < len ? 1 : 0.3;
-      const NSRect cell = NSMakeRect(cx + 2, y + kLaneH2 + 6, kStepW - 4, 18);
+      const int v = mt_ui_arp_step(_p, first + i);
+      const CGFloat cx = x + kStepW * i, a = first + i < len ? 1 : 0.3;
+      const NSRect cell = NSMakeRect(cx + 2, y + height + 6, kStepW - 4, 18);
       char t[8] = "\u2013";
-      if (i && i % 4 == 0) { [C(LINE, 0.7) setFill]; NSRectFill(NSMakeRect(cx - 0.5, y, 1, kLaneH2)); }   /* the beats */
+      if (i && i % 4 == 0) { [C(LINE, 0.7) setFill]; NSRectFill(NSMakeRect(cx - 0.5, y, 1, height)); }   /* the beats */
       if (v >= 0) {
-         const CGFloat top = fmin(fmax(mid - kSemi * (v - 64), y + 1), y + kLaneH2 - 1);   /* past three octaves the bar stops at the lane's edge: the number says the rest */
+         const CGFloat top = fmin(fmax(mid - kSemi * (v - 64), y + 1), y + height - 1);   /* past three octaves the bar stops at the lane's edge: the number says the rest */
          fillRound(NSMakeRect(cx + 5, fmin(top, mid) - 1, kStepW - 10, fabs(top - mid) + 2), 2, C(VALUE, 0.9 * a));
          fillRound(cell, 3, C(VALUE, a));
          snprintf(t, sizeof t, v == 64 ? "0" : "%+d", v - 64);
       } else strokeRound(cell, 3, 1, C(MUTED, 0.6 * a));
-      drawText(t, NSMakeRect(cx - 3, y + kLaneH2 + 28, kStepW + 6, 12), 9, NSFontWeightRegular, C(v >= 0 ? TEXT : MUTED, 0.85 * a), NSTextAlignmentCenter);
+      drawText(t, NSMakeRect(cx - 3, y + height + 28, kStepW + 6, 12), 9, NSFontWeightRegular, C(v >= 0 ? TEXT : MUTED, 0.85 * a), NSTextAlignmentCenter);
    }
 }
 /* The offset at a point of the lane, in the step under it: drawn as the pointer goes. */
 - (void)drawOffset:(NSPoint)pt in:(const Ctl *)c {
-   const int st = (int)lround((c->r.origin.y + kLaneH2 / 2 - pt.y) / kSemi);
+   const int st = (int)lround((c->r.origin.y + kLaneH2 / 2 + (mt_ui_expanded(_p) ? 9 : 0) - pt.y) / kSemi);
    mt_ui_arp_step_set(_p, [self rhythmStep:pt in:c], 64 + (st < -64 ? -64 : st > 63 ? 63 : st));
 }
 /* A button that opens a window, lit while it is open. */
@@ -1534,6 +1546,43 @@ static NSRect faderRail(const Ctl *c) {
    } else if (ratio) drawText(ratio, NSMakeRect(c->r.origin.x, c->r.origin.y + 93, c->r.size.width, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
 }
 
+/* JOY R/L first rows are the pitch bend. At the seven-semitone setting
+ * ADD 27, 45 and 54 give exactly 3/7, 5/7 and 6/7 of full travel. These
+ * are ordinary kit edits so automation, mirror and SysEx see the result. */
+- (int)shortBend {
+   const int k = SU_JOY + _track * SU_JOY_PER;
+   if (mt_ui_own(_p, k) || mt_ui_own(_p, k+1) != 2) return 0;
+   const int add = mt_ui_own(_p, k+2) - 64;
+   return add == 27 || add == 45 || add == 54 ? add/9 : 0;
+}
+- (void)pickBend:(NSMenuItem *)item {
+   if (_track < 0 || !mt_ui_expanded(_p)) return;
+   const int steps = (int)item.tag;
+   const int dest = steps == 1 ? 0 : steps == 2 ? 1 : steps == 12 ? 3 : 2;
+   const int add = dest == 2 ? 9 * steps : 63;
+   for (int j = 0; j < 2; ++j) {
+      const int value[] = {0, dest, 64 + (j ? -add : add)};
+      for (int i = 0; i < 3; ++i) {
+         const int k = SU_JOY + _track * SU_JOY_PER + 6*j+i;
+         mt_ui_own_begin(_p, k);
+         mt_ui_own_set(_p, k, value[i]);
+         mt_ui_own_end(_p, k);
+      }
+   }
+   mt_ui_set(_p, P_BEND, dest);
+   [self tick:nil];
+}
+- (NSMenu *)bendMenu {
+   NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Bend"];
+   [menu addItemWithTitle:@"Set JOY R/L 1 to pitch" action:nil keyEquivalent:@""];
+   for (NSNumber *n in @[@1, @2, @3, @5, @6, @7, @12]) {
+      NSString *title = [NSString stringWithFormat:@"±%@ semitone%@", n, n.intValue == 1 ? @"" : @"s"];
+      NSMenuItem *item = [menu addItemWithTitle:title action:@selector(pickBend:) keyEquivalent:@""];
+      item.target = self;
+      item.tag = n.intValue;
+   }
+   return menu;
+}
 - (void)drawSlider:(const Ctl *)c {
    const int ident = c->id;
    const double b = [self shown:ident], eff = [self effective:ident shown:b];
@@ -1543,7 +1592,10 @@ static NSRect faderRail(const Ctl *c) {
    if (unit) { *unit = 0; unit += 2; unit[strlen(unit) - 1] = 0; }
    const BOOL hot = c - _c == _hover;
    if (unit) drawText(unit, NSMakeRect(c->r.origin.x + 40, c->r.origin.y + 1, c->r.size.width - 40 - 37, 13), 8.5, NSFontWeightRegular, C(hot ? VALUE : MUTED, 1), NSTextAlignmentRight);
-   drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y, 68, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   const BOOL bend = ident == P_BEND && mt_ui_expanded(_p);
+   const int shortBend = bend ? [self shortBend] : 0;
+   if (shortBend) snprintf(text, sizeof text, "%d/12", shortBend);
+   drawText(bend ? "BEND ▾" : c->label, NSMakeRect(c->r.origin.x, c->r.origin.y, 68, 14), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
    if (hot) fillRound([self valueBox:c], 3, C(MUTED, 0.3));
    drawText(text, NSMakeRect(c->r.origin.x + 44, c->r.origin.y, c->r.size.width - 44, 14), 10, NSFontWeightRegular, C(hot ? VALUE : TEXT, 1), NSTextAlignmentRight);
    const NSRect t = NSMakeRect(c->r.origin.x, c->r.origin.y + 20, c->r.size.width, 8);
@@ -1860,6 +1912,11 @@ static const CGFloat kListRow = 18, kSynOnlyWidth = 94;
    else if (waits) { fillRound(box, 5, C(VALUE, 0.35)); strokeRound(box, 5, 1, C(VALUE, 0.7)); }
    else strokeRound(box, 5, 1, C(MUTED, 0.8));
    const char *t = inRow ? c->label : on ? "ON" : "OFF";
+   char percent[16];
+   if (on && (c->id == P_HPKEY || c->id == P_LPKEY) && mt_ui_expanded(_p)) {
+      snprintf(percent, sizeof percent, "%d%%", mt_ui_tracking(_p, c->id));
+      t = percent;
+   }
    drawText(t, NSMakeRect(box.origin.x, box.origin.y + (box.size.height - 15) / 2, box.size.width, 15), 11, NSFontWeightSemibold,
             lit ? C(DARK, 1) : waits ? C(VALUE, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
 }
@@ -2016,7 +2073,10 @@ static const CGFloat kListRow = 18, kSynOnlyWidth = 94;
       return;
    }
    if (c->kind == C_LEN) snprintf(t, sizeof t, "LEN %d", [self length]);
-   else snprintf(t, sizeof t, "%s", kSpeed[atomic_load_explicit(&[self pat]->speed, memory_order_relaxed) & 3]);
+   else {
+      const int speed = atomic_load_explicit(&[self pat]->speed, memory_order_relaxed);
+      snprintf(t, sizeof t, "%s", kSpeed[speed > 3 && !mt_ui_expanded(_p) ? 0 : speed]);
+   }
    strokeRound(c->r, 5, 1, C(MUTED, 0.8));
    drawText(t, NSMakeRect(c->r.origin.x, c->r.origin.y + 5, c->r.size.width, 15), 11, NSFontWeightSemibold, C(TEXT, 0.85), NSTextAlignmentCenter);
 }
@@ -2060,7 +2120,9 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
       NSMenuItem *ext = [menu addItemWithTitle:@"Extended Ranges (experimental)" action:@selector(toggleExtended:) keyEquivalent:@""];
       ext.target = self;
       ext.state = mt_ui_extended(_p) ? NSControlStateValueOn : NSControlStateValueOff;
-      ext.toolTip = @"Bipolar chorus feedback on all six tracks. Existing FB positions change sound. Saved with this instance.";
+      ext.toolTip = mt_ui_extended(_p) && !mt_ui_expanded(_p)
+         ? @"This project uses the 0.27 chorus range only. Switch off and on to enable all ranges."
+         : @"Wider synthesis, FX, modulation and timing ranges on all six tracks. Existing sounds change. Saved with this instance.";
       [menu addItem:NSMenuItem.separatorItem];
       [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
       [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
@@ -2193,8 +2255,9 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    (void)m;
    if (!_p || _track < 0) return;
    mt_ui_set_extended(_p, !mt_ui_extended(_p));
+   _arpPage = 0;
    /* The default used by a double click changes with the range. */
-   for (int i = 0; i < 8; ++i) _params->get_info(_p, (clap_id)i, &_info[i]);
+   for (int i = 0; i < P_LEVEL; ++i) _params->get_info(_p, (clap_id)i, &_info[i]);
    self.needsDisplay = YES;
 }
 /* Every instance's, at once in this process and a moment later in others. */
@@ -2241,6 +2304,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    if (w == _setup) return;
    [self closeList];
    [self endOwn];
+   if (_trackingId) { _trackingId = 0; mt_ui_change_end(_p); }
    if (_rhythmDrag) { _rhythmDrag = NO; mt_ui_change_end(_p); }
    [self endLane];
    _winSeen = -1;
@@ -2403,6 +2467,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
    case C_KNOB: case C_SLIDER: {
       const int ident = [self paramOf:c];
       const unsigned sources = [self sources:ident];
+      if (ident == P_BEND && mt_ui_expanded(_p)) h = mix(h, [self shortBend]);
       h = mix(mix(mix(h, sources), sources & _routeHot), [self routeToKnob:ident]);
       const BOOL routed = ident < UI_LOCKS && mt_lfo_assigned(_routes, ident / 8 + 1, ident % 8);
       h = mix(h, routed);
@@ -2423,7 +2488,9 @@ static uint64_t mixText(uint64_t h, const char *t) {
       }
       return mix(mix(h, [self held] != 0), [self turning:ident]);
    }
-   case C_SWITCH: return mix(h, [self switchOn:c]);
+   case C_SWITCH:
+      if ((c->id == P_HPKEY || c->id == P_LPKEY) && mt_ui_expanded(_p)) h = mix(h, mt_ui_tracking(_p, c->id));
+      return mix(h, [self switchOn:c]);
    case C_KEYS: return mix(mix(h, _keys), [self keysReach]);
    case C_KEEP: return mix(h, [self keepable]);
    case C_SETUP: return mix(h, _setup == c->id);
@@ -2448,8 +2515,9 @@ static uint64_t mixText(uint64_t h, const char *t) {
       return mix(mix(h, (double)lround(_meter[c->id][0] * 166)), (double)lround(_meter[c->id][1] * 166));
    case C_CLOSE: return h;
    case C_RHYTHM:
-      for (int i = 0; i < 16; ++i) h = mix(h, mt_ui_arp_step(_p, i));
-      return mix(h, mt_ui_own(_p, SU_ARP + SU_ARP_PER * _track + A_LEN));
+      h = mix(h, _arpPage);
+      for (int i = 0; i < 16; ++i) h = mix(h, mt_ui_arp_step(_p, i + (mt_ui_expanded(_p) ? 16 * _arpPage : 0)));
+      return mix(h, mt_ui_arp_length(_p));
    case C_GRID: {
       const int next = [self patNext];
       h = mix(mix(mix(mix(mix(h, [self patNow]), next), _cursor), _gridHover), next != [self patNow] ? [self pulseLevel] : 0);
@@ -2623,6 +2691,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
    [self endScroll];
    [self endOwn];
    _listPress = NO;
+   if (_trackingId) { _trackingId = 0; mt_ui_change_end(_p); }
    if (_rhythmDrag) { _rhythmDrag = NO; mt_ui_change_end(_p); }
    [self endLane];
    mt_ui_rec(_p, NO);
@@ -3083,6 +3152,10 @@ static uint64_t mixText(uint64_t h, const char *t) {
       break;
    case C_WIN: [self showSetup:_setup == c->id ? -1 : c->id]; break;
    case C_RHYTHM: {   /* a step's cell switches it, as its TRIG key on the unit (on at no offset); in the lane a press and a drag draw offsets, a double-click is none */
+      if (mt_ui_expanded(_p) && pt.y < c->r.origin.y + 18) {
+         _arpPage = (int)floor((pt.x - c->r.origin.x) / (4 * kStepW)) & 3;
+         break;
+      }
       const int step = [self rhythmStep:pt in:c];
       if (pt.y >= c->r.origin.y + kLaneH2 + 4) { if (pt.y < c->r.origin.y + kLaneH2 + 26) mt_ui_arp_step_set(_p, step, mt_ui_arp_step(_p, step) < 0 ? 64 : -1); break; }
       if (e.clickCount == 2) { mt_ui_arp_step_set(_p, step, 64); break; }
@@ -3127,7 +3200,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
       break;
    case C_SPEED: {
       MtPattern *q = [self pat];
-      atomic_store_explicit(&q->speed, (int8_t)((atomic_load_explicit(&q->speed, memory_order_relaxed) + 1) & 3), memory_order_relaxed);
+      atomic_store_explicit(&q->speed, (int8_t)((atomic_load_explicit(&q->speed, memory_order_relaxed) + 1) % (mt_ui_expanded(_p) ? 6 : 4)), memory_order_relaxed);
       mt_ui_pattern_changed(_p, "Speed");
       break;
    }
@@ -3143,7 +3216,15 @@ static uint64_t mixText(uint64_t h, const char *t) {
    case C_REC: [self rec:YES by:1]; break;
    case C_ERASE: [self erase:YES by:1]; break;   /* until mouseUp */
    case C_SIZE: [self openSizes:c]; return;   /* the editor may be gone */
-   case C_SWITCH: mt_ui_set(_p, c->id, [self base:c->id] >= 0.5 ? 0 : 1); break;
+   case C_SWITCH:
+      if ((c->id == P_HPKEY || c->id == P_LPKEY) && mt_ui_expanded(_p) && [self switchOn:c]) {
+         _trackingId = c->id;
+         _trackingStart = mt_ui_tracking(_p, c->id);
+         _trackingY = pt.y;
+         _trackingMoved = NO;
+         mt_ui_change_begin(_p);
+      } else mt_ui_set(_p, c->id, [self base:c->id] >= 0.5 ? 0 : 1);
+      break;
    case C_COPY: case C_PASTE:
       _edited |= 1u << c->id;        /* so releasing the key does not count as a tap */
       if ([self copyButtonEnabled:c]) {
@@ -3166,6 +3247,10 @@ static uint64_t mixText(uint64_t h, const char *t) {
       const clap_plugin_t *target = [self targetOf:c];
       if (mt_ui_unused(target, ident)) return;
       [self endScroll];
+      if (ident == P_BEND && mt_ui_expanded(_p) && pt.x < c->r.origin.x + 44 && pt.y < c->r.origin.y + 16) {
+         [[self bendMenu] popUpMenuPositioningItem:nil atLocation:pt inView:self];
+         return;
+      }
       const BOOL lockEdit = [self held] && ident < UI_LOCKS, rec = [self turns:ident];
       if (e.clickCount == 2 && NSPointInRect(pt, [self valueArea:c])) { if ([self listed:ident]) { [self openList:i]; _listPress = YES; _listAt = pt; } else [self openField:i]; return; }   /* the editor may be gone; a list's press, held and let go on a line, picks it */
       if (!NSPointInRect(pt, [self boxOf:c])) return;
@@ -3197,6 +3282,15 @@ static uint64_t mixText(uint64_t h, const char *t) {
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
    if (_listPress) {   /* the press that opened a list, dragged over it: the line under the pointer, as in a menu */
       if (_list >= 0) [self hoverList:pt];
+      return;
+   }
+   if (_trackingId) {
+      const int delta = (int)lrint(_trackingY - pt.y);
+      if (abs(delta) >= 2 || _trackingMoved) {
+         _trackingMoved = YES;
+         mt_ui_tracking_set(_p, _trackingId, _trackingStart + delta);
+         [self tick:nil];
+      }
       return;
    }
    if (_rhythmDrag) {
@@ -3256,6 +3350,14 @@ static uint64_t mixText(uint64_t h, const char *t) {
       if (k >= 0) { [self pick:k synOnly:[self synOnlyAt:at row:k]]; return; }   /* the editor may be made anew */
       if (_list >= 0 && !still && !NSPointInRect(at, _listFrom)) [self closeList];
       else if (_list >= 0) { _listRow = _listNow; _listSynOnly = NO; [self setNeedsDisplayInRect:NSInsetRect(_listBox, -6, -6)]; }
+      [self tick:nil];
+      return;
+   }
+   if (_trackingId) {
+      const int id = _trackingId;
+      _trackingId = 0;
+      mt_ui_change_end(_p);
+      if (!_trackingMoved) mt_ui_set(_p, id, 0);
       [self tick:nil];
       return;
    }

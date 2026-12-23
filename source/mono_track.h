@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stddef.h>
+#include "mono_ranges.h"
 #include "cores/mono_core.h"
 #include "cores/mono_delay.h"
 #include "cores/mono_srr_chorus.h"
@@ -106,9 +107,53 @@ typedef struct {
    int32_t yad[3];              /* Y:$ad..$af as another track's RINGMOD or FLANGER left them (zeros on a track alone) */
    int32_t fade;                /* Y:$4ff, the kernel's MULTI ENV: full on a track alone */
    const uint8_t *const *waves; /* the user's DigiPRO waveforms for DDRW and DENS (dp_bank_at), or NULL; kept across mt_reset */
+   int wide;
+   int16_t tracking[2];
 } MonoTrack;
 
 static int32_t mt_fdecay[129];  /* the filter envelope's fall per block (Y:$141a00) */
+
+static void mt_range_tables(void) {
+   for (int i = 0; i < 128; ++i) {
+      for (int j = 0; j < 2; ++j) {
+         const double hz = xr_ms(j ? 300 : 100,j ? 4000 : 1200,i);
+         xr_form[j][i] = (int32_t)llround((1024 - 139 + 128*(log2(hz/220)-13.0/12.0))*8388608.0/0x614);
+      }
+      const double r = exp2(i/1524.0);
+      xr_detune[0][i] = (int32_t)lround(4194304*r);
+      xr_detune[1][i] = (int32_t)lround(4194304/r);
+      if (i < 24 || i >= 104) {
+         const int semi = i < 24 ? i/2 - 24 : (i-104)/2 + 13;
+         xr_interval[0][i] = (int32_t)lround(2097152*exp2(-semi/12.0));
+         xr_interval[1][i] = (int32_t)lround(2097152*exp2(semi/12.0));
+      } else for (int j = 0; j < 2; ++j) xr_interval[j][i] = ms_interval[j][xr_ens_index(i)];
+   }
+   for (int k = 0; k < 128; ++k) {
+      const double f = xr_ms(2,37694,k), c0 = 1-cos(f*6.283185307179586/88200), m = sqrt(2.0)-1;
+      mf_dark[k] = (int32_t)lround((sqrt(c0*c0+2*c0*m)-c0)*8388608/m);
+      xr_hp[k] = xr_hp_coef(k);
+      xr_fast[k] = (int32_t)lround((1 - exp(-log(10.0)/(44.1*xr_ms(0.05,200,k)))) * 8388608);
+      xr_slow[k] = (int32_t)lround((1 - exp(-log(10.0)/(44.1*xr_ms(2.5,2000,k)))) * 8388608);
+      xr_makeup[k] = (int32_t)lround(32768 * pow(10,xr_gain_db(k)/20));
+      xr_roll[k] = (int32_t)lround(8388608.0*16/(44.1*xr_ms(2000,2,k)));
+      xr_mod[k] = (int32_t)lround(xr_ms(8,8000,k)*16777216/(44100*12));
+      xr_sync[k] = k ? (int32_t)lround(pow(500.0,(k-1)/126.0)*4294967296.0/44100) : 0;
+      xr_srr[k] = (int32_t)lround(44100.0*65536/xr_ms(44100,250,k));
+      for (int j = 0; j < MR_LINES; ++j)
+         mr_long[k][j] = (int32_t)lround(sqrt(0.5)*pow(10,-3.0*mr_delay[j]/(44.1*xr_reverb_ms(k)))*8388608);
+      /* Retain the original upper half, including the infinite decay. */
+      xr_decay[k] = xr_multi[k] = mf_decay[k];
+      xr_fall[k] = mt_fdecay[k];
+      if (k < 32) {
+         const double x = k/32.0, c = -mf_decay[32]/8388608.0;
+         xr_decay[k] = -(int32_t)lround(8388608*pow(c,pow(log(0.001)*16/(44.1*1.5*log(c)),1-x)));
+         xr_multi[k] = -(int32_t)lround(8388608*pow(c,pow(log(0.001)*8/(44.1*1.5*log(c)),1-x)));
+         xr_fall[k] = (int32_t)lround(mt_fdecay[32]*pow(0.25*8388608/mt_fdecay[32],1-x));
+      }
+   }
+   xr_decay[128] = mf_decay[128];
+   xr_fall[128] = mt_fdecay[128];
+}
 
 static void mt_tables(void) {
    mc_tables(); md_tables(); sr_tables(); mf_tables(); ms_tables(); mg_tables();
@@ -119,6 +164,8 @@ static void mt_tables(void) {
    }
    mt_fdecay[127] = 0;
    mt_fdecay[128] = 0x4000;
+   mc_extended_tables();
+   mt_range_tables();
 }
 
 /* The init routines of SID, WAVE, BBOX and DENS (DDRW's waits for its knobs). They set only some of their words: the
@@ -197,6 +244,7 @@ static void mt_fx(MonoTrack *t, const int32_t *syn, int32_t pitch, int32_t x[2][
    const int32_t (*in)[MT_FRAMES] = (const int32_t (*)[MT_FRAMES])t->in;
    const int32_t six[7] = {syn[0], syn[1], syn[2], syn[3], syn[4], syn[5], syn[7]};   /* the 7th knob unused */
    mt_machine_init(t, syn);
+   t->ringmod.wide = t->reverb.wide = t->dynamix.wide = t->chorus.wide = t->wide;
    switch (t->machine) {
    case MT_REVERB: mr_block(&t->reverb, six, in, x); break;
    case MT_CHORUS: mh_block(&t->chorus, syn, in, x); break;
@@ -216,12 +264,37 @@ static void mt_fx(MonoTrack *t, const int32_t *syn, int32_t pitch, int32_t x[2][
    }
 }
 
+/* Only the private render block is scaled. No value used as an index is
+ * allowed to escape its native table. */
+static void mt_extended_words(int m, int32_t *w) {
+   int32_t *s = w + W_SYN;
+   if (!MT_FX(m) && m != MT_BBOX && m != MT_GND) s[7] = xr_tune(s[7]);
+   if (MT_FX(m) && m != MT_THRU && m != MT_RINGMOD) s[3] = xr_full(s[3]);
+   if (m == MT_CHORUS) {
+      s[0] = xr_chorus_del(s[0]);
+      s[5] = xr_full(s[5]);
+   }
+   if (m == MT_PHASER || m == MT_FLANGER) s[5] = xr_signed(s[5],XR_ONE);
+   if (m == MT_FLANGER) s[0] = xr_flanger_del(s[0]);
+   if (m == MT_RINGMOD || m == MT_NOIS) s[0] = xr_full(s[0]);
+   if (m == MT_NOIS || m == MT_WAVE) s[1] = xr_full(s[1]);
+   if (m == MT_ENS || m == MT_DENS) {
+      s[5] = xr_full(s[5]);
+      s[6] = 2*xr_full(s[6]);
+   }
+   if (m == MT_VO6) s[3] = xr_scale(s[3],8388608);
+   w[W_DFB] = xr_dfb(w[W_DFB]);
+   if (w[W_DSND] > XR_MID) w[W_DSND] = XR_MID + xr_signed(w[W_DSND],XR_MID-1);
+   w[W_VOL] = xr_full(w[W_VOL]);
+   w[W_LEVEL] = xr_full(w[W_LEVEL]);
+}
+
 /* ---- filter envelope and key tracking (P:$4ff-$56c) -------------------------- */
 
 static void mt_filter_env(MonoTrack *t, const int32_t *w) {
    if (w[W_FTRIG] == 1) { t->fstage = 0; t->fenv = 0; }
    if (t->fstage == 0) {
-      const mc_acc b = mc_w(t->fenv) + mc_w(mf_attack[(w[W_FATK] >> 16) & 127]);
+      const mc_acc b = mc_w(t->fenv) + mc_w(t->wide && w[W_FATK]<65536 ? 8388608 : mf_attack[(w[W_FATK] >> 16) & 127]);
       if (b > mc_w(MC_ONE) + 0xffffff) t->fstage = 1;
       t->fenv = mc_sat(b);
       return;
@@ -229,7 +302,7 @@ static void mt_filter_env(MonoTrack *t, const int32_t *w) {
    /* the hold is always zero long here: straight on to the decay, in the same block */
    t->fstage = 2;
    const int k = mc_hi(mc_rnd((mc_w(w[W_FDEC]) + mc_w(0x7fff)) >> 16));
-   const int32_t v = t->fenv - mt_fdecay[k < 0 ? 0 : k > 128 ? 128 : k];
+   const int32_t v = t->fenv - (t->wide ? xr_fall : mt_fdecay)[k < 0 ? 0 : k > 128 ? 128 : k];
    t->fenv = v < 0 ? 0 : v;
 }
 
@@ -240,19 +313,22 @@ static int32_t mt_depth(int32_t ofs) {
    return mc_sat(mc_shl(mc_mpy(m, v), 2));
 }
 
-static void mt_positions(const int32_t *w, int32_t env, int32_t pitch, int32_t *hp, int32_t *lp) {
+static void mt_positions_scaled(const int32_t *w, int32_t env, int32_t pitch, const int16_t *tracking, int32_t *hp, int32_t *lp) {
    const mc_acc base = mc_rnd(mc_mpy(w[W_BASE], 0x800) - mc_w(0x80));
    mc_acc a = mc_mpy(mc_sat(mc_mpy(env, mt_depth(w[W_BOFS]))), 0x700) + base;
    if (a >= mc_w(0x700)) a = mc_w(0x700);
    *hp = mc_hi(a);
    const mc_acc key = mc_mpy(pitch, 0x080000);   /* pitch / 16: 128 positions per octave, so 1:1 */
-   a += key;
-   if (w[W_ROUTE] & MT_HP_KEY) *hp = mc_hi(a);
-   if (!(w[W_ROUTE] & MT_LP_KEY)) a -= key;
+   if (w[W_ROUTE] & MT_HP_KEY) *hp = mc_hi(a + (tracking ? key*tracking[0]/100 : key));
+   if (w[W_ROUTE] & MT_LP_KEY) a += tracking ? key*tracking[1]/100 : key;
    a += mc_mpy(w[W_WDTH], 0x800);
    mc_acc b = a + mc_mpy(mc_sat(mc_mpy(env, mt_depth(w[W_WOFS]))), 0x700);
    if (b < 0) b = 0;
    *lp = mc_hi(b);
+}
+
+static void mt_positions(const int32_t *w, int32_t env, int32_t pitch, int32_t *hp, int32_t *lp) {
+   mt_positions_scaled(w, env, pitch, NULL, hp, lp);
 }
 
 /* What an FX machine's block leaves in Y:$6d..$6f and Y:$ad..$af, for AMP's low
@@ -278,7 +354,10 @@ static void mt_filter(MonoTrack *t, const int32_t *w, int32_t hp_target, int32_t
                       int32_t io[2][MT_FRAMES], int32_t low[2][MT_FRAMES], const int32_t *l6d, const int32_t *lad) {
    MonoCore *m = &t->filter;
    McBlock k;
-   mc_eq(w[W_EQF], w[W_EQG], k.eq);
+   /* Keep the resonator running in bypass so the next move has current state. */
+   k.bypass_hp = t->wide && w[W_BASE] < 256 && !(w[W_ROUTE] & MT_HP_KEY);
+   if (t->wide) mc_xeq(w[W_EQF], w[W_EQG], k.eq);
+   else mc_eq(w[W_EQF], w[W_EQG], k.eq);
    mc_acc a = mc_shl(mc_w(w[W_DIST]), 1);
    const int32_t drive = mc_drive[mc_sat(a) >> 15];
    a -= mc_w(0x800000);
@@ -346,12 +425,19 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
 
    t->pitch = pitch;
 
+   t->fm.wide = t->sw.wide = t->vo6.wide = t->sid.wide = t->wave.wide = t->bbox.wide = t->ddrw.wide = t->dens.wide = t->wide;
+   t->delay.wide = t->amp.wide = t->wide;
    /* the machine */
    int32_t x[2][MT_FRAMES];
    if (t->none) memset(x, 0, sizeof x);
    else if (MT_FX(m)) mt_fx(t, syn, pitch, x);
    else if (m == MT_VO6) {
-      if (t->init) { mv_init(&t->vo6, syn); t->init = 0; }
+      if (t->init) {
+         mv_init(&t->vo6, syn);
+         if (t->wide) for (int j = 0; j < 2; ++j) t->vo6.f[j] = xr_form[j][xr_round(syn[j])];
+         t->vo6.wide = t->wide;
+         t->init = 0;
+      }
       mv_block(&t->vo6, syn, ms_freq(pitch), t->amp.level, trig, x[0]);
    }
    else if (m == MT_GND) memset(x, 0, sizeof x);
@@ -373,7 +459,8 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
    const int32_t *l6d = NULL, *lad = NULL;
    if (MT_FX(m) && !t->none) mt_fx_low(t, &l6d, &lad);
    if (m == MT_SID && !t->none) l6d = t->sid.y6d;   /* SID's samples lie over Y:$6d.. */
-   mt_positions(w, t->fenv, pitch, &hp, &lp);
+   if (t->wide) mt_positions_scaled(w, t->fenv, pitch, t->tracking, &hp, &lp);
+   else mt_positions(w, t->fenv, pitch, &hp, &lp);
    mt_filter(t, w, hp, lp, x, low, l6d, lad);
 
    /* AMP */
@@ -383,10 +470,15 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
       for (int i = 0; i < MT_FRAMES; ++i) y[c][i] = mf_apply(g[c][i], mf_long(x[c][i], (uint32_t)low[c][i]));
 
    /* SRR, then ENS's chorus (its hook, P:$97c) */
-   sr_srr(&t->srr, w[W_SRR], y);
+   if (t->wide) sr_extended(&t->srr, w[W_SRR], y);
+   else sr_srr(&t->srr, w[W_SRR], y);
    if ((m == MT_ENS || m == MT_DENS) && !t->none) {
       int32_t pan[2];
-      ms_pan(w[W_PAN], pan);
+      if (t->wide) {
+         const int pos = 1024 + xr_signed(w[W_PAN], 1024);
+         pan[0] = ms_sine[pos];
+         pan[1] = ms_sine[pos + 2048];
+      } else ms_pan(w[W_PAN], pan);
       ms_chorus(&t->sw, syn, pan, y);
    }
 
@@ -398,7 +490,7 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
    /* LEVEL (P:$b1e): LEVEL^2 x MULTI ENV^2, ramped over the block; it scales
     * the echoes too. */
    const int32_t lv = mc_sat(mc_mpy(w[W_LEVEL], w[W_LEVEL])), fade = mc_sat(mc_mpy(t->fade, t->fade));
-   const mc_acc to = mc_mpy(fade, lv);
+   const mc_acc to = t->wide && w[W_LEVEL] == XR_ONE ? mc_w(t->fade == MC_ONE ? MC_ONE : fade) : mc_mpy(fade, lv);
    const int32_t old = t->level, delta = mc_sat(to - mc_w(old));
    t->level = mc_sat(to);
    mc_acc ga = mc_w(old), gb = mc_w(old) + mc_mpy(0x080000, delta);
@@ -410,8 +502,9 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
       gb += mc_mpy(0x100000, delta);
    }
    for (int i = 0; i < MT_FRAMES; ++i) {
-      const mc_acc l = mc_mpy(y[0][i], gain[i]) + mc_mpy(gain[i], wet[0][i]);
-      const mc_acc r = mc_mpy(y[1][i], gain[i]) + mc_mpy(gain[i], wet[1][i]);
+      const int32_t scale = t->wide && gain[i] == MC_ONE ? 8388608 : gain[i];
+      const mc_acc l = mc_mpy(y[0][i], scale) + mc_mpy(scale, wet[0][i]);
+      const mc_acc r = mc_mpy(y[1][i], scale) + mc_mpy(scale, wet[1][i]);
       out[0][i] = mc_sat(l);
       out[1][i] = mc_sat(r);
       t->mono[i] = mc_sat((l + r) >> 1);   /* P:$b45: halved before the limiter, so it is not the outputs' mean */

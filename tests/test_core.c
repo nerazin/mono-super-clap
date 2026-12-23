@@ -1447,11 +1447,136 @@ static void check_chorus_range(void) {
    }
 }
 
+static void check_range_times(void) {
+   static MonoDelay d;
+   static MonoReverb r;
+   static int32_t saved[MR_LINES][2679];
+   int32_t in[2][16] = {{0}}, out[2][16];
+   for (int bpm = 30; bpm <= 300; bpm += bpm == 30 ? 90 : 180) {
+      const int tick = bpm*24;
+      const int32_t ctl[MD_CONTROLS] = {XR_TOP, 0, 0, XR_TOP, XR_TOP};
+      md_reset(&d);
+      d.wide = 1;
+      md_extended_target(XR_TOP, tick, &d.time, &d.rate);
+      const int samples = 44100 * 480 / bpm;
+      int first = -1;
+      for (int n = 0; first < 0 && n < samples + 1024; n += 16) {
+         for (int i = 0; i < 16; ++i) in[0][i] = in[1][i] = n ? 0x400000 : 0;
+         md_block(&d, ctl, tick, (const int32_t (*)[16])in, out);
+         for (int i = 0; i < 16; ++i) if (abs(out[0][i]) > 0x1c0000) { first = n+i; break; }
+      }
+      near_to("two whole notes", bpm, first - 16, samples, 0.0012*samples + 8);
+   }
+   for (int k = 0; k <= 127; k += k == 0 ? 64 : k == 64 ? 32 : 31) {
+      const int32_t ctl[MD_CONTROLS] = {15*65536, xr_dfb(k*65536), 0, XR_TOP, XR_TOP};
+      md_reset(&d);
+      d.wide = 1;
+      md_extended_target(ctl[0], 2880, &d.time, &d.rate);
+      double taps[3] = {0};
+      for (int n = 0; n < 18000; n += 16) {
+         for (int i = 0; i < 16; ++i) in[0][i] = in[1][i] = n < 128 ? 0x080000 : 0;
+         md_block(&d, ctl, 2880, (const int32_t (*)[16])in, out);
+         for (int i = 0; i < 16; ++i) {
+            const int tap = (n+i+1000)/5513 - 1;
+            if (tap >= 0 && tap < 3) taps[tap] += out[0][i];
+         }
+      }
+      const double fb = k == 0 ? -0.99 : k == 64 ? 0 : k == 96 ? 1 : 1.984375;
+      near_to("delay feedback", k, taps[1] / taps[0], fb, 0.003);
+      near_to("third delay tap", k, taps[2] / taps[0], fb*fb, 0.006);
+   }
+   for (int j = 0; j < 16; ++j) in[0][j] = in[1][j] = 0x400000;
+   mr_reset(&r);
+   r.wide = 1;
+   int32_t ctl[MR_CONTROLS] = {126*65536, 0, XR_TOP, XR_TOP, 0, XR_TOP, XR_MID};
+   int active = 0;
+   for (int j = 0; j < 600; ++j) mr_block(&r, ctl, (const int32_t (*)[16])in, out);
+   memcpy(saved, r.line, sizeof saved);
+   ctl[MR_DECAY] = XR_TOP;
+   memset(in, 0, sizeof in);
+   for (int j = 0; j < 1000; ++j) {
+      mr_block(&r, ctl, (const int32_t (*)[16])in, out);
+      if (j > 900 && out[0][0]) active = 1;
+   }
+   near_to("frozen reverb audible", 127, active, 1, 0);
+   near_to("frozen reverb lines", 127, memcmp(saved, r.line, sizeof saved), 0, 0);
+   ctl[MR_DECAY] = 0;
+   mr_block(&r, ctl, (const int32_t (*)[16])in, out);
+   near_to("released reverb", 0, memcmp(saved, r.line, sizeof saved) != 0, 1, 0);
+   for (int n = 0; n < 24; ++n) {
+      MonoBbox b = {0};
+      int32_t syn[8] = {XR_TOP, XR_TOP}, samples[MT_FRAMES];
+      db_init(&b);
+      b.wide = 1;
+      db_trig(&b, syn, (n*2048 + 6) / 12);
+      near_to("BBOX final pair", n, b.y[0x14], dp_drum[n+1]-2, 0);
+      db_block(&b, syn, XR_MID, samples);
+   }
+   int32_t words[MT_WORDS] = {0}, hp, lp;
+   words[W_ROUTE] = MT_LP_KEY | MT_HP_KEY;
+   const int16_t tracking[2] = {-100, 200};
+   mt_positions_scaled(words, 0, 2048, tracking, &hp, &lp);
+   near_to("inverted HP tracking", -100, hp, -256, 0);
+   near_to("double LP tracking", 200, lp, 128, 0);
+   near_to("symmetric FM pitch envelope", 64, mu_scaled(true, MU_FEN, 0, XR_MID),
+           -mu_scaled(true, MU_FEN, XR_TOP, XR_MID), 0.01);
+   near_to("FM operator", 127, mf_listed(XR_TOP, 1), 16*1048576, 0);
+   near_to("AMP hold", 125, mu_scaled(true, MU_HOLD, 125*65536, 0), 4, 0);
+   near_to("AMP hold", 127, mu_scaled(true, MU_HOLD, XR_TOP, 0), 8, 0);
+   near_to("chorus maximum", 127, mu_scaled(true, MU_DEL_CH, XR_TOP, 0), 50, 0.01);
+   near_to("sample rate reduction", 127, mu_scaled(true, MU_SRR, XR_TOP, 0), 250, 0.01);
+   near_to("extended SID", 127, mu_scaled(true, MU_MFRQ, XR_TOP, 0), 8000, 0.1);
+   near_to("DDRW two bits", 126, mu_scaled(true, MU_BR, XR_TOP-65536, 0), 2, 0);
+   near_to("DDRW sign", 127, mu_scaled(true, MU_BR, XR_TOP, 0), 1, 0);
+   near_to("DDRW time", 127, mu_scaled(true, MU_DTIME, XR_TOP, 2880), 8, 0.1);
+   near_to("long interlace", 1, mu_scaled(true, MU_INTL, 65536, 2880), 8, 0.03);
+   near_to("bipolar depth", 1, xr_depth(65536), -XR_TOP, 0);
+   near_to("depth center", 64, xr_depth(XR_MID), 0, 0);
+   near_to("positive depth", 127, xr_depth(XR_TOP), XR_TOP, 0);
+   for (int i = 1; i < 128; ++i) {
+      near_to("DTIM increases", i, xr_echo(i) > xr_echo(i-1), 1, 0);
+      near_to("LFO speed increases", i, xr_speed(i*65536) > xr_speed((i-1)*65536), 1, 0);
+   }
+}
+
+/* Drive every machine through both endpoints, moving locks and transitions
+ * back to the stock path. Run under the same sanitizers as the hash tests. */
+static void check_extended_blocks(void) {
+   static MtHost h;
+   static MonoTrack track;
+   for (int m = 0; m < MT_MACHINES; ++m) {
+      st_seed = 1000u + (uint32_t)m;
+      st_kit(&h, m);
+      mt_reset(&track, m, h.word[W_PITCH]);
+      track.tracking[0] = -100;
+      track.tracking[1] = 200;
+      st_in_seed = 99;
+      for (int b = 0; b < 3600; ++b) {
+         h.wide = track.wide = b % 900 < 810;
+         if (b % 3 == 0) st_frame(&h, b / 3);
+         if (MT_FX(m)) st_input(b, track.in, track.ext);
+         int32_t w[MT_WORDS], out[2][MT_FRAMES];
+         memcpy(w, h.block, sizeof w);
+         if (b < 1800) {
+            for (int j = 0; j < 8; ++j) w[W_SYN + j] = ((b / 90 + j / 2) & 1) ? XR_TOP : 0;
+            w[W_DTIM] = w[W_DFB] = w[W_SRR] = w[W_EQF] = (b / 113 & 1) ? XR_TOP : 0;
+            w[W_TICK] = 2880;
+            if (!(b % 90)) w[W_NOTE] = 0x80;
+         }
+         if (track.wide) mt_extended_words(m, w);
+         mt_block(&track, w, out);
+         h.block[W_NOTE] = h.block[W_FTRIG] = 0;
+      }
+   }
+}
+
 int main(void) {
    mt_tables();
    check_motion();
    check_machine_units();
    check_chorus_range();
+   check_range_times();
+   check_extended_blocks();
    int bad = 0;
    uint32_t t = 2166136261u;
    for (int k = 0; k < 127; ++k) t = st_fnv(t, mt_fdecay[k]);
@@ -1491,7 +1616,7 @@ int main(void) {
    /* SCALE SETUP (checked against the firmware): with length and speed unchanged,
     * clocking keeps the playhead where mt_seq_at places it after a jump, and each step runs on its first clock */
    for (int len = 2; len <= MT_STEPS; ++len)
-      for (int sp = 0; sp < 4; ++sp) {
+      for (int sp = 0; sp < 6; ++sp) {
          MtSeq q = {0}, r = {0};   /* one pattern: 0 playing, and next */
          mt_seq_at(&q, -500, len, sp);
          for (int64_t c = -500; c < 2500 && !bad; ++c) {

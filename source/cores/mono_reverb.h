@@ -68,6 +68,7 @@ static const int32_t mr_dgain[MR_DIFFUSERS] = {-0x7b4635, 0x79512f, -0x760f91, 0
  * DAMP (64 rows): each line's low-pass coefficient, p^d, p = (1 - 2^-23) - 0.000025 r.
  * Filters: the one-pole coefficient table the machines share (10 Hz x 2000^(k/128)).
  * LFO: every 16th entry of the boot code's sine table (sin(k pi / 4096), 48-bit recurrence). */
+static int32_t mr_long[128][MR_LINES];
 static int32_t mr_dec[64][MR_LINES], mr_damp[64][MR_LINES], mr_coef[128], mr_lfo[512];
 
 static void mr_tables(void) {
@@ -115,6 +116,7 @@ typedef struct {
    mr_acc hp[2], lp[2];                     /* filter states (24.24) */
    int32_t hp_in[2];                        /* the high-pass's last input */
    int32_t y6d[3];                          /* Y:$6d..$6f after the block: the fifth line's last three reads */
+   int wide;
 } MonoReverb;
 
 /* The machine's init routine: buffers and states at 0, reads at the start of
@@ -132,14 +134,18 @@ static void mr_block(MonoReverb *v, const int32_t ctl[MR_CONTROLS],
    static const int32_t silent[MR_LINES] = {0};
    int32_t mono[MR_FRAMES], ln[MR_LINES][MR_FRAMES], fb[MR_LINES][MR_FRAMES], st[2][MR_FRAMES], gg[MR_FRAMES];
 
+   /* Freeze keeps the six existing delay lines intact. Their read heads
+      continue moving. No new input or loss is written into the loop. */
+   const int frozen = v->wide && ctl[MR_DECAY] >= XR_TOP - 256;
    const int32_t open = v->blocks < MR_START ? 0 : MR_ONE;
    if (v->blocks < MR_START) ++v->blocks;
-   const int32_t *damp = open ? mr_damp[ctl[MR_DAMP] >> 17] : silent, *g = mr_dec[ctl[MR_DECAY] >> 17];
+   const int32_t *damp = open ? mr_damp[ctl[MR_DAMP] >> 17] : silent, *g = v->wide ? mr_long[xr_index(ctl[MR_DECAY])] : mr_dec[ctl[MR_DECAY] >> 17];
    const mr_acc hold2 = mr_mpy(ctl[MR_GATE], ctl[MR_GATE]) >> 11;
-   const int32_t hold_time = hold2 > mr_w(0xfa0) ? 1000000 : mr_sat(hold2);   /* GATE^2 / 4 blocks; 127: none */
+   const int32_t hold_time = frozen ? MR_ONE : v->wide ? xr_gate(ctl[MR_GATE]) : hold2 > mr_w(0xfa0) ? 1000000 : mr_sat(hold2);   /* GATE^2 / 4 blocks; 127: none */
 
    /* mono input and the diffusers, whose gains grow with DEC */
-   const int32_t gin = mr_sat(mr_mpy(ctl[MR_INPUT], ctl[MR_INPUT]));
+   const int32_t input = mr_sat(mr_mpy(ctl[MR_INPUT], ctl[MR_INPUT]));
+   const int32_t gin = frozen ? 0 : input;
    for (int i = 0; i < MR_FRAMES; ++i) mono[i] = mr_sat((mr_mpy(gin, in[0][i]) + mr_mpy(gin, in[1][i])) * 2);
    const int32_t s = mr_sat(mr_mpy(mr_sat(mr_mpy(ctl[MR_DECAY], 0x66666) + mr_w(0x59999a)), open));
    for (int j = 0; j < MR_DIFFUSERS; ++j) {
@@ -204,7 +210,7 @@ static void mr_block(MonoReverb *v, const int32_t ctl[MR_CONTROLS],
       fb[5][i] = mr_sat(mr_mpy(g[1], ln[1][i]) - mr_mpy(g[2], ln[2][i]));
    }
    for (int j = 0; j < MR_LINES; ++j) {
-      for (int i = 0; i < MR_FRAMES; ++i)
+      if (!frozen) for (int i = 0; i < MR_FRAMES; ++i)
          v->line[j][mr_wrap(v->wr[j] + i, mr_len[j])] = mr_sat(mr_w(fb[j][i]) + mr_mpy(mono[i], 0x155556));   /* + input / 6 */
       v->wr[j] = mr_wrap(v->wr[j] + MR_FRAMES, mr_len[j]);
    }
@@ -243,16 +249,17 @@ static void mr_block(MonoReverb *v, const int32_t ctl[MR_CONTROLS],
       for (int i = 0; i < MR_FRAMES; ++i) st[c][i] = mr_sat(mr_mpy(gg[i], st[c][i]));
 
    /* high-pass, then low-pass; each output trails its input by a sample */
-   const int32_t ch = mr_coef[ctl[MR_HIGHPASS] >> 16], cl = mr_coef[ctl[MR_LOWPASS] >> 16];
-   const int32_t gh = mr_sat(-mr_mpy(0x400000, mr_sat(mr_w(ch) + mr_w(-MR_ONE - 1))));   /* (1 - c) / 2 */
+   const int32_t ch = v->wide ? xr_hp[xr_index(ctl[MR_HIGHPASS])] : mr_coef[ctl[MR_HIGHPASS] >> 16], cl = mr_coef[ctl[MR_LOWPASS] >> 16];
+   const int32_t gh = v->wide ? (8388608 - ch/2)/2 : mr_sat(-mr_mpy(0x400000, mr_sat(mr_w(ch) + mr_w(-MR_ONE - 1))));   /* (1 - c) / 2 */
    const int32_t mix = ctl[MR_MIX];
-   const int32_t dry = mr_sat(mr_mpy(mr_sat(mr_w(MR_ONE) - mr_w(mix)), gin));
+   const int32_t dry = mr_sat(mr_mpy(mr_sat(mr_w(MR_ONE) - mr_w(mix)), input));
    for (int c = 0; c < 2; ++c) {
       mr_acc h = v->hp[c], l = v->lp[c];
       int32_t xp = v->hp_in[c];
       for (int i = 0; i < MR_FRAMES; ++i) {
-         const int32_t yh = mr_sat(h), yl = mr_sat(l);
+         const int32_t yh = ch ? mr_sat(h) : st[c][i]/2, yl = mr_sat(l);
          h += -mr_mpy(xp, gh) - mr_mpy(ch, yh) + mr_mpy(st[c][i], gh);
+         if (!ch) h = mr_w(yh);
          xp = st[c][i];
          l += mr_mpy(yh, cl) - mr_mpy(yl, cl);
          out[c][i] = mr_sat((mr_mpy(mix, yl) + mr_mpy(dry, in[c][i])) * 4);

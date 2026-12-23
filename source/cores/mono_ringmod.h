@@ -258,6 +258,7 @@ typedef struct {
    int32_t ap[2][2][MQ_SECTIONS][4];   /* [pass][channel][section]: x[n-2], x[n-1], y[n-2], y[n-1] */
    int32_t delay8[2][8], delay7[2][7]; /* the previous block's last samples */
    int32_t y6d[3], yad[3];             /* Y:$6d..$6f and Y:$ad..$af after the block */
+   int wide;
 } MonoRingmod;
 
 /* The machine's init routine (but for the sine position, which the firmware
@@ -382,7 +383,7 @@ static void mq_block(MonoRingmod *q, const int32_t ctl[MQ_CONTROLS], int32_t pit
       q->shape_coef = mq_shape[idx];
    }
    mq_acc wb = mq_w(ctl[MQ_WAVE]) - mq_w(0x400000);
-   const int32_t w2 = mq_sat((wb < 0 ? 0 : wb) * 2), keep = mq_sat(mq_w(MQ_ONE) - mq_w(w2)), tri = mq_sat(mq_mpy(w2, 0x19999a));
+   const int32_t w2 = q->wide && ctl[MQ_WAVE] == MQ_ONE ? MQ_ONE : mq_sat((wb < 0 ? 0 : wb) * 2), keep = mq_sat(mq_w(MQ_ONE) - mq_w(w2)), tri = mq_sat(mq_mpy(w2, 0x19999a));
    a = mq_w(q->shaped);
    for (int i = 0; i < MQ_FRAMES; ++i) {
       const int32_t prev = mq_sat(a);
@@ -411,7 +412,8 @@ static void mq_block(MonoRingmod *q, const int32_t ctl[MQ_CONTROLS], int32_t pit
 
    /* the carrier: sine and wave by WAVE (below 64), the external input by EXT */
    const int32_t w1 = mq_sat(mq_w(ctl[MQ_WAVE]) * 2), own = mq_sat(mq_w(0x7f0000) - mq_w(ctl[MQ_EXT]));
-   const int32_t ws = mq_sat(mq_mpy(own, mq_sat(mq_w(0x7f0000) - mq_w(w1)))), ww = mq_sat(mq_mpy(own, w1));
+   const int32_t sine_top = q->wide ? MQ_ONE : 0x7f0000;
+   const int32_t ws = mq_sat(mq_mpy(own, mq_sat(mq_w(sine_top) - mq_w(w1)))), ww = mq_sat(mq_mpy(own, w1));
    for (int i = 0; i < MQ_FRAMES; ++i) {
       const mq_acc c = mq_mpy(sine[i], ws) + mq_mpy(wave[i], ww);
       for (int ch = 0; ch < 2; ++ch) car[ch][i] = mq_sat(c + mq_mpy(ext[ch][i], ctl[MQ_EXT]));

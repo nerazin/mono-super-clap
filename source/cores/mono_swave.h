@@ -353,6 +353,7 @@ typedef struct {
    int wp;                       /* the delay's write position */
    int32_t delay[1024];
    int32_t srr[2][2];            /* the track's SRR stage before it: at its default, a delay of two samples */
+   int wide;
 } MonoSwave;
 
 /* The machine's init routine (on assignment), from cleared memory. */
@@ -502,14 +503,14 @@ static void ms_saw(MonoSwave *s, const int32_t syn[8], int32_t pitch, ms_acc fre
    const int i1 = ms_sat(ms_rnd(ms_mpy(syn[1], 0x80))), i2 = ms_sat(ms_rnd(ms_mpy(syn[1], 0x40)));
    const int at[4] = {i1, i1, i2, i2};
    for (int k = 1; k < 5; ++k) {
-      f[k] = ms_sat48(ms_shl(ms_dmul(ms_detune[k & 1 ? 1 : 3][at[k - 1]], f[0]), 1));
-      period[k] = ms_sat48(ms_shl(ms_dmul(ms_detune[k & 1 ? 0 : 2][at[k - 1]], period[0]), 1));
+      f[k] = ms_sat48(ms_shl(ms_dmul(s->wide ? xr_detune[k & 1][at[k-1]] : ms_detune[k & 1 ? 1 : 3][at[k - 1]], f[0]), 1));
+      period[k] = ms_sat48(ms_shl(ms_dmul(s->wide ? xr_detune[!(k & 1)][at[k-1]] : ms_detune[k & 1 ? 0 : 2][at[k - 1]], period[0]), 1));
    }
    for (int k = 0; k < 5; ++k) { old[k] = s->freq[k]; s->freq[k] = f[k]; }
    if (ms_hi(f[0]) != ms_hi(old[0]))
       for (int k = 0; k < 5; ++k) s->edge[k] = ms_rescale(ms_hi(old[k]), period[k], s->edge[k]);
    /* heights: the main saw's alternate (SUBX), the outer pair at UNIL, the inner at UNIL x UNIX */
-   const int32_t main2[2] = {ms_sat(ms_w(0x1d41d) + ms_mpy(syn[4], 0x0ebe67)), 0x1d41d};
+   const int32_t main2[2] = {ms_sat(ms_w(0x1d41d) + ms_mpy(syn[4], 0x0ebe67)), s->wide ? 0x1d41d - xr_scale(syn[4],0x1d41d) : 0x1d41d};
    const int32_t unil = ms_sat(ms_mpy(syn[0], 0x1d41d)), unix = ms_sat(ms_mpy(syn[2], unil));
    for (int k = 0; k < 5; ++k) {
       MsEdges e;
@@ -547,7 +548,7 @@ static void ms_puls(MonoSwave *s, const int32_t syn[8], int32_t pitch, ms_acc fr
    const int32_t quot = ms_div(ms_w(0x2b1100), ms_sat(ms_normf(fz, t)));
    const ms_acc period = ms_sat48(ms_normf(ms_w(quot), t + 0x1d));
    /* the width: PW plus PWAD's sweep, folded */
-   s->pw_sweep = (int32_t)((uint32_t)(s->pw_sweep + (syn[5] >> 9)) << 8) >> 8;
+   s->pw_sweep = (int32_t)((uint32_t)(s->pw_sweep + (s->wide ? xr_pulse_rate(syn[5]) : syn[5] >> 9)) << 8) >> 8;
    ms_acc b = (ms_w(syn[4]) + ms_w(s->pw_sweep)) >> 1;
    if (b >= ms_w(0x400000)) b -= ms_w(0x800000);
    b = ms_shl(b, 1);
@@ -560,8 +561,13 @@ static void ms_puls(MonoSwave *s, const int32_t syn[8], int32_t pitch, ms_acc fr
    d = (d >> 6) + period;
    if (d < 0) d = 0;
    const ms_acc u = (ms_dmul(syn[1], period) >> 6) + period;
-   ms_split(duty, ms_raw(u), hl[1]);
-   ms_split(duty, ms_sat48(d), hl[2]);
+   if (s->wide) {
+      const int i = xr_round(syn[1]);
+      for (int k = 0; k < 2; ++k) ms_split(duty, ms_sat48(2*ms_dmul(xr_detune[k][i], period)), hl[1+k]);
+   } else {
+      ms_split(duty, ms_raw(u), hl[1]);
+      ms_split(duty, ms_sat48(d), hl[2]);
+   }
    const int32_t g = ms_sat(ms_mpy(0x70a3d, syn[0]));
    const int32_t h2[3][2] = {{0x70a3d, -0x70a3d}, {g, ms_sat(-ms_mpy(0x70a3d, syn[0]))}, {g, ms_sat(-ms_mpy(0x70a3d, syn[0]))}};
    for (int k = 0; k < 3; ++k) {
@@ -591,9 +597,10 @@ static void ms_ens(MonoSwave *s, const int32_t syn[8], int32_t pitch, int32_t x[
    int32_t ratio[4] = {0};
    for (int k = 1; k < 4; ++k) {
       const int n = ms_hi(ms_mpy(0x80, syn[k - 1]));
-      period[k] = ms_sat48(ms_shl(ms_dmul(ms_interval[0][n], period[0]), 2));
-      f[k] = ms_sat48(ms_shl(ms_dmul(ms_interval[1][n], f[0]), 2));
-      ratio[k] = ms_interval[1][n];
+      const int32_t (*steps)[128] = (const int32_t (*)[128])(s->wide ? xr_interval : ms_interval);
+      period[k] = ms_sat48(ms_shl(ms_dmul(steps[0][n], period[0]), 2));
+      f[k] = ms_sat48(ms_shl(ms_dmul(steps[1][n], f[0]), 2));
+      ratio[k] = steps[1][n];
    }
    int32_t old[4];
    for (int k = 0; k < 4; ++k) { old[k] = ms_hi(s->freq[k]); s->freq[k] = f[k]; }
@@ -699,6 +706,7 @@ static void ms_chorus(MonoSwave *s, const int32_t syn[8], const int32_t pan[2], 
    else s->gate = MS_ONE;
    const int32_t sm = s->level;
    s->level = ms_sat(ms_mpy(syn[5], 0x066666) + ms_mpy(sm, 0x79999a));
+   if (s->wide && syn[5] == MS_ONE && s->level >= MS_ONE - 20) s->level = MS_ONE;
    const int32_t dry = ms_sat(ms_w(MS_ONE) - ms_w(sm));
    const int32_t across = ms_sat(ms_w(MS_ONE) + ms_mpy(syn[6], -0x400000));   /* 1 - CHRW / 2 */
    const int32_t s1 = ms_sat(ms_mpy(MS_ONE, sm)), sw = ms_sat(ms_mpy(sm, across));

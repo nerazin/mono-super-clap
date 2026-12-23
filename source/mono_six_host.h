@@ -48,8 +48,10 @@ enum { M6_ARP_OFF, M6_ARP_KEY, M6_ARP_SID, M6_ARP_ADD };
 enum { M6_PLAY_TRUE, M6_PLAY_UP, M6_PLAY_DOWN, M6_PLAY_CYCLE, M6_PLAY_RND };
 typedef struct {
    int8_t play;        /* PLAY in the low three bits, OJMP above them */
-   int8_t mode, range, speed, trigs, length;
-   int8_t step[16];    /* the rhythm and offset track: -1 a rest, else the offset + 64 */
+   int8_t mode, range;
+   int16_t speed;
+   int8_t trigs, length;
+   int8_t step[64];    /* the rhythm and offset track: -1 a rest, else the offset + 64 */
 } M6ArpSet;
 typedef struct {
    int pos, count, keys;        /* 0x2bbc60 the place in the list, 0x2bbc78 the notes in it, 0x2bbc90 the keys down */
@@ -313,8 +315,8 @@ static int m6_arp_settings(MonoSixHost *c, int t, const M6ArpSet *v, M6Msg *out,
       if (v->mode != a->mode) n = !a->mode || !v->mode ? m6_arp_changed(c, t, out, n) : m6_arp_take(c, t, out, n);
    }
    if (v->range >= 0 && v->range <= 8) s->range = v->range;
-   if (v->speed >= 0 && v->speed <= 95) s->speed = v->speed;
-   if (v->length >= 1 && v->length <= 16) s->length = v->length;
+   if (v->speed >= 0 && v->speed <= 383) s->speed = v->speed;
+   if (v->length >= 1 && v->length <= 64) s->length = v->length;
    memcpy(s->step, v->step, sizeof s->step);
    return n;
 }
@@ -398,7 +400,7 @@ static int m6_arp_clock(MonoSixHost *c, int t, M6Msg *out, int n) {
    if (a->div++ < s->speed) return n;
    a->div = 0;
    if (a->count < 1 || (a->waiting && (a->trigs & 1))) return m6_arp_quiet(c, t, out, n);
-   const int step = s->step[a->at & 15], count = a->count, play = s->play & 7, jump = s->play >> 3;
+   const int step = s->step[a->at & 63], count = a->count, play = s->play & 7, jump = s->play >> 3;
    if (++a->at >= s->length) a->at = 0;
    if (step == -1) return n;
    if (play <= M6_PLAY_UP) {

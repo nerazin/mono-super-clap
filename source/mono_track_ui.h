@@ -138,6 +138,10 @@ int mt_ui_unused(const clap_plugin_t *p, int id);
 int mt_ui_machine(const clap_plugin_t *p);   /* MT_SIN.. of mono_track.h */
 const char *mt_ui_machine_name(int machine);   /* "SWAVE SAW"; NULL past the last */
 /* Mono Track SUPER: an editor is one track's. */
+bool mt_ui_expanded(const clap_plugin_t *p);
+int mt_ui_arp_length(const clap_plugin_t *p);
+int mt_ui_tracking(const clap_plugin_t *p, int id);
+void mt_ui_tracking_set(const clap_plugin_t *p, int id, int value);
 bool mt_ui_extended(const clap_plugin_t *p);
 void mt_ui_set_extended(const clap_plugin_t *p, bool enabled);
 bool mt_ui_extended_knob(const clap_plugin_t *p, int id);

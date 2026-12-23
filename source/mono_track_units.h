@@ -200,6 +200,15 @@ static double mu_dd_cents(int32_t w, int32_t mix, int voice) {
 
 /* What word w does, in the unit of mu_unit. beside: the word of the knob mu_beside names; for DPTH and ADD their DEST's.
  * Infinite: GATE off, LP and WDTH open, SRR and DSND off, a decay that holds, a level at 0. 0: an LFO stands still, no HOLD, PORT off. */
+/* Initial level of operator 1, including its 1VEN contour around 1VOL. */
+static double mu_ven(int32_t w, int32_t beside, bool wide) {
+   const mf_acc a = mf_w(w) - mf_w(0x400000);
+   const int32_t x = mf_sat(mf_mpy(mf_sat(a), beside)), env = mf_sat(mf_shl(a < 0 ? mf_w(x) : a, 2));
+   const mf_acc ve = mf_mpy(-mf_contour_rate(w, wide, 1), env), above = mf_w(beside) + ve - mf_w(0x400000);
+   const int32_t g = mf_sat(mf_shl(mf_mpy(beside, beside) + mf_w(mf_sat(ve)), 2));
+   const double level = fabs(g / 8388608.0) * (1 + (above > 0 ? mf_sat(above) : 0) / 524288.0);
+   return level > 0 ? 20 * log10(level) : -INFINITY;
+}
 static double mu_value(MuKind kind, int32_t w, int32_t beside) {
    const double t = w / 8388608.0;
    const int k = w >> 16, whole = (w + 0x8000) >> 16, range = (beside + 0x8000) >> 16 & 7;
@@ -298,14 +307,7 @@ static double mu_value(MuKind kind, int32_t w, int32_t beside) {
       const int32_t r1 = beside > 0x7effff ? MF_ONE : beside;
       return (double)(mf_mpy(-mf_dyn_rate(w), env) >> 12) * 2 * r1 / 8388608.0 * 88200 / (8192.0 * 16777216);
    }
-   case MU_VEN: {   /* the level operator 1 starts at, in the first block, as 1VOL's text: 1VOL is beside */
-      const mf_acc a = mf_w(w) - mf_w(0x400000);
-      const int32_t x = mf_sat(mf_mpy(mf_sat(a), beside)), env = mf_sat(mf_shl(a < 0 ? mf_w(x) : a, 2));
-      const mf_acc ve = mf_mpy(-mf_dyn_rate(w), env), above = mf_w(beside) + ve - mf_w(0x400000);
-      const int32_t g = mf_sat(mf_shl(mf_mpy(beside, beside) + mf_w(mf_sat(ve)), 2));
-      const double level = fabs(g / 8388608.0) * (1 + (above > 0 ? mf_sat(above) : 0) / 524288.0);
-      return level > 0 ? 20 * log10(level) : -INFINITY;
-   }
+   case MU_VEN: return mu_ven(w, beside, false);
    case MU_RING: return w <= 0 ? 0 : 100 * fmin(1, w / (double)0x7f0000);   /* the carrier at MIX, the input itself at 127/128 - MIX */
    case MU_INTL: return w >> 6 ? 2.0 * 96 * ((double)0x78f00000 / (w >> 6) + beside) / (44100.0 * 5760) : 0;   /* on and off once: the main OS's timer,
       every other frame, takes a step more at each turn; beside: the tick, 24 x BPM */
@@ -378,6 +380,7 @@ static void mu_text(MuKind kind, double x, char *out, size_t cap) {
    const bool rate = kind == MU_SPD || kind == MU_SPD16 || kind == MU_PWAD || kind == MU_WPM;
    const char *sign = x < 0 ? MU_MINUS : "+";
    char t[32];
+   if (kind == MU_DEC && isinf(x)) { snprintf(out, cap, "freeze"); return; }
    if (isnan(x)) { snprintf(out, cap, "unused"); return; }   /* VO-6: depends on CONS */
    switch (mu_unit(kind)) {
    case MU_HZ:
@@ -537,15 +540,97 @@ static bool mu_read(MuKind kind, const char *text, double *x) {
    return false;
 }
 static int32_t mu_word(double v) { return (int32_t)lrint(fmax(0, fmin(127, v)) * 65536); }
+/* Extended controls share their laws with the render path. Untouched
+ * controls continue to use their normal conversions and text parser. */
+static double mu_scaled(bool wide, MuKind kind, int32_t w, int32_t by) {
+   if (!wide) return mu_value(kind,w,by);
+   const int k = xr_index(w), r = xr_round(w);
+   const double frac = w/(double)XR_TOP;
+   switch (kind) {
+   case MU_TUNE: return xr_signed(w,1200000)/1000.0;
+   case MU_DFB: return xr_dfb(w)*(200.0/8388608);
+   case MU_DSND: return mu_value(kind,w>XR_MID ? XR_MID+xr_signed(w,XR_MID-1) : w,by);
+   case MU_MIX: case MU_WIDE: case MU_VOIC: case MU_SID_PW: case MU_STRT: return 100*frac;
+   case MU_RED: case MU_RWAVE: return 2*frac;
+   case MU_BASE: return w < 256 ? 0 : mu_value(kind, w, by);
+   case MU_HP: return k ? mu_highpass_hz(xr_hp[k]) : 0;
+   case MU_SPD16: return xr_chorus_rate(w)*44100.0/(8388608*6.283185307179586);
+   case MU_DEL_CH: case MU_DEL_FL: return mu_value(kind,kind==MU_DEL_CH ? xr_chorus_del(w) : xr_flanger_del(w),by);
+   case MU_DEP_CH: case MU_DEP_FL: return mu_value(kind,w,kind==MU_DEP_CH ? xr_chorus_del(by) : xr_flanger_del(by));
+   case MU_WID_CH: return 180*frac;
+   case MU_WID: return xr_signed(w,180000)/1000.0;
+   case MU_FAST: return xr_ms(0.05,200,k);
+   case MU_SLOW: return xr_ms(2.5,2000,k);
+   case MU_GAIN: return xr_gain_db(r);
+   case MU_THRS: return -250*log10(2)*(1-frac);
+   case MU_DEC: return w >= XR_TOP - 256 ? INFINITY : xr_reverb_ms(k);
+   case MU_GATE: return xr_gate(w)==XR_ONE ? INFINITY : xr_gate(w)*16/44.1;
+   case MU_ATK: return k ? mu_value(kind,w,by) : 16/44.1;
+   case MU_HOLD: return w < 65536 ? 0 : xr_hold(w)/8388608.0;
+   case MU_ADEC: case MU_MFALL: case MU_FDEC: {
+      const int i = kind==MU_MFALL ? k : mu_step_up(w);
+      if (i>=127) return INFINITY;
+      if (kind==MU_FDEC) return ceil((double)MF_ONE/xr_fall[i])*16/44.1;
+      return mu_fall_to(kind==MU_MFALL ? -xr_multi[i] : -xr_decay[i],kind==MU_MFALL ? sqrt(0.001) : 0.001)*16/44.1;
+   }
+   case MU_VOL: return w ? 40*log10(frac) : -INFINITY;
+   case MU_PAN: {
+      const int p = 1024 + xr_signed(w,1024);
+      return !p ? -INFINITY : p==2048 ? INFINITY : 20*log10((double)mf_sine[p]/mf_sine[p+2048]);
+   }
+   case MU_SRR: return r ? 44100.0*65536/xr_srr[r] : INFINITY;
+   case MU_EQF: return mc_omega(xr_eq_pos(w))*44100/6.283185307179586;
+   case MU_EQG: return k<63 ? 20*log10((mc_xdry[k]-mc_xap[k])/(double)mc_eq_dry[63]) : mu_value(kind,w,by);
+   case MU_SUBX: {
+      const double a = 0x1d41d + ms_sat(ms_mpy(w,0x0ebe67)), b = 0x1d41d-xr_scale(w,0x1d41d);
+      return 100*(a-b)/(a+b);
+   }
+   case MU_UNIW: case MU_UNIW_PULS: return 100.0*r/127;
+   case MU_CHRW: return w==XR_TOP ? -INFINITY : 20*log10(1-frac);
+   case MU_PWAD: case MU_WPM: return xr_pulse_rate(w)*(44100.0/16/16777216)/(kind==MU_WPM ? 2 : 1);
+   case MU_MFRQ: return xr_mod[r]*(12*44100.0/16777216);
+   case MU_SFRQ: return xr_sync[r]*(44100.0/4294967296.0);
+   case MU_PTCH: return xr_signed(w,36000)/1000.0;
+   case MU_RTIM: return ceil(8388608.0/xr_roll[r])*16/44.1;
+   case MU_BR: return mu_value(kind,xr_br(w),by);
+   case MU_WID_DD: return 1200*log2(1+(1-fabs(by/4194304.0-1))*(xr_detune[0][r]/4194304.0-1));
+   case MU_DTIME: return ceil(0x7fff00/(double)xr_dd_time(w,by))*16*by/(44100.0*5760);
+   case MU_VOC1: case MU_VOC2: return mu_place_hz(ms_hi(ms_mpy(xr_form[kind==MU_VOC2][r],0x614))+139)/2;
+   case MU_CLEN: {
+      if (isnan(mu_value(kind,w,by))) return NAN;
+      const int32_t q = ms_sat(ms_mpy(w,w));
+      return ms_sat(ms_mpy(5690,ms_sat(ms_mpy(q,q))))*16/44.1;
+   }
+   case MU_CVOL: return w<256 && !isnan(mu_value(kind,w,by)) ? -INFINITY : mu_value(kind,w,by);
+   case MU_VEN: return mu_ven(w, by, true);
+   case MU_FBFM: return 6.283185307179586*mf_fb_amount(w,1)/8192;
+   case MU_FINE: return mf_fine_ext(w)/4194304.0;
+   case MU_ENV: return w > 96*65536 ? mu_fall_blocks(mf_ext_env(w))*16/44.1 : mu_value(kind,w,by);
+   case MU_FEN: {
+      const int32_t d = xr_signed(w,0x3f0000);
+      const int32_t e = mf_sat(mf_mpy(d<0 ? -d : d,d));
+      return (double)(mf_mpy(-mf_contour_rate(w, 1, 0),e)>>12)*4*(by>0x7effff ? MF_ONE : by)/8388608.0*88200/(8192.0*16777216);
+   }
+   case MU_TONE: return mu_lowpass_hz(mf_dark[k],2,88200);
+   case MU_INTL: return mu_value(kind,xr_intl(w),by);
+   case MU_DPTH: case MU_DPTH_RND: case MU_DPTH_UP: case MU_DPTH_DOWN:
+      return mu_value(kind,xr_depth(w),by);
+   case MU_ADD: return mu_value(kind,w,by);   /* PTCH only */
+   default: return mu_value(kind,w,by);
+   }
+}
+
 /* The knob's value that does x, in tenths: the nearest, of equal ones the lowest or whole. False: further than the knob goes. */
-static bool mu_find(MuKind kind, double x, int32_t beside, double *v) {
+static bool mu_find_mode(bool wide, MuKind kind, double x, int32_t beside, double *v) {
+   if (wide && (kind == MU_HP || kind == MU_BASE) && x == 0) { *v=0; return true; }
+   if (wide && kind >= MU_DPTH && kind <= MU_DPTH_RND && !x) { *v=64; return true; }
    const MuUnit unit = mu_unit(kind);
    double best = INFINITY, lo = INFINITY, hi = -INFINITY;
    int at = 0;
    for (int k = 0; k <= 1270; ++k) {
-      const double y = mu_value(kind, mu_word(k / 10.0), beside), gap = fabs(y - x);
+      const double y = mu_scaled(wide,kind, mu_word(k / 10.0), beside), gap = fabs(y - x);
       if (!isfinite(y) || (unit == MU_NOTE && !(y > 0))) continue;
-      if (kind == MU_SID_PW && ((k < 640 && beside > 0x400000) || (k > 640 && beside <= 0x400000))) continue;
+      if (!wide && kind == MU_SID_PW && ((k < 640 && beside > 0x400000) || (k > 640 && beside <= 0x400000))) continue;
       if (kind == MU_ENV && (x > 0) != (y > 0)) continue;   /* a time, or a level */
       if (kind == MU_DSND && (k >= 640) != (beside >= 0x400000)) continue;
       lo = fmin(lo, y);
@@ -556,29 +641,37 @@ static bool mu_find(MuKind kind, double x, int32_t beside, double *v) {
    if (x < lo - slack || x > hi + slack) return false;
    *v = at / 10.0;
    char near[32], whole[32];   /* a whole value beside it that reads the same is the one meant */
-   mu_text(kind, mu_value(kind, mu_word(*v), beside), near, sizeof near);
+   mu_text(kind, mu_scaled(wide,kind, mu_word(*v), beside), near, sizeof near);
    for (int k = (at + 5) / 10, n = 0; n < 2 && unit != MU_NOTE; ++n, k = at / 10 + (at % 10 < 5)) {   /* the nearer one first */
-      mu_text(kind, mu_value(kind, mu_word(k), beside), whole, sizeof whole);
+      mu_text(kind, mu_scaled(wide,kind, mu_word(k), beside), whole, sizeof whole);
       if (!strcmp(near, whole)) { *v = k; break; }
    }
    return true;
 }
 /* As typed, with a unit or a word. False: no such text, or out of reach. Not MU_NOTE's. */
-static bool mu_typed(MuKind kind, const char *text, int32_t beside, double *v) {
+static bool mu_typed_mode(bool wide, MuKind kind, const char *text, int32_t beside, double *v) {
    double x = 0;
+   if (wide && (kind == MU_HP || kind == MU_BASE) && !strcasecmp(text, "off")) { *v=0; return true; }
+   if (wide && (kind==MU_PWAD || kind==MU_WPM) && !strcasecmp(text,"stopped")) { *v=64; return true; }
    if (kind == MU_PAN && (!strcasecmp(text, "center") || !strcasecmp(text, "centre") || !strcasecmp(text, "0 dB"))) { *v = 64; return true; }
-   if (kind == MU_SID_PW) {
+   if (!wide && kind == MU_SID_PW) {
       if (!mu_read(kind, text, &x) || x < 0 || x > 50) return false;
-      return mu_find(kind, x, x > 49.21875 ? 0 : beside, v);
+      return mu_find_mode(wide,kind, x, x > 49.21875 ? 0 : beside, v);
    }
    const bool every = mu_unit(kind) == MU_BLEND || mu_unit(kind) == MU_RANGE;   /* their texts are words: any step's may be typed */
    for (int k = 0; k <= 127; k += every ? 1 : k ? 63 : 64) {   /* else the ends that are words: "stopped", "off", "open", "holds"; DSND is off in the middle */
       char t[32];
       if (!every && (k == 64) != (kind == MU_DSND)) continue;
-      mu_text(kind, mu_value(kind, k << 16, beside), t, sizeof t);
+      mu_text(kind, mu_scaled(wide,kind, k << 16, beside), t, sizeof t);
       if (!strcasecmp(text, t) && strcmp(t, "unused")) { *v = k; return true; }
    }
-   return mu_read(kind, text, &x) && (kind != MU_FB_CH_EXT || fabs(x) <= 99) && mu_find(kind, x, beside, v);
+   /* Stock depth is unsigned. In extended mode a typed pitch excursion
+    * has a direction, just like a PTCH assignment. */
+   const MuKind input = wide && kind >= MU_DPTH && kind <= MU_DPTH_RND ? MU_ADD : kind;
+   return mu_read(input, text, &x) && (kind != MU_FB_CH_EXT || fabs(x) <= 99) && mu_find_mode(wide,kind, x, beside, v);
 }
+
+static bool mu_find(MuKind kind, double x, int32_t beside, double *v) { return mu_find_mode(false,kind,x,beside,v); }
+static bool mu_typed(MuKind kind, const char *text, int32_t beside, double *v) { return mu_typed_mode(false,kind,text,beside,v); }
 
 #endif

@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.27.0"
+#define MT_VERSION "0.28.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -295,7 +295,7 @@ typedef struct Plugin {
    bool seq_again;                    /* a pattern changed at once: its clock runs again, placed as at a jump */
    int seq_step;                      /* the step the playhead is in */
    MtSlide slide[MT_LOCKS];           /* locks sliding to their next value (Mono Super) */
-   int swing_step;                    /* a swung step waiting for its time, -1 none */
+   int swing_step, early_step;                    /* a swung step waiting for its time, -1 none */
    double swing_at;                   /* and that time, in MIDI clocks */
    uint8_t lock_on[7];                /* parameters away from the kit (0x2bc7c0) */
    int8_t queue[MT_LOCKS];            /* the next frame's locks: a value, QUEUE_KIT or QUEUE_NONE */
@@ -315,8 +315,19 @@ void (*mt_check_hook)(void *track, const int32_t *words, const int32_t out[2][MT
 
 static double bits_to(uint64_t u) { double x; memcpy(&x, &u, sizeof x); return x; }
 static uint64_t to_bits(double x) { uint64_t u; memcpy(&u, &x, sizeof u); return u; }
+static bool expanded(const Plugin *s);
 static bool extended_chorus(const Plugin *s, int id);   /* Super, per instance */
-static double current_default(const Plugin *s, int id) { return extended_chorus(s, id) ? 64 : def_of(s->machine, id); }
+static bool extended_signed(int m, int id) {
+   return (m == MT_STAT && id == 3) || (m == MT_DYN && id == 6) ||
+          ((m == MT_PHASER || m == MT_FLANGER) && id == 5) ||
+          (m == MT_DYNAMIX && id == 5) || (m == MT_SID && id == 1) ||
+          (m == MT_PULS && id == 5) || (m == MT_WAVE && id == 2) ||
+          id == P_EFX + 5 || (id >= P_LFO && id < P_LEVEL && id%8 == L_DPTH);
+}
+static double current_default(const Plugin *s, int id) {
+   if (extended_chorus(s,id) || (expanded(s) && extended_signed(s->machine,id))) return 64;
+   return def_of(s->machine, id);
+}
 static double value(const Plugin *s, int id) { return bits_to(atomic_load_explicit(&s->value[id], memory_order_relaxed)); }
 static void set_value(Plugin *s, int id, double x) { atomic_store_explicit(&s->value[id], to_bits(x), memory_order_relaxed); }
 
@@ -329,6 +340,25 @@ static double cycle_hz(double whole, double bpm) { return tick_of(bpm) / (24.0 *
 /* An echo's distance in whole notes, as md_target makes it: (DTIM + 1) / 256, DTIM rounded. */
 static int32_t knob_word(double v) { return (int32_t)lrint(clamp(v, 0, 127) * 65536.0); }
 static double echo_whole(double dtim) { return (((knob_word(dtim) + 0x8000) >> 16) + 1) / 256.0; }
+static double echo_period(const Plugin *s,double v) {
+   return expanded(s) ? xr_echo(xr_round(knob_word(v)))/768.0 : echo_whole(v);
+}
+static double mt_period(const Plugin *s, int spd, int mult) {
+   if (!expanded(s)) return lfo_cycle(spd,mult);
+   return spd ? 8192.0/(xr_speed(spd*65536)*(1<<mult)) : INFINITY;
+}
+static bool xr_pick(const Plugin *s, double whole, int current, int *spd, int *mult) {
+   double best = 1e30;
+   for (int n=0;n<(mult ? 7 : 1);++n) {
+      const int m = (current+n)%7;
+      for (int i=1;i<=127;++i) {
+         const double d = fabs(log(mt_period(s,i,m)/whole));
+         if (d < best-1e-8) { best=d; *spd=i; if (mult) *mult=m; }
+      }
+   }
+   return best<0.35;
+}
+
 static double echo_ms(double whole, double bpm) { return 24.0 * 240000.0 * whole / tick_of(bpm); }
 #define ECHO_MS 30.0   /* below it an echo reads in ms: it runs into the sound, too close to be heard as a note value */
 
@@ -436,7 +466,7 @@ static void publish_motion(MtUi *ui, const MtHost *h) {
  * The step (at most 127 * 1024 * 7200) fits below the closed flag. */
 static uint64_t lfo_interlace(const MtHost *h, int l) {
    const MtLfo *o = &h->lfo[l];
-   const int32_t intl = h->shadow[l][L_INTL];
+   const int32_t intl = h->wide ? xr_intl(h->shadow[l][L_INTL]) : h->shadow[l][L_INTL];
    if (!intl || o->page == 8) return 0;
    const uint32_t step = (uint32_t)(intl >> 6) * (uint32_t)h->word[W_TICK];
    return ((uint64_t)!o->gate_open << 63) | ((uint64_t)step << 32) | (uint32_t)o->gate_count;
@@ -459,7 +489,7 @@ static void publish_lfos(Plugin *s) {
          atomic_store_explicit(&s->ui.lfo_hold_val[l][i], o->hold, memory_order_relaxed);
       }
       const MtLfo *o = &h->lfo[l];
-      const int wave = mt_list(h->shadow[l][L_WAVE], 11), depth = mt_hi16(h->shadow[l][L_DPTH]);
+      const int wave = mt_list(h->shadow[l][L_WAVE], 11), depth = h->wide ? abs(mt_hi16(xr_depth(h->shadow[l][L_DPTH]))) : mt_hi16(h->shadow[l][L_DPTH]);
       atomic_store_explicit(&s->ui.lfo_pos[l], o->pos, memory_order_relaxed);
       atomic_store_explicit(&s->ui.lfo_inc[l], o->inc, memory_order_relaxed);
       atomic_store_explicit(&s->ui.lfo_wave[l], (int8_t)wave, memory_order_relaxed);
@@ -980,24 +1010,42 @@ static void seq_pattern(Plugin *s) {
    s->seq_again = s->seq_clock != SEQ_STOPPED;
 }
 /* Runs clock c. placed: as at a start or a jump, which take the pattern asked for at once. */
+static int playing_speed(const Plugin *s, const MtPattern *q) {
+   const int speed = pat_speed(q);
+   return speed > 3 && !expanded(s) ? 0 : speed;
+}
 static void seq_run(Plugin *s, int64_t c, bool placed) {
    if (placed) {
       pat_play(s, pat_wanted(s));
-      mt_seq_at(&s->seq, c, pat_length(pat_now(s)), pat_speed(pat_now(s)));
+      mt_seq_at(&s->seq, c, pat_length(pat_now(s)), playing_speed(s, pat_now(s)));
       s->seq_step = s->seq.step;
       s->seq_again = false;
       if (!s->seq.clock) rec_arrive(s);
    }
    s->seq_clock = c;
    const MtPattern *next = &s->ui.pat[s->seq.next];
-   const int was = s->seq.pat, step = mt_seq_clock(&s->seq, pat_speed(pat_now(s)), pat_length(next), pat_speed(next));
-   if (s->seq.pat != was) pat_publish(s);
-   if (placed) { s->swing_step = -1; memset(s->slide, 0, sizeof s->slide); }
-   /* Swing (Mono Super): a step in the track's swing mask runs later by the pattern's amount, a fiftieth of a step for each
-      point from 50% (the clock routine's timers, 0x23901e). The step counter goes on meanwhile. */
-   const double late = step >= 0 && s->super ? su_swing(s->super, s, step) : 0;
-   if (late > 0) { s->swing_step = step; s->swing_at = (double)c + late * mt_clocks[s->seq.speed]; }
-   else if (step >= 0) seq_step(s, step);
+   const int was = s->seq.pat, step = mt_seq_clock(&s->seq, playing_speed(s, pat_now(s)), pat_length(next), playing_speed(s, next));
+   if (s->seq.pat != was) { s->early_step = -1; pat_publish(s); }
+   if (placed) { s->swing_step = s->early_step = -1; memset(s->slide, 0, sizeof s->slide); }
+   /* Negative swing needs one step of lookahead. On a seek or a new pattern
+      there is no preceding step to borrow from. Play that first hit on time. */
+   if (step >= 0) {
+      const double late = s->super ? su_swing(s->super, s, step) : 0;
+      const int clocks = mt_clocks[s->seq.speed];
+      if (step != s->early_step) {
+         if (late > 0) { s->swing_step = step; s->swing_at = (double)c + late * clocks; }
+         else seq_step(s, step);
+      }
+      s->early_step = -1;
+      if (expanded(s) && (step + 1 < s->seq.end || s->seq.pat == s->seq.next)) {
+         const int following = step + 1 < s->seq.end ? step + 1 : 0;
+         const double advance = su_swing(s->super, s, following);
+         if (advance < 0) {
+            s->early_step = s->swing_step = following;
+            s->swing_at = (double)c + (1 + advance) * clocks;
+         }
+      }
+   }
    for (int id = 0; id < MT_LOCKS; ++id) {   /* the slides move a clock: the knob's target, which the word follows by the slew (0x23ada6) */
       const int v = mt_slide_clock(&s->slide[id]);
       if (v >= 0) atomic_store_explicit(&s->ui.active[id], (int8_t)v, memory_order_relaxed);
@@ -1014,7 +1062,7 @@ static void seq_advance(Plugin *s, double pos, double frame) {
    pos += SEQ_LEAD * frame;
    const int64_t c = (int64_t)floor(pos);
    const bool running = s->seq_clock != SEQ_STOPPED;
-   if (running && s->swing_step >= 0 && pos >= s->swing_at) { const int step = s->swing_step; s->swing_step = -1; seq_step(s, step); }
+   if (running && s->swing_step >= 0 && pos >= s->swing_at && (!expanded(s) || c <= s->seq_clock + 1)) { const int step = s->swing_step; s->swing_step = -1; seq_step(s, step); }
    if (running && s->seq_again) seq_run(s, s->seq_clock, true);
    if (running && c == s->seq_clock) return;
    if (running && c == s->seq_clock - 1 && (double)s->seq_clock - pos < SEQ_SLACK * frame) return;
@@ -1052,7 +1100,7 @@ static void seq_stop(Plugin *s) {
          atomic_store_explicit(&s->ui.active[id], -1, memory_order_relaxed);
       }
    memset(s->lock_on, 0, sizeof s->lock_on);
-   s->swing_step = -1;
+   s->swing_step = s->early_step = -1;
    memset(s->slide, 0, sizeof s->slide);
    s->seq_clock = SEQ_STOPPED;
    atomic_store_explicit(&s->ui.step, -1, memory_order_relaxed);
@@ -1228,12 +1276,12 @@ static void follow_tempo(Plugin *s, const clap_event_transport_t *tr) {
    const float bpm = (float)s->tempo, bar = sig ? (float)tr->tsig_num / tr->tsig_denom : 1;
    const float bpm_was = atomic_exchange_explicit(&s->ui.bpm, bpm, memory_order_relaxed), bar_was = atomic_exchange_explicit(&s->ui.bar, bar, memory_order_relaxed);
    if (bpm == bpm_was && bar == bar_was) return;
-   const double echo = echo_whole(value(s, P_DTIM));
+   const double echo = echo_period(s,value(s, P_DTIM));
    if (s->machine == MT_DDRW && tick_of(bpm) != tick_of(bpm_was))   /* TIME rounds the fade to blocks */
       atomic_store_explicit(&s->text_due, true, memory_order_relaxed);
    bool changed = bar != bar_was || echo_ms(echo, bpm) < ECHO_MS || echo_ms(echo, bpm_was) < ECHO_MS;
    for (int l = 0; l < 3; ++l) {
-      const double whole = lfo_cycle((int)lrint(value(s, P_LFO + 8 * l + L_SPD)), (int)lrint(value(s, P_LFO + 8 * l + L_MULT)));
+      const double whole = mt_period(s,(int)lrint(value(s, P_LFO + 8 * l + L_SPD)), (int)lrint(value(s, P_LFO + 8 * l + L_MULT)));
       changed |= cycle_hz(whole, bpm) >= LFO_HZ || cycle_hz(whole, bpm_was) >= LFO_HZ;
       if (bpm != bpm_was && knob_word(value(s, P_LFO + 8 * l + L_INTL)) >> 6)   /* INTL's note value moves a little with the tempo */
          atomic_store_explicit(&s->text_due, true, memory_order_relaxed);
@@ -1391,7 +1439,7 @@ MtLfoRoute mt_ui_lfo_route(const clap_plugin_t *p, int l, const int edit[3]) {
    }
    const int page = v[0], dest = v[1];
    const char *group = page >= 1 && page <= 4 ? page_name[page - 1] : lfo_page[page];
-   MtLfoRoute r = {.page = page, .dest = dest, .depth = v[2],
+   MtLfoRoute r = {.page = page, .dest = dest, .depth = expanded(s) ? mt_hi16(xr_depth(v[2]*65536)) : v[2],
                    .available = page != 8 && !(page == 1 && hidden(s->machine, dest))};
    if (page == 1 && !r.available) snprintf(r.name, sizeof r.name, "SYN %c", 'A' + dest);
    else snprintf(r.name, sizeof r.name, "%s %s", group, dest_name(s->machine, page, dest));
@@ -1423,7 +1471,7 @@ void mt_ui_lfo_spans(const clap_plugin_t *p, const MtLfoRoute routes[3], MtLfoSp
    }
 }
 static bool bipolar(const Plugin *s, int id) {
-   if (extended_chorus(s, id)) return true;
+   if (extended_chorus(s, id) || (expanded(s) && extended_signed(s->machine,id))) return true;
    const int m = s->machine;
    if (id < P_AMP) return machines[m].bipolar >> id & 1;
    if (id >= P_ASSIGN) return is_assign(id) && (id - P_ASSIGN) % 3 == 2;   /* ADD: knob - 64 */
@@ -1542,14 +1590,14 @@ static void note_text(const Plugin *s, double whole, bool brief, char *out, uint
 }
 /* An LFO's cycle, in Hz when it is fast. */
 static void cycle_text(const Plugin *s, int spd, int mult, bool brief, char *out, uint32_t cap) {
-   const double whole = lfo_cycle(spd, mult), hz = cycle_hz(whole, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
+   const double whole = mt_period(s,spd, mult), hz = cycle_hz(whole, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
    if (spd <= 0) snprintf(out, cap, "stopped");
    else if (hz >= LFO_HZ) snprintf(out, cap, "%.*f Hz", !brief, hz);
    else note_text(s, whole, brief, out, cap);
 }
 /* DTIM and how far apart its echoes are. */
 static void echo_text(const Plugin *s, double v, char *out, uint32_t cap) {
-   const double whole = echo_whole(v), ms = echo_ms(whole, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
+   const double whole = echo_period(s,v), ms = echo_ms(whole, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
    const double x = lrint(clamp(v, 0, 127) * 10) / 10.0;
    char t[32];
    if (ms < ECHO_MS) snprintf(t, sizeof t, "%.1f ms", ms);
@@ -1624,6 +1672,13 @@ static MuKind kind_of(const Plugin *s, int id) {
    return kind == MU_BASE && value(s, P_HPKEY) >= 0.5 ? MU_BASE_KEY : kind == MU_WDTH && value(s, P_LPKEY) >= 0.5 ? MU_WDTH_KEY : kind;
 }
 static void real_text(const Plugin *s, MuKind kind, double x, char *out, uint32_t cap) {
+   if (expanded(s)) {
+      if ((kind == MU_HP || kind == MU_BASE) && !x) { snprintf(out, cap, "off"); return; }
+      if (kind==MU_DFB) { mu_text(MU_FB_CH_EXT,x,out,cap); return; }
+      if (kind>=MU_DPTH && kind<=MU_DPTH_RND) { mu_text(MU_ADD,x,out,cap); return; }
+      if (kind==MU_UNIW || kind==MU_WID_DD) { mu_text(MU_UNIW_PULS,x,out,cap); return; }
+      if ((kind==MU_PWAD || kind==MU_WPM) && x) { mu_text(MU_FEN,x,out,cap); return; }
+   }
    if (mu_unit(kind) != MU_NOTE) { mu_text(kind, x, out, cap); return; }
    const double ms = echo_ms(x, atomic_load_explicit(&s->ui.bpm, memory_order_relaxed));
    if (!(x > 0)) snprintf(out, cap, kind == MU_HOLD ? "none" : "off");
@@ -1639,15 +1694,16 @@ static void unit_text(const Plugin *s, int id, double v, double by, char *out, u
    x += step < reads ? -0.1 : step > reads ? 0.1 : 0;   /* 63.96 plays as 63 and reads 63.9 */
    char n[32], t[32];
    number_text(s, id, x, n, sizeof n);
-   if (kind == MU_WID_DD) mu_dd_text(knob_word(x), side, t, sizeof t);
-   else real_text(s, kind, mu_value(kind, knob_word(x), side), t, sizeof t);
+   if (!expanded(s) && kind == MU_WID_DD) mu_dd_text(knob_word(x), side, t, sizeof t);
+   else real_text(s, kind, mu_scaled(expanded(s),kind, knob_word(x), side), t, sizeof t);
    snprintf(out, cap, "%s (%s)", n, t);
 }
 /* by: the value of the parameter beside() names. */
 static void text_of(const Plugin *s, int id, double v, double by, char *out, uint32_t cap) {
    const int m = s->machine;
    const bool hide = atomic_load_explicit(&precise_hidden, memory_order_relaxed);
-   if (!hide && kind_of(s, id)) unit_text(s, id, v, by, out, cap);
+   if (expanded(s) && list_field(id) == L_DPTH && v < 0.5) snprintf(out, cap, "OFF");
+   else if (!hide && kind_of(s, id)) unit_text(s, id, v, by, out, cap);
    else if (list_field(id) >= 0) {
       const int k = (int)lrint(clamp(v, 0, hi_of(id)));
       switch (list_field(id)) {
@@ -1663,6 +1719,7 @@ static void text_of(const Plugin *s, int id, double v, double by, char *out, uin
          snprintf(out, cap, "%d (%s)", k, t);
          break;
       }
+      case L_DPTH: number_text(s, id, k, out, cap); break;
       default: snprintf(out, cap, "%d", k); break;
       }
    } else if (is_assign(id)) signed_text(out, cap, "%+.0f", (double)(lrint(clamp(v, 0, 127)) - 64));   /* ADD */
@@ -1671,7 +1728,12 @@ static void text_of(const Plugin *s, int id, double v, double by, char *out, uin
    else if (id == P_PAT_NOW) snprintf(out, cap, "%s", v >= 0.5 ? "NOW" : "AT END");
    else if (is_switch(id)) snprintf(out, cap, "%s", v >= 0.5 ? "ON" : "OFF");
    else if (is_ens_pitch(m, id)) {   /* unison mutes the oscillator; the just intervals show their cents and ratio */
-      const int st = ens_step(v);
+      const int pos = xr_index(knob_word(v));
+      if (expanded(s) && (pos < 24 || pos >= 104)) {
+         snprintf(out,cap,"%+d st",pos < 24 ? pos/2-24 : (pos-104)/2+13);
+         return;
+      }
+      const int st = ens_step(expanded(s) ? xr_ens_index(pos) : v);
       if (ms_ens_steps[st].num) snprintf(out, cap, "%+.2f st (%d/%d)", ens_semitones(st), ms_ens_steps[st].num, ms_ens_steps[st].den);
       else if (ms_ens_steps[st].semi) snprintf(out, cap, "%+d st", ms_ens_steps[st].semi);
       else snprintf(out, cap, "OFF");
@@ -1686,11 +1748,11 @@ static void text_of(const Plugin *s, int id, double v, double by, char *out, uin
       } else snprintf(out, cap, "%s", names[e]);
    }
    else if (is_cons(m, id)) snprintf(out, cap, "%s", vo6_cons[mv_index(knob_word(v))]);
-   else if (is_listed(m, id)) ratio_text(out, cap, mf_ratio_of(knob_word(v)) / 1048576.0, true);
+   else if (is_listed(m, id)) ratio_text(out, cap, mf_listed(knob_word(v),expanded(s)) / 1048576.0, true);
    else if (is_dyn_ratio(m, id)) {
-      const char *fix = dyn_fix(id, knob_word(v));
+      const char *fix = expanded(s) ? NULL : dyn_fix(id, knob_word(v));
       if (fix) snprintf(out, cap, "%s", fix);
-      else ratio_text(out, cap, dyn_ratio(id, knob_word(v)), false);
+      else ratio_text(out, cap, expanded(s) ? 2*dyn_ratio(id, v >= 127 ? 8388608 : knob_word(v)) : dyn_ratio(id, knob_word(v)), false);
    } else if (id == P_BEND) snprintf(out, cap, "%s", range_name[(int)lrint(clamp(v, 0, 7))]);
    else if (id == P_MTUNE) snprintf(out, cap, "%.1f Hz", lrint(clamp(v, 400, 499.9) * 10) / 10.0);
    else if (id == P_DTIM && !hide) echo_text(s, v, out, cap);
@@ -1729,6 +1791,7 @@ static bool value_of(const Plugin *s, int id, const char *text, double by, doubl
    if (list_field(id) >= 0) {
       const char *const *list[8] = {lfo_page, NULL, lfo_trig, lfo_wave, lfo_mult, NULL, NULL, NULL};
       const int f = list_field(id);
+      if (f == L_DPTH && expanded(s) && !strcasecmp(text, "off")) { *v = 0; return true; }
       if (list[f]) {
          const int i = match(text, list[f], lfo_size[f]);
          if (i >= 0) { *v = i; return true; }
@@ -1746,17 +1809,27 @@ static bool value_of(const Plugin *s, int id, const char *text, double by, doubl
       if (kind && mu_unit(kind) == MU_NOTE) {
          if (kind != MU_DTIME && !strcasecmp(text, kind == MU_HOLD ? "none" : "off")) { *v = 0; return true; }
          const int tick = kind == MU_INTL || kind == MU_DTIME ? tick_of(atomic_load_explicit(&s->ui.bpm, memory_order_relaxed)) : 0;
-         if (cycle_typed(s, text, &whole)) return mu_find(kind, whole, tick, v);
+         if (cycle_typed(s, text, &whole)) return mu_find_mode(expanded(s),kind, whole, tick, v);
          if (kind == MU_DTIME && !strncmp(text, "\u2248", 3)) {   /* an approximate note label pasted on its own */
             for (int k = 1; k <= 127; ++k) {
                char label[32];
-               real_text(s, kind, mu_fade_whole(k << 16, tick), label, sizeof label);
+               real_text(s, kind, mu_scaled(expanded(s),kind,k << 16, tick), label, sizeof label);
                if (!strcasecmp(text, label)) { *v = k; return true; }
             }
          }
       } else if (kind) {
-         if (mu_typed(kind, text, knob_word(by), v)) return true;
+         if (mu_typed_mode(expanded(s),kind, text, knob_word(by), v)) return true;
       } else if ((spd || id == P_DTIM) && cycle_typed(s, text, &whole)) {   /* a host types one parameter: the SPD for the MULT there is, if it reaches */
+         if (expanded(s)) {
+            int best = 0;
+            if (spd) { if (!xr_pick(s,whole,(int)lrint(by),&best,NULL)) return false; }
+            else {
+               if (whole < 0.5/256 || whole > 2.001) return false;
+               for (int i=1;i<128;++i) if (fabs(xr_echo(i)/768.0-whole)<fabs(xr_echo(best)/768.0-whole)) best=i;
+            }
+            *v=best;
+            return true;
+         }
          const double k = spd ? 128.0 / whole / (1 << (int)lrint(by)) : 256 * whole;
          if (!(k >= 0.5 && (spd ? k <= 128 : k < 128.5))) return false;
          *v = spd ? clamp(round(k), 1, 127) : round(k) - 1;
@@ -1795,6 +1868,13 @@ static bool value_of(const Plugin *s, int id, const char *text, double by, doubl
       if (!off && (!kind || (kind == 2 && !(x > 0)))) return false;
       if (kind == 2) x = 12 * log2(x);
       double gap = 1e9;
+      if (expanded(s)) {
+         for (int i=0;i<128;++i) {
+            const double d=fabs(12*log2(xr_interval[1][i]/2097152.0)-(off ? 0 : x));
+            if (d<gap) { gap=d; *v=i; }
+         }
+         return true;
+      }
       for (int st = 0, k = 0; st < 33; k += ms_ens_steps[st++].run) {
          const double d = off ? (ms_ens_steps[st].num || ms_ens_steps[st].semi) : fabs(ens_semitones(st) - x);
          if (d < gap - 1e-9) { gap = d; *v = k; }
@@ -1806,12 +1886,13 @@ static bool value_of(const Plugin *s, int id, const char *text, double by, doubl
       if (!(x > 0)) return false;
       double gap = 1e9;
       for (int k = 0; k < 128; ++k) {
-         const double d = fabs(log(mf_ratio_of(k << 16) / 1048576.0 / x));
+         const double d = fabs(log(mf_listed(k << 16,expanded(s)) / 1048576.0 / x));
          if (d < gap - 1e-9) { gap = d; *v = k; }
       }
       return true;
    }
    if (is_dyn_ratio(m, id)) {   /* rounded up to the next word, as the texts are cut off */
+      if (expanded(s)) x *= 0.5;
       const double k = id ? 64 * sqrt(fmax(x, 0)) : 64 * x;
       double w = ceil(k * 65536 - 1e-6);
       char t[CLAP_NAME_SIZE];   /* an exact ratio reads "1/8" or "0.0"; the cut-off ".125" or ".000" is the word above it */
@@ -1909,10 +1990,10 @@ static void pat_save(const Plugin *s, int k, uint8_t *out, bool v11) {
          if (s->ui.pin_steps >> t & 1) out[lock + t * MT_LOCKS + P_LFO + 8 * s->ui.pin + j] = (uint8_t)s->ui.pin_lock[t][j];
 }
 /* Checks a pattern's bytes, from a state of this many steps; head: where the locks start in the older layouts. */
-static bool pat_valid(const uint8_t *b, int steps, int head, bool scale, bool v11) {
+static bool pat_valid(const uint8_t *b, int steps, int head, bool scale, bool v11, bool slow) {
    const int at = v11 ? P11_LEN : 8;
    if (v11) head = P11_LOCK;
-   if (scale && (b[at] < 2 || b[at] > MT_STEPS || b[at + 1] > 3)) return false;
+   if (scale && (b[at] < 2 || b[at] > MT_STEPS || b[at + 1] > (slow ? 5 : 3))) return false;
    for (int t = 0; v11 && t < MT_STEPS; ++t)
       for (int c = 0; c <= UI_CHORD; ++c) {
          const int x = c ? b[P11_CHORD + t * UI_CHORD + c - 1] : b[P11_PITCH + t];
@@ -1997,7 +2078,7 @@ static bool state_save_for(const clap_plugin_t *p, const clap_ostream_t *st, uin
    }
    return true;
 }
-static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t context);
+static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t context, bool slow);
 static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32_t context) {
    Plugin *s = p->plugin_data;
    uint8_t *buf = malloc(STATE_MAX + 1);   /* one more: a longer state is no state */
@@ -2008,11 +2089,11 @@ static bool state_load_for(const clap_plugin_t *p, const clap_istream_t *st, uin
       if (n == 0) break;
       got += (uint64_t)n;
    }
-   const bool ok = buf && state_take(s, buf, got, context);
+   const bool ok = buf && state_take(s, buf, got, context, false);
    free(buf);
    return ok;
 }
-static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t context) {
+static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t context, bool slow) {
    if (got < 8 || memcmp(buf, machines[s->machine].magic, 4) || buf[4] || buf[5] || buf[6]) return false;
    const int version = buf[7];
    if (version < 1 || version > 11 || (version == 7 && !MT_FX(s->machine))) return false;
@@ -2040,10 +2121,10 @@ static bool state_take(Plugin *s, const uint8_t *buf, uint64_t got, uint32_t con
    /* the patterns: one before version 9, of 16 steps before version 4, at length 16 and 1X */
    const uint8_t *one = version >= 2 && version < 9 ? buf + 8 + 8 * count : NULL, *list = buf + top;
    const int steps = version >= 4 ? MT_STEPS : 16, head = version >= 4 ? 10 : 2;
-   if (one && !pat_valid(one, steps, head, version >= 4, false)) return false;
+   if (one && !pat_valid(one, steps, head, version >= 4, false, false)) return false;
    for (int j = 0; j < n; ++j) {
       const uint8_t *b = list + j * rec;
-      if (b[0] >= UI_PATTERNS || (j && b[0] <= b[-rec]) || !pat_valid(b + 1, MT_STEPS, 10, true, version == 11)) return false;
+      if (b[0] >= UI_PATTERNS || (j && b[0] <= b[-rec]) || !pat_valid(b + 1, MT_STEPS, 10, true, version == 11, slow && version == 11)) return false;
    }
    const int width = version >= 6 ? (version >= 9 ? buf[top - 4] | buf[top - 3] << 8 : buf[STATE_V6 - 2] | buf[STATE_V6 - 1] << 8) : 0;
    if (!s->gui_opened && context != CLAP_STATE_CONTEXT_FOR_PRESET) {   /* once opened, undo does not move the window */
@@ -2161,7 +2242,7 @@ void mt_ui_hide_precise(bool hide) {
 }
 bool mt_ui_cycle_from(const clap_plugin_t *p, const char *text, int mult_now, int *spd, int *mult) {
    double whole;
-   return cycle_typed(p->plugin_data, text, &whole) && cycle_pick(whole, mult_now, spd, mult);
+   return cycle_typed(p->plugin_data, text, &whole) && (expanded(p->plugin_data) ? xr_pick(p->plugin_data,whole,mult_now,spd,mult) : cycle_pick(whole, mult_now, spd, mult));
 }
 void mt_ui_tried(const clap_plugin_t *p) {
    const Plugin *s = p->plugin_data;

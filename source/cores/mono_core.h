@@ -240,6 +240,7 @@ typedef struct {
    int32_t clip_gain;                 /* gain into the clipper */
    int32_t smooth_f[16], smooth_g[16];
    int32_t dc_t[16], dc_c[16];
+   int bypass_hp;
 } McBlock;
 
 static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip_in[12]) {
@@ -292,7 +293,7 @@ static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip
    for (int n = 0; n < 32; ++n) {
       const int j = n >> 1;
       const int32_t a24 = mc_sat(a), b24 = mc_sat(b);
-      const int32_t hp = mc_sat(mc_shl(a + mc_mpy(0x100000, lp[n]), 7));
+      const int32_t hp = mc_sat(mc_shl((k->bypass_hp ? 0 : a) + mc_mpy(0x100000, lp[n]), 7));
       b = mc_s56(b - mc_mpy(k->hp.gain[j], lp[2 + n]) + mc_mpy(k->hp.a[j], b24) - mc_mpy(k->hp.b[j], a24));
       a = mc_sat48(a) + mc_mpy(a24, k->hp.a[j]) + mc_mpy(b24, k->hp.b[j]);
       const int32_t into_clip = mc_sat(mc_shl(mc_mpy(k->clip_gain, hp), 8));
@@ -349,12 +350,35 @@ static void mc_eq(int32_t eqf, int32_t eqg, int32_t eq[4]) {
    eq[3] = mc_eq_ap[g];
 }
 
+/* The wider cut range can exhaust the quantized divider at the low end.
+ * Compute the same all-pass ratio with a full-width denominator. */
+static int32_t mc_xwidth[1720], mc_xcut[64], mc_xdry[64], mc_xap[64];
+static void mc_extended_tables(void) {
+   for (int k = 0; k < 1720; ++k) mc_xwidth[k] = mc_fix(tan(0.25538075778*mc_omega(k)));
+   for (int k = 0; k < 64; ++k) {
+      const double cut = pow(10.0, (k-63)/21.0);
+      mc_xcut[k] = mc_fix(cut);
+      mc_xdry[k] = (int32_t)lround(61589.173*(1+cut)/2);
+      mc_xap[k] = (int32_t)lround(61589.173*(1-cut)/2);
+   }
+}
+static void mc_xeq(int32_t eqf, int32_t eqg, int32_t eq[4]) {
+   const int f = xr_eq_pos(eqf), g = xr_index(eqg);
+   const int32_t w = mc_xwidth[f], cut = g < 63 ? mc_xcut[g] : MC_ONE;
+   const int32_t k = (int32_t)((int64_t)(cut-w)*MC_ONE/(cut+w));
+   eq[0] = mc_sat((-mc_mpy(mc_cos[f], k) - mc_w(mc_cos[f])) >> 1);
+   eq[1] = k;
+   eq[2] = g < 63 ? mc_xdry[g] : mc_eq_dry[g];
+   eq[3] = g < 63 ? mc_xap[g] : mc_eq_ap[g];
+}
+
 /* Process one block of 16 frames in place. ctl[] holds the seven block words
  * (0 .. 0x7fffff; a knob at v sends v << 16, DIST and EQG centre is 64 << 16). Audio
  * is 24-bit signed. The output is the track signal after the filter section,
  * inverted, about 7 dB below the input at DIST centre. */
 static void mono_core_block(MonoCore *m, const int32_t ctl[MC_CONTROLS], int32_t left[MC_FRAMES], int32_t right[MC_FRAMES]) {
    McBlock k;
+   k.bypass_hp = 0;
    mc_eq(ctl[MC_EQF], ctl[MC_EQG], k.eq);
    /* BASE places the high-pass, BASE + WIDTH the low-pass, 16 steps per unit */
    mc_acc a = mc_rnd(mc_mpy(0x800, ctl[MC_BASE]) - mc_w(0x80));

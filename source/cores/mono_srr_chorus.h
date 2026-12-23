@@ -123,6 +123,8 @@ typedef struct {
    int32_t lfo[2];               /* its two LFOs, cosine and sine */
    int wp;                       /* the delay's write position */
    int32_t delay[1024];
+   int slow;
+   int32_t prev[2], held[2];
 } MonoSrrChorus;
 
 /* The state after the ENS machine's assignment, from cleared memory. */
@@ -184,6 +186,25 @@ static void sr_positions(MonoSrrChorus *s, sr_acc a, sr_acc step, uint32_t df, i
       sr_wr(s, 0x80 + n, pos[n], 0);
       a += step;
       f = (f + df) & 0x7fffff;
+   }
+}
+
+/* At 250 Hz several complete blocks fit between samples. Store a fractional
+ * countdown in input samples and interpolate the previous pair across blocks. */
+static void sr_extended(MonoSrrChorus *s, int32_t word, int32_t io[2][SR_FRAMES]) {
+   const int k = xr_round(word), step = xr_srr[k];
+   if (s->slow > step) s->slow = step;
+   for (int i = 0; i < SR_FRAMES; ++i) {
+      if (s->slow <= 0) {
+         for (int c = 0; c < 2; ++c) {
+            s->prev[c] = s->held[c];
+            s->held[c] = io[c][i];
+         }
+         s->slow += step;
+      }
+      if (k) for (int c = 0; c < 2; ++c)
+         io[c][i] = s->held[c] + (int32_t)((int64_t)(s->prev[c]-s->held[c])*s->slow/step);
+      s->slow -= 65536;
    }
 }
 
