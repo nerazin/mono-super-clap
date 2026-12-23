@@ -1,4 +1,4 @@
-/* mono_range_convert.h - match values on a menu change in Mono Super.
+/* mono_range_convert.h - initialize and recall the two range settings in Mono Super.
  * Included by mono_track_super.h. Main thread only. State loads already
  * contain the right knob positions for their saved range.
  * SPDX-License-Identifier: GPL-3.0-only */
@@ -119,9 +119,10 @@ static double xr_width(double width, double before, double after) {
    return clamp(width + before - after, 0, 127);
 }
 
-static void xr_locks(XrChange *c, int m, _Atomic int8_t *row, double base, double next, int vol, bool hp_key) {
+static void xr_locks(XrChange *c, int m, const _Atomic int8_t *row, int8_t *out, double base, double next, int vol, bool hp_key) {
    for (int id = 0; id < UI_LOCKS; ++id) {
       const int x = atomic_load_explicit(&row[id], memory_order_relaxed);
+      out[id] = (int8_t)x;
       if (x < 0) continue;
       if (id == 2) vol = x;
       const int kind = xr_kind(m, id);
@@ -129,10 +130,7 @@ static void xr_locks(XrChange *c, int m, _Atomic int8_t *row, double base, doubl
       int y = xr_byte(c, kind, x, vol);
       if (id == MU_ID_DBAS) { base = x; next = y; }
       if (kind == MU_DWID) y = (int)lrint(xr_width(x, base, next));
-      if (x != y) {
-         int8_t old = (int8_t)x;
-         atomic_compare_exchange_strong(&row[id], &old, (int8_t)y);
-      }
+      out[id] = (int8_t)y;
    }
 }
 
@@ -153,85 +151,182 @@ static double xr_amount(bool to, double value) {
    return clamp(64 + round((value-64) * (to ? 0.5 : 2)), 0, 127);
 }
 
-static void xr_change(Super *u, int from, int to) {
-   XrChange c = {.from = from, .to = to, .tick = tick_of(atomic_load(&u->track[0]->ui.bpm))};
+/* Seed the second range only once. Nothing from a running lock, host
+ * modulation or a pin preview belongs in the kit. A host may already
+ * have sent an automation value to an otherwise unused lane. */
+static void xr_seed_value(_Atomic uint64_t *at, const _Atomic bool *written, double x) {
+   uint64_t old = atomic_load(at);
+   if (!written || !atomic_load(written)) atomic_compare_exchange_strong(at, &old, to_bits(x));
+}
+
+/* A 0.27 project already has bipolar FB. On its first switch off, also
+ * upgrade its original slot in place for the next switch to full Extended. */
+static void xr_seed(Super *u, SuOther *other, int slot) {
+   const int from = atomic_load(&u->extended);
+   const bool upgrade = other == NULL;
+   SuControls *dst = &u->controls[slot];
+   XrChange c = {.from = from, .to = slot ? XR_ALL : XR_NORMAL, .tick = tick_of(atomic_load(&u->track[0]->ui.bpm))};
    memset(c.lock, -1, sizeof c.lock);
    memset(c.ven, -1, sizeof c.ven);
-   const bool all = (from == XR_ALL) != (to == XR_ALL), wide = to == XR_ALL;
+   const bool all = from != XR_CHORUS || upgrade, wide = slot != 0;
    const int current = atomic_load(&u->track[0]->ui.cur);
-   double before[SU_TRACKS][P_LEVEL+1], after[SU_TRACKS][P_LEVEL+1];
-   /* Compute all six tracks first. Leave kit memory and received SysEx
-    * intact. An inactive pattern may name a different machine in its kit. */
-   for (int t = 0; t < SU_TRACKS; ++t) {
-      const Plugin *s = u->track[t];
-      for (int id = 0; id <= P_LEVEL; ++id) {
-         const int kind = xr_kind(s->machine, id);
-         const double x = before[t][id] = value(s, id);
-         if (kind == MU_BASE && value(s, P_HPKEY)) after[t][id] = x;
-         else if (kind == MU_DWID) after[t][id] = xr_width(x, before[t][MU_ID_DBAS], after[t][MU_ID_DBAS]);
-         else after[t][id] = xr_match(&c, kind, x, stepped(id) || id == P_DTIM,
-                                     kind == MU_VEN ? knob_word(before[t][2]) : c.tick);
-      }
+   for (int id = 0; id < SU_PARAMS; ++id) {
+      double y = su_value(u, id);
+      const int j = su_joy(id);
+      if (all && j >= 0 && j < SU_JOY_MIRR && j%3 == 2 && su_value(u, id-2)) y = xr_amount(wide, y);
+      if (all && id >= SU_MENV && id < SU_MENV+4 && id != SU_MENV+2)
+         y = xr_byte(&c, id == SU_MENV ? MU_ATK : MU_MFALL, (int)lrint(y), 0);
+      xr_seed_value(&dst->value[id], upgrade ? NULL : &dst->written[id], y);
    }
-   for (int i = 1; i <= UI_PATTERNS; ++i) {   /* playing pattern last */
-      const int k = (current + i) % UI_PATTERNS, kit = atomic_load(&u->pat_kit[k]);
-      if (k == current) atomic_store(&u->changing_ranges, true);
-      for (int t = 0; t < SU_TRACKS; ++t) {
-         Plugin *s = u->track[t];
-         MtPattern *q = &s->ui.pat[k];
-         int m = s->machine, vol = (int)lrint(before[t][2]);
-         bool hp_key = value(s, P_HPKEY) >= 0.5;
-         double base = before[t][MU_ID_DBAS], next = after[t][MU_ID_DBAS];
-         if (k != current && kit < SU_KITS && u->kit_has[kit]) {
-            const uint8_t *b = u->kit[kit];
-            m = MT_GND;
-            for (int j = 0; j < MT_MACHINES; ++j) if (su_unit_machine[j] == b[XK_MACHINE+t]) m = j;
-            base = next = b[XK_PAGES + XK_PER*t + MU_ID_DBAS];
-            vol = (int)fmin(127, b[XK_PAGES + XK_PER*t + 2]);
-            hp_key = (b[XK_HP_KEY] >> t) & 1;
-         }
-         if (all && pat_speed(q) > 3) atomic_store(&q->speed, wide ? 0 : 2);
-         for (int step = 0; step < UI_STEPS; ++step) xr_locks(&c, m, q->lock[step], base, next, vol, hp_key);
-      }
-      if (!all) continue;
-      for (int j = SU_SCENE_V10-1; j < SU_SCENE; ++j) {
+   for (int k = 0; k < UI_PATTERNS; ++k) {
+      for (int j = 0; j < SU_SCENE; ++j) {
          const int id = su_scene_param(j);
-         if (id != SU_SWING && su_arp(id) != A_SPD && su_arp(id) != A_LEN) continue;
-         const int x = atomic_load(&u->scene[k][j]), y = xr_scene_value(id, x, wide);
-         if (x != y) atomic_store(&u->scene[k][j], (int8_t)y);
-         if (k == current) atomic_store(&u->value[id], to_bits(y));
+         int y = atomic_load(&u->controls[!!from].scene[k][j]);
+         if (all && (id == SU_SWING || su_arp(id) == A_SPD || su_arp(id) == A_LEN))
+            y = xr_scene_value(id, y, wide);
+         int8_t old = atomic_load(&dst->scene[k][j]);
+         if (upgrade || !atomic_load(&dst->scene_written[k][j]))
+            atomic_compare_exchange_strong(&dst->scene[k][j], &old, (int8_t)y);
+         if (k == current) xr_seed_value(&dst->value[id], upgrade ? NULL : &dst->written[id], y + (su_signed(id) ? 64 : 0));
       }
    }
    for (int t = 0; t < SU_TRACKS; ++t) {
       Plugin *s = u->track[t];
-      xr_locks(&c, s->machine, s->ui.active, before[t][MU_ID_DBAS], after[t][MU_ID_DBAS],
-               (int)lrint(before[t][2]), value(s, P_HPKEY) >= 0.5);
-      for (int id = 0; id <= P_LEVEL; ++id) {
-         if (before[t][id] == after[t][id]) continue;
-         /* A host event that arrived during the scan takes precedence. */
-         uint64_t old = to_bits(before[t][id]);
-         atomic_compare_exchange_strong(&s->value[id], &old, to_bits(after[t][id]));
+      MtKnobs *v = &s->knobs[slot];
+      const int m = s->machine, machine = (int)lrint(su_at(u, slot, SU_PER*t + SU_MACHINE));
+      const double old_base = value(s, MU_ID_DBAS), old_vol = value(s, 2);
+      atomic_store(&v->machine, machine);
+      for (int id = 0; id < NPARAM; ++id) {
+         double x = value(s, id);
+         if (s->ui.pin >= 0 && !s->ui.pin_steps) {
+            const int j = id-P_LFO-8*s->ui.pin;
+            if (j == 0 || j == 1) x = s->ui.pin_kit[j];
+         }
+         if (id < P_AMP && m != machine) x = current_default(v, id);
+         else if (id <= P_LEVEL) {
+            const int kind = xr_kind(m, id);
+            if (kind == MU_DWID) x = xr_width(x, old_base, knob_at(v, MU_ID_DBAS));
+            else if (kind != MU_BASE || !value(s, P_HPKEY))
+               x = xr_match(&c, kind, x, stepped(id) || id == P_DTIM, kind == MU_VEN ? knob_word(old_vol) : c.tick);
+         } else if (all && is_assign(id) && (id-P_ASSIGN)%3 == 2 && value(s, id-2)) x = xr_amount(wide, x);
+         else if (all && !wide && (id == P_HPKEY || id == P_LPKEY) && atomic_load(&u->tracking[t][id == P_LPKEY]) < 50) x = 0;
+         xr_seed_value(&v->value[id], upgrade ? NULL : &v->written[id], x);
       }
-      if (!all) continue;
-      for (int id = P_ASSIGN; id < P_BANK; id += 3)
-         if (value(s, id)) set_value(s, id+2, xr_amount(wide, value(s, id+2)));
-      for (int j = 0; j < SU_JOY_MIRR; j += 3) {
-         const int id = SU_JOY + SU_JOY_PER*t + j;
-         if (su_value(u, id)) atomic_store(&u->value[id+2], to_bits(xr_amount(wide, su_value(u, id+2))));
-      }
-      for (int j = 0; j < 2; ++j) {
-         const int id = j ? P_LPKEY : P_HPKEY;
-         if (!value(s, id)) continue;
-         if (wide) atomic_store(&u->tracking[t][j], 100);
-         else if (atomic_load(&u->tracking[t][j]) < 50) set_value(s, id, 0);
+      for (int k = 0; k < UI_PATTERNS; ++k) {
+         MtPattern *q = &s->ui.pat[k];
+         const int speed = pat_speed(q), kit = atomic_load(&u->pat_kit[k]);
+         if (!upgrade) other->speed[t][k] = (uint8_t)(speed > 3 ? (wide ? 0 : 2) : speed);
+         int synth = m, vol = (int)lrint(old_vol);
+         bool hp_key = value(s, P_HPKEY) >= 0.5;
+         double base = old_base, next = knob_at(v, MU_ID_DBAS);
+         if (k != current && kit < SU_KITS && u->kit_has[kit]) {
+            const uint8_t *b = u->kit[kit];
+            synth = MT_GND;
+            for (int j = 0; j < MT_MACHINES; ++j) if (su_unit_machine[j] == b[XK_MACHINE+t]) synth = j;
+            base = next = b[XK_PAGES + XK_PER*t + MU_ID_DBAS];
+            vol = (int)fmin(127, b[XK_PAGES + XK_PER*t + 2]);
+            hp_key = (b[XK_HP_KEY] >> t) & 1;
+         }
+         for (int step = 0; step < UI_STEPS; ++step) {
+            int8_t temp[UI_LOCKS];
+            int8_t *row = upgrade ? temp : other->lock[t][k][step];
+            xr_locks(&c, synth, q->lock[step], row, base, next, vol, hp_key);
+            if (upgrade) {
+               for (int id = 0; id < UI_LOCKS; ++id)
+                  if (row[id] >= 0) atomic_store(&q->lock[step][id], row[id]);
+            } else if (s->ui.pin >= 0 && k == s->ui.pin_pat && (s->ui.pin_steps >> step & 1))
+               for (int j = 0; j < 2; ++j) row[P_LFO + 8*s->ui.pin + j] = s->ui.pin_lock[step][j];
+         }
       }
    }
-   if (all) for (int i = 0; i < 4; ++i) if (i != 2) {
-      const int id = SU_MENV+i;
-      atomic_store(&u->value[id], to_bits(xr_byte(&c, i ? MU_MFALL : MU_ATK, (int)lrint(su_value(u, id)), 0)));
+}
+
+static bool xr_prepare(Super *u) {
+   if (u->other) return true;
+   SuOther *other = malloc(sizeof *other);
+   if (!other) return false;
+   other->kit = u->kit_at;
+   memcpy(other->image, u->kit_now, MX_KIT_SIZE);
+   xr_seed(u, other, !su_slot(u));
+   u->other = other;
+   return true;
+}
+
+/* A lock can outlive its step up to the next AMP trig. Find what the
+ * destination pattern holds there, including locks absent in the old one. */
+static void xr_recall_locks(Plugin *s) {
+   int8_t a[MT_LOCKS];
+   memset(a, -1, sizeof a);
+   const MtPattern *p = &s->ui.pat[atomic_load(&s->ui.cur)];
+   const int length = pat_length(p);
+   int step = atomic_load(&s->ui.step);
+   const uint64_t played = atomic_load(&s->lock_steps);
+   for (int i = 0; step >= 0 && step < length && i < length; ++i) {
+      if (i && !(played >> step & 1)) break;   /* no locks from a future step on the first pass */
+      for (int id = 0; id < MT_LOCKS; ++id)
+         if (a[id] < 0) a[id] = atomic_load(&p->lock[step][id]);
+      if ((pat_mask(p, UI_AMP) >> step) & 1) break;
+      step = step ? step-1 : length-1;
    }
-   atomic_store(&u->extended, (uint8_t)to);
+   for (int id = 0; id < MT_LOCKS; ++id) {
+      atomic_store(&s->ui.active[id], a[id]);
+      atomic_store(&s->ui.live[id], -1);
+   }
+   atomic_store(&s->ui.rec_hold, -1);
+   atomic_store(&s->relock, true);
+}
+
+static void xr_show_mod(Plugin *s) {
+   const MtKnobs *k = knobs(s);
+   for (int id = 0; id < NPARAM; ++id) atomic_store(&s->ui.mod[id], (float)atomic_load(&k->mod[id]));
+}
+
+static bool xr_switch(Super *u, uint8_t mode) {
+   if (mode == atomic_load(&u->extended) || !xr_prepare(u)) return false;
+   if (atomic_load(&u->extended) == XR_CHORUS) {
+      atomic_store(&u->changing_ranges, true);
+      xr_seed(u, NULL, 1);
+   }
+   SuOther *other = u->other;
+   uint8_t image[MX_KIT_SIZE], kit = u->kit_at;
+   memcpy(image, u->kit_now, sizeof image);
+   memcpy(u->kit_now, other->image, sizeof image);
+   memcpy(other->image, image, sizeof image);
+   u->kit_at = other->kit;
+   other->kit = kit;
+   /* The editor, live recorder and SysEx all see the same active pattern.
+    * Exchange the playing patterns last, without allocating on the audio thread. */
+   int cur[SU_TRACKS];
+   for (int t = 0; t < SU_TRACKS; ++t) cur[t] = atomic_load(&u->track[t]->ui.cur);
+   for (int i = 1; i <= UI_PATTERNS; ++i) {
+      if (i == UI_PATTERNS) atomic_store(&u->changing_ranges, true);
+      for (int t = 0; t < SU_TRACKS; ++t) {
+         Plugin *s = u->track[t];
+         const int k = (cur[t] + i) % UI_PATTERNS;
+         MtPattern *p = &s->ui.pat[k];
+         other->speed[t][k] = atomic_exchange(&p->speed, other->speed[t][k]);
+         for (int step = 0; step < UI_STEPS; ++step) {
+            int8_t *row = other->lock[t][k][step];
+            for (int id = 0; id < UI_LOCKS; ++id) {
+               _Atomic int8_t *at = &p->lock[step][id];
+               if (atomic_load_explicit(at, memory_order_relaxed) != row[id])
+                  row[id] = atomic_exchange_explicit(at, row[id], memory_order_relaxed);
+            }
+         }
+      }
+   }
+   atomic_store(&u->extended, mode);
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      Plugin *s = u->track[t];
+      su_select_machine(s, (int)lrint(su_value(u, SU_PER*t + SU_MACHINE)));
+      xr_show_mod(s);
+      xr_recall_locks(s);
+   }
+   atomic_store(&u->pat_told, 0);
+   atomic_store(&u->pat_fresh, true);
    atomic_store(&u->scene_fresh, true);
+   atomic_store(&u->joy_fresh, true);
    atomic_store(&u->changing_ranges, false);
+   return true;
 }
 #endif

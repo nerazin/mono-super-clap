@@ -3457,36 +3457,40 @@ int main(int argc, char **argv) {
                CHECK(PA->value_to_text(P, 4, val(4), fb, sizeof fb) && strstr(fb, "−50.0%"), "standard FB: %s", fb);
                NSMenuItem *item = rangeItem();
                CHECK(item.state == NSControlStateValueOff, "extended by default");
+               atomic_store(&track->step, 2);
+               const int normalSpeed = track->pat[track->cur].speed;
+               const double normalKey = val(P_HPKEY);
                NSData *normal = saveSuper();
                undoSteps = 0;
                [NSApp sendAction:item.action to:item.target from:item];
-               const double mapped = val(4);
+               enum { X = 2048 };
+               const double mapped = val(X+4);
                CHECK(undoSteps == 1 && !strcmp(undoName, "Extended Ranges"), "range change missed undo");
-               CHECK(mapped > 31.67 && mapped < 31.70 && PA->value_to_text(P, 4, mapped, fb, sizeof fb)
+               CHECK(mapped > 31.67 && mapped < 31.70 && PA->value_to_text(P, X+4, mapped, fb, sizeof fb)
                      && strstr(fb, "−50.0%"), "extended FB: %g %s", mapped, fb);
                CHECK(heard(2, 4) == 32 && track->active[4] == 32 && track->pat[other].lock[61][29] == 96, "lock conversion");
-               CHECK(fabs(val(0)-28.78) < .02 && val(3) == 63.5 && val(29) == 64, "DEL MIX DFB %g %g %g", val(0), val(3), val(29));
-               CHECK(val(256+5) == 64 && val(512) == 31.75 && val(512+1) == 64 && val(768) == 92 &&
-                     fabs(val(1024+7)-53.33) < .02 && fabs(val(1280+4)-63.5) < .01, "range on tracks 2–6");
-               CHECK(val(P_LFO+5) == 5 && val(P_LFO+7) == 96 && val(OWN+SU_SWING) == 15 &&
-                     val(OWN+SU_ARP+A_LEN) == 12 && val(OWN+SU_ARP+A_SPD) == 73, "LFO or pattern timing");
-               CHECK(val(P_ASSIGN+2) == 76 && val(OWN+SU_JOY+14) == 45, "assignment amounts");
+               CHECK(fabs(val(X+0)-28.78) < .02 && val(X+3) == 63.5 && val(X+29) == 64, "DEL MIX DFB %g %g %g", val(X+0), val(X+3), val(X+29));
+               CHECK(val(X+256+5) == 64 && val(X+512) == 31.75 && val(X+512+1) == 64 && val(X+768) == 92 &&
+                     fabs(val(X+1024+7)-53.33) < .02 && fabs(val(X+1280+4)-63.5) < .01, "range on tracks 2–6");
+               CHECK(val(X+P_LFO+5) == 5 && val(X+P_LFO+7) == 96 && val(X+OWN+SU_SWING) == 15 &&
+                     val(X+OWN+SU_ARP+A_LEN) == 12 && val(X+OWN+SU_ARP+A_SPD) == 73, "LFO or pattern timing");
+               CHECK(val(X+P_ASSIGN+2) == 76 && val(X+OWN+SU_JOY+14) == 45, "assignment amounts");
                NSData *extended = saveSuper();
-               CHECK(((const uint8_t *)extended.bytes)[7] == 16 && rangeItem().state == NSControlStateValueOn, "no check or v16 state");
+               CHECK(((const uint8_t *)extended.bytes)[7] == 17 && rangeItem().state == NSControlStateValueOn, "no check or v17 state");
                int (^playedSpeed)(void) = ^int(void) { const MtUi *u = ui_of(); return atomic_load(&u->pat[u->cur].speed); };
                for (int i = 0; i < 6 && playedSpeed() != 5; ++i) click(1007, SCALEY);
                CHECK(playedSpeed() == 5, "quarter speed unavailable");
                /* A tracking drag edits the percentage without switching off.
                 * The last cell on ARP page four is saved outside the SysEx image. */
-               setp(P_HPKEY, 1);
+               setp(X+P_HPKEY, 1);
                click(1332, SETUP_Y);
                CHECK([[V valueForKey:@"_setup"] intValue] == 1, "extended KEY window");
                drag(1172, 111, 150);
-               CHECK(val(P_HPKEY) == 1, "tracking drag switched off HPF");
+               CHECK(val(X+P_HPKEY) == 1, "tracking drag switched off HPF");
                click(1332, SETUP_Y);
                click(1246, 396);
                CHECK([[V valueForKey:@"_setup"] intValue] == 6, "extended ARP window");
-               setp(OWN + SU_ARP + A_LEN, 15);
+               setp(X+OWN + SU_ARP + A_LEN, 15);
                click(1154, 71);
                CHECK([[V valueForKey:@"_arpPage"] intValue] == 3, "rhythm page four");
                click(1190, 131);
@@ -3500,29 +3504,77 @@ int main(int argc, char **argv) {
                NSMenu *bend = [V valueForKey:@"bendMenu"];
                NSMenuItem *preset = [bend itemWithTag:5];
                [NSApp sendAction:preset.action to:preset.target from:preset];
-               CHECK(val(OWN + SU_JOY + 1) == 2 && val(OWN + SU_JOY + 2) == 109 && val(OWN + SU_JOY + 8) == 19, "five semitone bend");
+               CHECK(val(X+OWN + SU_JOY + 1) == 2 && val(X+OWN + SU_JOY + 2) == 109 && val(X+OWN + SU_JOY + 8) == 19, "five semitone bend");
                restoreSuper(edited);
                CHECK(playedSpeed() == 5 && [edited isEqualToData:saveSuper()], "lost extended bank or speed on restore");
-               setp(4, 127); setp(29, 0); setp(P_LFO+7, 1); setp(OWN+SU_SWING, 2);
-               setp(256+5, 0); setp(512+1, 0); setp(768, 127); setp(1024+7, 127);
-               setp(OWN+SU_ARP+A_SPD, 95);
+               setp(X+4, 127); setp(X+29, 0); setp(X+P_LFO+7, 1); setp(X+OWN+SU_SWING, 2);
+               setp(X+256+5, 0); setp(X+512+1, 0); setp(X+768, 127); setp(X+1024+7, 127);
+               setp(X+OWN+SU_ARP+A_SPD, 95);
+               /* 0.29.0: the host can write either mode while the other plays.
+                * Adding, removing and changing locks belong to the selected mode. */
+               CHECK(val(4) == 63 && val(OWN+SU_SWING) == 0, "extended automation leaked to Normal");
+               atomic_store(&track->pat[track->cur].lock[2][4], 117);
+               atomic_store(&track->pat[track->cur].lock[2][3], 77);
+               atomic_store(&track->pat[other].lock[61][29], -1);
+               setp(4, 56.75);
+               CHECK(val(X+4) == 127 && val(4) == 56.75, "inactive Normal lane");
+               NSData *both = saveSuper();
+               restoreSuper(both);
+               CHECK([both isEqualToData:saveSuper()], "lost Normal data while Extended was selected");
+               atomic_store(&track->step, 2);
                item = rangeItem();
                [NSApp sendAction:item.action to:item.target from:item];
-               CHECK(val(4) == 0 && val(29) == 0 && val(P_LFO+7) == 0 && val(OWN+SU_SWING) == 0, "nearest signed endpoints");
-               CHECK(val(256+5) == 0 && val(512+1) == 0 && val(768) == 127 && val(1024+7) == 127, "nearest machine endpoints");
-               CHECK(playedSpeed() == 2 && val(OWN+SU_ARP+A_LEN) == 15 && val(OWN+SU_ARP+A_SPD) == 95 && !val(P_HPKEY), "nearest clock or tracking");
+               CHECK(val(4) == 56.75 && val(29) == 0 && val(P_LFO+7) == 64 && val(OWN+SU_SWING) == 0, "Normal recall");
+               CHECK(val(256+5) == 0 && val(512+1) == 0 && val(768) == 127 && val(1024+7) == 0, "Normal machines");
+               CHECK(playedSpeed() == normalSpeed && val(OWN+SU_ARP+A_LEN) == 15 && val(OWN+SU_ARP+A_SPD) == 95 && val(P_HPKEY) == normalKey, "Normal timing or tracking");
+               CHECK(heard(2, 4) == 63 && track->active[4] == 63 && heard(2, 3) < 0 && track->active[3] < 0 &&
+                     track->pat[other].lock[61][29] == 64, "Normal locks");
+               setp(X+4, 113.125);
+               setp(4, 11);
+               CHECK(val(X+4) == 113.125 && val(4) == 11, "inactive Extended lane");
+               NSData *bothOff = saveSuper();
+               restoreSuper(bothOff);
+               CHECK([bothOff isEqualToData:saveSuper()], "lost Extended data while Normal was selected");
+               atomic_store(&track->step, 2);
+               item = rangeItem();
+               [NSApp sendAction:item.action to:item.target from:item];
+               CHECK(val(X+4) == 113.125 && val(X+OWN+SU_SWING) == 2 && val(X+P_LFO+7) == 1 && playedSpeed() == 5, "Extended recall");
+               CHECK(heard(2, 4) == 117 && track->active[4] == 117 && heard(2, 3) == 77 && track->active[3] == 77 &&
+                     track->pat[other].lock[61][29] < 0, "Extended locks");
+               atomic_store(&track->step, -1);
                restoreSuper(extended);
+               flush();
                dbl(49, 207);
-               CHECK(val(4) == 64, "double-click FB in extended range: %g", val(4));
+               flush();
+               CHECK(val(X+4) == 64 && val(4) == 63 && gestureStart == X+4 && gestureEnd == X+4 && editedParam == X+4,
+                     "double-click FB in extended range: %g, gesture %u %u %u", val(X+4), gestureStart, editedParam, gestureEnd);
+               const clap_plugin_remote_controls_t *remote = P->get_extension(P, CLAP_EXT_REMOTE_CONTROLS);
+               clap_remote_controls_page_t page;
+               CHECK(remote && remote->get(P, 0, &page) && page.param_ids[4] == X+4, "Extended remote FB");
+               clap_event_param_mod_t mod = {{sizeof mod, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD, 0}, X+4, NULL, -1, -1, -1, -1, 13.5};
+               One input = {{NULL, one_size, one_get}, &mod.header};
+               input.api.ctx = &input;
+               PA->flush(P, &input.api, &out);
+               mod.param_id = 4;
+               mod.amount = -5.25;
+               PA->flush(P, &input.api, &out);
+               CHECK(track->mod[4] == 13.5 && val(X+4) == 64 && val(4) == 63, "Normal modulation leaked to Extended");
+               item = rangeItem();
+               [NSApp sendAction:item.action to:item.target from:item];
+               CHECK(track->mod[4] == -5.25 && remote->get(P, 0, &page) && page.param_ids[4] == 4, "Normal modulation or remote FB");
+               mod.amount = 0;
+               PA->flush(P, &input.api, &out);
+               mod.param_id = X+4;
+               PA->flush(P, &input.api, &out);
                restoreSuper(normal);
                CHECK(val(4) == 63 && rangeItem().state == NSControlStateValueOff, "restore regular range");
                restoreSuper(extended);
-               CHECK(val(4) == mapped && rangeItem().state == NSControlStateValueOn, "restore extended range");
+               CHECK(val(X+4) == mapped && rangeItem().state == NSControlStateValueOn, "restore extended range");
                item = rangeItem();
                [NSApp sendAction:item.action to:item.target from:item];
                CHECK(fabs(val(4)-63) < .00004 && PA->value_to_text(P, 4, val(4), fb, sizeof fb)
                      && strstr(fb, "−50.0%"), "restored FB: %g %s", val(4), fb);
-               CHECK(heard(2, 4) == 62 && val(29) == 0 && val(OWN+SU_SWING) == 0 &&
+               CHECK(heard(2, 4) == 63 && val(29) == 0 && val(OWN+SU_SWING) == 0 &&
                      val(OWN+SU_ARP+A_LEN) == 15 && val(OWN+SU_ARP+A_SPD) == 95, "return to whole stops");
                CHECK(val(P_ASSIGN+2) == 88 && val(OWN+SU_JOY+14) == 26, "restored assignments");
                dbl(49, 207);
@@ -3538,8 +3590,15 @@ int main(int argc, char **argv) {
                setp(4, 32);
                item = rangeItem();
                [NSApp sendAction:item.action to:item.target from:item];
-               CHECK(fabs(val(4)-62.37) < .001 && val(0) == 64 && val(29) == 0 && val(256+5) == 0
-                     && val(OWN+SU_SWING) == 0, "leaving 0.27 chorus-only mode: %g", val(4));
+               CHECK(val(4) == 32 && fabs(val(X+4)-62.37) < .001 && val(X+0) == 64 && val(X+29) == 0 && val(X+256+5) == 0
+                     && val(X+OWN+SU_SWING) == 0, "leaving 0.27 chorus-only mode: %g", val(X+4));
+               NSData *legacyOff = saveSuper();
+               restoreSuper(legacyOff);
+               CHECK(val(4) == 32 && fabs(val(X+4)-62.37) < .001, "legacy automation IDs changed on reload");
+               item = rangeItem();
+               [NSApp sendAction:item.action to:item.target from:item];
+               CHECK(val(4) == 32 && val(29) == 64 && val(OWN+SU_SWING) == 15 && val(256+5) == 64,
+                     "0.27 FB changed or other controls failed to upgrade");
             }
             method_setImplementation(mp, was);
             restoreSuper(before);

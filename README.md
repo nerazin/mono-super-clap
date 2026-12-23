@@ -164,7 +164,9 @@ data pages. See [Precise values](#precise-values) for the readouts added here.
   tracks and the pattern's own settings, as a cleared pattern of the unit's, its kit kept; at PER TRACK the track shown's
   part alone.
 
-A track's parameters carry its number in the host: `3 AMP ATK`, in `TRACK 3/AMP`.
+The host lists separate **Normal** and **Extended** groups. For example,
+`3 AMP ATK` belongs to `Normal/TRACK 3/AMP` and `3 Extended AMP ATK` to
+`Extended/TRACK 3/AMP`. Each mode has 798 parameter IDs, including hidden ones.
 
 ### The editor (since 0.16.0)
 
@@ -356,23 +358,35 @@ It starts off and applies to all six tracks in this instance. Precise Values
 shows the new units. You can type a physical value such as `-50%` on DFB.
 
 **Lower your monitoring level before opening a 0.28.0 patch with positive
-chorus feedback.** The wet signal can be much louder in 0.28.1, especially
+chorus feedback.** The wet signal can be much louder in 0.28.1 and later, especially
 near +99%. Delay feedback can still exceed unity and DYNAMIX can add 48 dB.
 
-Starting with **0.28.1**, switching in either direction matches the physical
-settings of the current kit across all six tracks. For example, CHORUS FB at
-**−50.0%** stays at **−50.0%**. The knob moves because the two scales put
-that percentage at different positions. If a value is unavailable, Super
-uses the closest setting. Positive FB goes to the hardware minimum of
-about −0.8%. Turning off a ½× or ¼× pattern selects ¾×.
+Starting with **0.29.0**, Normal and Extended remember their own settings.
+The **first switch** matches the current sound as closely as the new ranges
+allow. For instance, CHORUS FB at **−50.0%** starts at **−50.0%** in Extended.
+Set it to **+70%** there, switch off and Normal recalls **−50.0%**. Switch
+on again and Extended recalls **+70%**. You can undo the switch as one edit.
 
-The switch also converts pattern locks, arpeggiator timing, swing and
-assignment amounts. Locks and other stepped controls round to an available
-step. Switching back can therefore give a slightly different setting.
-**Undo** restores the whole edit. The sound can still change with modulation,
-and the host can send new values from existing automation lanes. Super leaves
-those lanes and the original bytes in saved kit slots and SysEx files alone.
-Recalling a stored kit uses its knob positions in the selected range.
+- **Knobs and locks.** Each mode keeps its own six machines, knob positions,
+  mixer, assignments, pattern selection, speed, swing amount, transpose and
+  arpeggiator settings. A step can have a different lock in each mode, or a
+  lock in just one. Adding or removing a lock changes only the selected mode.
+  A held lock follows the destination pattern when you switch during playback.
+- **Automation.** Both groups are always available to the host. A change to
+  an inactive lane updates that mode in the background. It leaves the sound
+  playing and its locks alone. The editor and remote controls address the
+  selected mode. Live modulation stays on its own lane and is never written
+  into the saved knob value. An automation value received before the first
+  switch takes precedence over the initial conversion.
+- **Shared pattern data.** Notes, trigs, chords, pattern lengths, slide and
+  swing masks, and arpeggiator rhythm and offset steps are shared. So are
+  saved kit slots, pattern-to-kit links and user waveforms. Loading a stored
+  kit applies its knob positions to the selected mode.
+
+When opening an older Extended project, the first switch to Normal rounds
+locks and stepped values to the nearest available stop. For example, positive
+chorus FB starts at about −0.8% and ½× or ¼× speed starts at ¾×. The
+original Extended values remain available when you switch back.
 
 #### Shared controls
 
@@ -442,21 +456,21 @@ rates below reverse direction below 64 and stop at 64.
 
 #### Projects and SysEx
 
-Full Extended Ranges needs **Super 0.28.0 or later**. The project or preset
-stores the switch, filter tracking percentages and extra arpeggio steps.
-Version 16 retains the extra rhythm steps while the switch is off.
-When leaving Extended Ranges, enabled filter tracking rounds to off below
-50% and to 100% otherwise. A project saved with the switch off in 0.28.0
-can still contain a hidden slow speed. It plays at 1× as before. With the
-switch off and no extended data, Super continues to save version 13, or 14 with user waveforms.
+**Use Super 0.29.0 or later to reopen a project or preset with both modes.**
+Super writes state version 17 once you switch ranges or send a value to the
+inactive mode. It saves both sets of controls and locks, the selected mode
+and the assignment of the original host parameter IDs. Older projects keep
+their existing automation on the mode that was selected when saved. When
+a host explicitly loads a preset, the current song keeps its lane assignment.
 
-A 0.27.0 project saved with Extended Ranges on keeps **bipolar chorus only**
-with the original gain law and saves as version 15. Switch off and back on
-to opt into the full set.
-Projects from before 0.27.0 start with the switch off.
+Without a second set of settings, Super can still write versions 13 and 14
+for Normal and 16 for full Extended or retained extended data. A 0.27.0
+project saved with the switch on opens with **bipolar chorus only** and its
+original gain law. Switching off and on upgrades it to the full ranges while
+preserving its bipolar FB position. Projects from before 0.27.0 open in Normal.
 
 Kit and pattern SysEx carry the hardware knob numbers and the first 16
-arpeggiator steps. They omit the switch and tracking percentages. A ½× or ¼×
+arpeggiator steps. They omit the other mode, the switch and tracking percentages. A ½× or ¼×
 pattern exports as 1×. Save a Super project or preset to recall the complete
 sound. The experimental mappings are original to Super.
 
@@ -876,7 +890,20 @@ with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
 
-0.28.1 matches values when switching [Extended Ranges](#extended-ranges-experimental).
+0.29.0 stores [both ranges](#extended-ranges-experimental). The CLAP tests
+send automation and modulation to the inactive mode and compare the audio
+sample for sample with a control instance. They also cover preset and project
+recall, older projects, malformed states and all 1,596 parameter IDs.
+Offscreen AppKit tests check gestures, undo, initial conversion and different
+locks at the same step. A separate preset test filled all 5,505,024 lock
+positions across both modes and restored them with each mode selected.
+A playback test switched 35 times and checked held locks, modulation and
+remote pages. At 44.1, 48 and 96 kHz, the 66 chorus-only state renders
+matched 0.28.1 byte for byte. In Normal, all 25,344,000 output words in
+264,000 blocks matched emulated OS 1.32B, including POLY. The experimental
+ranges have no hardware reference. I have not tried this version in Bitwig.
+
+0.28.1 matched values when switching [Extended Ranges](#extended-ranges-experimental).
 Offscreen AppKit tests cover the six tracks, a sounding lock, an inactive
 pattern, timing, nearest endpoints and state recall. In a separate playback
 test at 44.1, 48 and 96 kHz, six switches at each of six feedback settings

@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_28_1
+#define MTEditorView MonoSuperEditorView_0_29_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -2122,7 +2122,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
       ext.state = mt_ui_extended(_p) ? NSControlStateValueOn : NSControlStateValueOff;
       ext.toolTip = mt_ui_extended(_p) && !mt_ui_expanded(_p)
          ? @"This project uses the 0.27 chorus range only. Switch off and on to enable all ranges."
-         : @"Wider synthesis, FX, modulation and timing ranges on all six tracks. Switching matches the closest available values. Saved with this instance.";
+         : @"Normal and Extended keep separate knobs, locks and automation lanes. The first switch starts with the closest available values.";
       [menu addItem:NSMenuItem.separatorItem];
       [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
       [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
@@ -2254,6 +2254,11 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
 - (void)toggleExtended:(NSMenuItem *)m {
    (void)m;
    if (!_p || _track < 0) return;
+   /* End a pending scroll on the lane that started it. A hovered LFO
+    * destination is a preview and must never become part of either kit. */
+   [self endPin:NO];
+   [self endScroll];
+   [self endOwn];
    mt_ui_set_extended(_p, !mt_ui_extended(_p));
    _arpPage = 0;
    /* The default used by a double click changes with the range. */

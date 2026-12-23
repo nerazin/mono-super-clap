@@ -45,7 +45,7 @@ enum { SAW = 2, PULS = 3, THRU = 8, VO6 = 15, SID = 16, WAVE = 17, BBOX = 18, DD
 #define T(t, id) ((t) * STRIDE + (id))
 #define O(t, k) (OWN + (t) * PER + (k))
 
-typedef union { clap_event_header_t h; clap_event_param_value_t v; clap_event_note_t n; clap_event_midi_t m; clap_event_midi_sysex_t x; } Event;
+typedef union { clap_event_header_t h; clap_event_param_mod_t mod; clap_event_param_value_t v; clap_event_note_t n; clap_event_midi_t m; clap_event_midi_sysex_t x; } Event;
 typedef struct { clap_input_events_t api; Event v[64]; uint32_t n; } Events;
 static uint32_t ev_size(const clap_input_events_t *e) { return ((const Events *)e->ctx)->n; }
 static const clap_event_header_t *ev_get(const clap_input_events_t *e, uint32_t i) { return &((const Events *)e->ctx)->v[i].h; }
@@ -92,6 +92,7 @@ static double get(const clap_plugin_t *p, int id) {
 /* FRAMES frames: a note on `channel` from frame 64 (none for key -1), noise at the input if asked. out: six channels, A-F. */
 static float out[6][FRAMES];
 static int playing;   /* the transport runs, from beat 0 at each render */
+static int idleLane;   /* send a value and modulation to a dormant set of controls */
 static int vol_locks;   /* load_notes locks VOL at 10 on step 1 and at 120 on step 4 */
 static void render(const clap_plugin_t *p, int channel, int key, int noise) {
    static float in[2][FRAMES];
@@ -110,6 +111,11 @@ static void render(const clap_plugin_t *p, int channel, int key, int noise) {
       ev.api.ctx = &ev;
       if (key >= 0 && done_ == 64)
          ev.v[ev.n++].n = (clap_event_note_t){{sizeof ev.v[0].n, 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0}, -1, 0, (int16_t)channel, (int16_t)key, 1.0};
+      if (idleLane && done_ == 256) {
+         const clap_id id = (clap_id)(idleLane+LEVEL);
+         ev.v[ev.n++].v = (clap_event_param_value_t){{sizeof ev.v[0].v, 7, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0}, id, NULL, -1, -1, -1, -1, 22.25};
+         ev.v[ev.n++].mod = (clap_event_param_mod_t){{sizeof ev.v[0].mod, 21, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_MOD, 0}, id, NULL, -1, -1, -1, -1, -99};
+      }
       clap_process_t pr;
       memset(&pr, 0, sizeof pr);
       pr.frames_count = FRAMES - done_ < 64 ? (uint32_t)(FRAMES - done_) : 64;
@@ -401,8 +407,8 @@ int main(int argc, char **argv) {
       const clap_plugin_t *p = create(44100);
       const clap_plugin_params_t *params = p->get_extension(p, CLAP_EXT_PARAMS);
       const uint32_t n = params->count(p);
-      CHECK(n == TRACKS * NPARAM + OWNED, "%u parameters", n);
-      static clap_id seen[TRACKS * NPARAM + OWNED];
+      CHECK(n == 2 * (TRACKS * NPARAM + OWNED), "%u parameters", n);
+      static clap_id seen[2 * (TRACKS * NPARAM + OWNED)];
       for (uint32_t i = 0; i < n; ++i) {
          clap_param_info_t pi;
          CHECK(params->get_info(p, i, &pi), "info %u", i);
@@ -410,9 +416,11 @@ int main(int argc, char **argv) {
          seen[i] = pi.id;
          double v;
          CHECK(params->get_value(p, pi.id, &v) && v == pi.default_value && v >= pi.min_value && v <= pi.max_value, "default of %s", pi.name);
-         if (pi.id < OWN) CHECK(pi.name[0] == '1' + (char)(pi.id / STRIDE) && pi.name[1] == ' ', "track in the name: %s", pi.name);
+         const uint32_t local = pi.id % 2048;
+         CHECK(!strncmp(pi.module, pi.id >= 2048 ? "Extended/" : "Normal/", pi.id >= 2048 ? 9 : 7), "range grouping %s", pi.module);
+         if (local < OWN) CHECK(pi.name[0] == '1' + (char)(local / STRIDE) && pi.name[1] == ' ', "track in the name: %s", pi.name);
          else CHECK(pi.flags & CLAP_PARAM_IS_AUTOMATABLE, "%s is not automatable: Bitwig would not list it", pi.name);
-         if (pi.id >= OWN) for (int k = 0; k <= (int)pi.max_value; ++k) {   /* its own: every value's text reads back */
+         if (local >= OWN) for (int k = 0; k <= (int)pi.max_value; ++k) {   /* its own: every value's text reads back */
             char text[64];
             double back = -1;
             CHECK(params->value_to_text(p, pi.id, k, text, sizeof text) && params->text_to_value(p, pi.id, text, &back) && back == k, "%s at %d: %s", pi.name, k, text);
@@ -420,7 +428,7 @@ int main(int argc, char **argv) {
       }
       clap_param_info_t pi;
       info(p, T(2, 0), &pi);
-      CHECK(!strcmp(pi.name, "3 PCH2") && !strcmp(pi.module, "TRACK 3/SYN"), "track 3's first knob: %s in %s", pi.name, pi.module);
+      CHECK(!strcmp(pi.name, "3 PCH2") && !strcmp(pi.module, "Normal/TRACK 3/SYN"), "track 3's first knob: %s in %s", pi.name, pi.module);
       const clap_plugin_remote_controls_t *remote = p->get_extension(p, CLAP_EXT_REMOTE_CONTROLS);
       CHECK(remote && remote->count(p) == TRACKS * 8, "remote pages");
       for (uint32_t i = 0; i < remote->count(p); ++i) {   /* a page holds its own track's parameters, and none that is hidden */
@@ -435,6 +443,102 @@ int main(int argc, char **argv) {
       const clap_plugin_audio_ports_t *ports = p->get_extension(p, CLAP_EXT_AUDIO_PORTS);
       CHECK(ports->count(p, true) == 1 && ports->count(p, false) == 3, "ports");
       done(p);
+   }
+   {  /* 0.29.0: send automation before the first switch. Save, reopen
+       * and compare the active output with an instance without those events. */
+      enum { ALT = 2048 };
+      const clap_plugin_t *p = create(44100), *q = create(44100);
+      const clap_plugin_state_t *st = p->get_extension(p, CLAP_EXT_STATE);
+      const clap_plugin_params_t *pa = p->get_extension(p, CLAP_EXT_PARAMS);
+      Buffer a = {0}, b = {0}, first = {0};
+      clap_ostream_t os = {&a, buf_write}, os2 = {&b, buf_write}, start = {&first, buf_write};
+      clap_istream_t is = {&a, buf_read}, original = {&first, buf_read};
+      CHECK(st->save(p, &start) && first.data[7] == 13, "unused ranges");
+      for (int wide = 0; wide < 2; ++wide) {
+         if (wide) {
+            /* Previously saved with Extended on. The original IDs belong to Extended. */
+            uint8_t tail[2 + 24 + 128*6*48] = {0, 2};
+            for (int i = 0; i < 12; ++i) tail[2+2*i] = 200;
+            memset(tail + 26, 64, sizeof tail - 26);
+            first.data[7] = 16;
+            buf_write(&start, tail, sizeof tail);
+         }
+         first.pos = 0;
+         CHECK(st->load(p, &original), "initial project");
+         first.pos = 0;
+         CHECK(st->load(q, &original), "control project");
+         set(p, LEVEL, 115.125);
+         set(q, LEVEL, 115.125);
+         set(p, ALT+O(0, MACHINE), 10);
+         set(p, ALT+4, 117.625);
+         set(p, ALT+OWN+SWING, 29);
+         set(p, ALT+OWN+ARP+1, 84);
+         set(p, ALT+OWN+TR_TRACK, 33);
+         set(p, ALT+OWN+MUTE, 1);
+         set(p, ALT+O(0, OUT_AB), 0);
+         set(p, ALT+T(5, LEVEL), 53.75);
+         CHECK(get(p, O(0, MACHINE)) == SAW && get(p, ALT+O(0, MACHINE)) == 10 && get(p, OWN+SWING) == 0,
+               "inactive automation changed the playing kit");
+         static float expected[6][FRAMES];
+         q->reset(q);
+         render(q, 0, 60, 0);
+         CHECK(rms(0) > 0.001, "silent reference");
+         memcpy(expected, out, sizeof out);
+         p->reset(p);
+         idleLane = ALT;
+         render(p, 0, 60, 0);
+         idleLane = 0;
+         CHECK(!memcmp(out, expected, sizeof out), "inactive changes audible with mode %d", wide);
+         CHECK(get(p, ALT+LEVEL) == 22.25 && get(p, LEVEL) == 115.125, "process automation");
+         a.size = a.pos = 0;
+         CHECK(st->save(p, &os) && a.data[7] == 17, "inactive automation missing from state");
+         CHECK(st->load(q, &is), "two ranges failed to load");
+         CHECK(get(q, ALT+4) == 117.625 && get(q, ALT+T(5, LEVEL)) == 53.75 && get(q, ALT+OWN+SWING) == 29 &&
+               get(q, ALT+OWN+ARP+1) == 84 && get(q, ALT+OWN+TR_TRACK) == 33, "inactive controls lost");
+         clap_param_info_t pi;
+         info(q, ALT+4, &pi);
+         CHECK(pi.default_value == (wide ? 0 : 64) && strstr(pi.module, wide ? "Normal/" : "Extended/"), "original lane assignment lost");
+         b.size = 0;
+         CHECK(st->save(q, &os2) && a.size == b.size && !memcmp(a.data, b.data, b.size), "inactive state round trip");
+         double v;
+         CHECK(!pa->get_value(q, ALT+NPARAM, &v) && !pa->get_value(q, ALT+OWN+OWNED, &v) &&
+               !pa->get_value(q, CLAP_INVALID_ID, &v), "unused lane accepted");
+         if (wide) {
+            /* Loading a preset exported from a migrated song must not change
+             * the lane assignment of an existing Normal song. */
+            const clap_plugin_t *r = create(44100);
+            const clap_plugin_state_context_t *context = r->get_extension(r, CLAP_EXT_STATE_CONTEXT);
+            a.pos = 0;
+            CHECK(context && context->load(r, &is, CLAP_STATE_CONTEXT_FOR_PRESET), "preset load");
+            CHECK(get(r, LEVEL) == 22.25 && get(r, ALT+LEVEL) == 115.125 && get(r, 4) == 117.625,
+                  "preset reassigned automation lanes");
+            info(r, 4, &pi);
+            CHECK(!strncmp(pi.module, "Normal/", 7), "preset changed module names");
+            done(r);
+         }
+         /* The v17 addition starts just after the wave count in this project. */
+         const uint64_t other = first.size - (wide ? 1 + 24 + 128*6*48 : 0) + !wide;
+         CHECK(a.data[other] == wide, "original mode");
+         set(q, LEVEL, 82);
+         a.data[other] = 2;
+         a.pos = 0;
+         CHECK(!st->load(q, &is), "invalid lane assignment accepted");
+         a.data[other] = (uint8_t)wide;
+         memset(a.data + other + 2 + MX_KIT_SIZE, 255, 8);
+         a.pos = 0;
+         CHECK(!st->load(q, &is), "invalid inactive machine accepted");
+         memcpy(a.data, b.data, b.size);
+         a.pos = 0;
+         --a.size;
+         CHECK(!st->load(q, &is) && get(q, LEVEL) == 82 && get(q, ALT+4) == 117.625, "cut state changed the kit");
+         first.pos = 0;
+         CHECK(st->load(q, &original) && get(q, ALT+O(0, MACHINE)) == SAW, "old state retained a second kit");
+      }
+      free(first.data);
+      free(a.data);
+      free(b.data);
+      done(p);
+      done(q);
    }
    {  /* 0.28.0: v16 with an inverted filter and a step after 16. */
       const clap_plugin_t *p = create(44100);
