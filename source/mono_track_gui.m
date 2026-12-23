@@ -35,7 +35,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_25_3
+#define MTEditorView MonoSuperEditorView_0_26_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -603,7 +603,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    if (c->kind == C_FADER) return P_LEVEL;
    return c->kind == C_KNOB && c->section == 4 ? P_LFO + _tab * 8 + c->id : c->id;
 }
-- (const clap_plugin_t *)targetOf:(const Ctl *)c { return c->kind == C_FADER ? mt_ui_channel(_p, c->id) : _p; }
+- (const clap_plugin_t *)targetOf:(const Ctl *)c { return c->kind == C_FADER || c->kind == C_METER ? mt_ui_channel(_p, c->id) : _p; }
 - (double)levelOf:(const Ctl *)c {
    double v = 0;
    _params->get_value([self targetOf:c], P_LEVEL, &v);
@@ -939,7 +939,11 @@ static BOOL ownSigned(int k) {
    CGContextStrokePath(g);
    char t[CLAP_NAME_SIZE];
    [self ownText:k text:t];
-   drawText(t, NSMakeRect(c->r.origin.x - 3, c->r.origin.y + 80, c->r.size.width + 6, 14), 10, NSFontWeightRegular, C(_ownDrag == c - _c ? VALUE : MUTED, 1), NSTextAlignmentCenter);
+   char *unit = strstr(t, " (");
+   if (unit) { *unit = 0; unit += 2; unit[strlen(unit) - 1] = 0; }
+   NSColor *color = C(_ownDrag == c - _c ? VALUE : MUTED, 1);
+   drawText(t, NSMakeRect(c->r.origin.x - 3, c->r.origin.y + (mt_ui_precise_hidden() ? 80 : 73), c->r.size.width + 6, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
+   if (unit) drawText(unit, NSMakeRect(c->r.origin.x, c->r.origin.y + 86, c->r.size.width, 12), 8.5, NSFontWeightRegular, color, NSTextAlignmentCenter);
    CGContextSetAlpha(g, 1);
 }
 /* A track's cell: its number, lit for the track this editor is of, and its machine. A press brings that track's editor. */
@@ -986,9 +990,26 @@ static NSRect faderRail(const Ctl *c) {
    drawText(text, NSInsetRect(box, 2, 1), 10, NSFontWeightRegular, C(hot || dragging ? VALUE : TEXT, 1), NSTextAlignmentRight);
 }
 /* A track's level, left over right: green, amber from 6 dB under full scale, red at it. */
+- (double)stripLevel:(const Ctl *)c {
+   const double base = [self levelOf:c];
+   if (_dragCtl >= 0 && _c[_dragCtl].kind == C_FADER && _c[_dragCtl].id == c->id) return base;
+   return [self clampTo:P_LEVEL value:base + mt_ui_level_mod([self targetOf:c])];
+}
 - (void)drawMeter:(const Ctl *)c {
+   CGFloat width = c->r.size.width;
+   if (!mt_ui_precise_hidden()) {
+      char text[CLAP_NAME_SIZE];
+      mt_ui_text([self targetOf:c], P_LEVEL, [self stripLevel:c], 0, text, sizeof text);
+      char *unit = strstr(text, " (");
+      if (unit) {
+         unit += 2;
+         unit[strlen(unit) - 1] = 0;
+         width -= 54;
+         drawText(unit, NSMakeRect(NSMaxX(c->r) - 50, c->r.origin.y - 1, 50, 12), 8.5, NSFontWeightRegular, C(MUTED, 1), NSTextAlignmentRight);
+      }
+   }
    for (int ch = 0; ch < 2; ++ch) {
-      const NSRect bar = NSMakeRect(c->r.origin.x, c->r.origin.y + 6 * ch, c->r.size.width, 4);
+      const NSRect bar = NSMakeRect(c->r.origin.x, c->r.origin.y + 6 * ch, width, 4);
       const double f = _meter[c->id][ch];
       fillRound(bar, 2, C(DARK, 1));
       if (f > 0.004) fillRound(NSMakeRect(bar.origin.x, bar.origin.y, fmax(4, bar.size.width * f), 4), 2, C(f >= 0.999 ? TRIG : f > 0.889 ? LOCK : TRIGLESS, 0.9));
@@ -2403,13 +2424,15 @@ static uint64_t mixText(uint64_t h, const char *t) {
    case C_OBOX: case C_OKNOB: {
       char t[CLAP_NAME_SIZE] = "";
       const BOOL off = [self ownOff:c->id];
-      if (!off) [self ownText:c->id text:t];   /* a DEST's name comes from its PAGE and the machine */
-      return mixText(mix(mix(mix(h, mt_ui_own(_p, c->id)), off), _list == c - _c || _ownDrag == c - _c), t);
+      if (!off || c->kind == C_OKNOB) [self ownText:c->id text:t];   /* dimmed knobs have readouts too */
+      return mixText(mix(mix(mix(mix(h, mt_ui_precise_hidden()), mt_ui_own(_p, c->id)), off), _list == c - _c || _ownDrag == c - _c), t);
    }
    case C_WIN: return mix(h, _setup == c->id);
    case C_KIT: return mix(h, mt_ui_kit(_p));
    case C_ARP: return mix(mix(h, mt_ui_own(_p, SU_ARP + SU_ARP_PER * c->id + A_MODE)), _setup == W_ARP);
-   case C_METER: return mix(mix(h, (double)lround(_meter[c->id][0] * 166)), (double)lround(_meter[c->id][1] * 166));
+   case C_METER:
+      h = mix(h, mt_ui_precise_hidden() ? -1 : [self stripLevel:c]);
+      return mix(mix(h, (double)lround(_meter[c->id][0] * 166)), (double)lround(_meter[c->id][1] * 166));
    case C_CLOSE: return h;
    case C_RHYTHM:
       for (int i = 0; i < 16; ++i) h = mix(h, mt_ui_arp_step(_p, i));

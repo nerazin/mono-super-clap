@@ -30,9 +30,8 @@ are copied from the unit (the same as in Mono Extra):
 The code began as [Mono Track](https://github.com/nerazin/mono-track-clap)
 0.25.0, where each track is a plug-in of its own and the six-track one is
 called Mono Track SUPER. Mono Super goes on from there towards the whole
-instrument; Mono Track keeps its SUPER as it is. A track's editor, patterns,
-data pages and values are described in Mono Track's README and are the same
-here.
+instrument; Mono Track keeps its SUPER as it is. Mono Track's README describes the original editor, patterns and
+data pages. See [Precise values](#precise-values) for the readouts added here.
 
 ## Controls
 
@@ -349,6 +348,40 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
   loaded as a GND SIN at level 0). A kit naming a machine number the unit does not have loads that track empty.
 - The channels, ROUTING, POLY, the mutes and everything of the patterns are not the kit's, on the unit or here.
 
+### Precise values
+
+The knob keeps its original number. The second line shows what the setting
+does. For example, on SID 6581, PW at 32 reads **25.0%**, PWAD at 64 reads
+**1.35 Hz** and MFRQ at its centre reads **523 Hz**. The host shows the same
+detail in parentheses. **Hide Precise Values** in the size menu hides these
+readouts across instances. A host that supports text entry can still use
+units such as `25%`, `523 Hz`, `-12 st`, `4 hits` or `10 bits`.
+
+| Control | How to read it |
+| --- | --- |
+| SID 6581 | PW is the positive part of the pulse cycle before the PWAD sweep. It falls to zero at 64 and rises again. Typing a percentage keeps the current half of the sweep where possible. MFRQ is the internal modulation rate. PRCH takes pitch from the preceding track. |
+| VO-6 | VOC1 and VOC2 are the vowel's target formant frequencies. VOIC shows the noise share. CLEN is the extra time the selected consonant uses, CVOL its gain. A control the consonant ignores reads **unused**. |
+| DPRO WAVE | WP locates the window between two waves. WPM gives the rate of its sweep. SFRQ gives the internal sync rate rounded to whole processing blocks. |
+| DPRO BBOX | PTCH is relative to 64. STRT is the fraction of the sample skipped, up to 49.6% before rounding. RTRG counts the first hit too, with **loop** at 127. RTIM is the gap between hits. |
+| DPRO DDRW | MIX shows the share of WAV2. WID gives the two pitch offsets in cents, widest in the middle of MIX. TIME is the fade on changing waves, rounded to blocks at the current tempo. BR1 and BR2 show the effective bit depth inside each voice. |
+| GND NOIS | TUNE changes the pitch used by key tracking and the next track's PRCH. The noise source itself has no fundamental pitch. |
+| AMP PAN | The dB value is the difference between the two channel gains. At the nominal centre the right channel is about 0.1 dB louder. |
+
+ARP SPD shows one step and LEN shows a full pass through the rhythm track.
+MULTI ENV shows attack time, decay and release time to −60 dB from full
+level, and sustain gain. Decay stops at sustain. A pitch assignment's ADD
+shows its reach at full input. SPLIT KEY uses C4 for MIDI note 60.
+
+Each of the six track strips shows its LEVEL gain beside the stereo meter.
+The dB readout follows host modulation and shows the value being edited
+during a drag. Double-click the number to type a level in dB. You can also
+type units by double-clicking a value on the SYN page.
+
+Switches, wave names, intervals and ratios keep their existing labels.
+HPQ and LPQ stay in knob steps because the resonance depends on the
+moving cutoff. LFO DPTH and assignment ADD stay in steps for destinations
+other than pitch. Their effect depends on the target and its current value.
+
 ### SID 6581, the DigiPRO machines, GND GND
 
 Added in 0.15.0 from Mono Extra, whose cores they are, file for file.
@@ -362,7 +395,7 @@ Added in 0.15.0 from Mono Extra, whose cores they are, file for file.
 - **DPRO BBOX** plays one of 24 drum samples, picked by the note, with STRT, a pitch of its own (PTCH and the
   pitch's modulation; it ignores PORT and TUNE) and RTRG's retriggers.
 - **DPRO DDRW** has two voices on Digibank waves, WAV1 and WAV2, detuned by WID and mixed by MIX; a newly picked
-  wave fades in over TIME, and BR1 and BR2 clip the waves.
+  wave fades in over TIME, and BR1 and BR2 reduce the bit depth of each voice.
 - **DPRO DENS** has four voices of one Digibank wave at PCH2-4's intervals, with ENS's chorus.
 
 The knobs that are lists on the unit (SID's WAVE, MOD and MSRC, WAVE's WAVE and SYNC, the Digibank's waves by
@@ -721,6 +754,16 @@ The offscreen test checks the outline, both endpoints, a fast ramp and the retur
 in ONE. The LFO model matched emulated OS 1.32B across
 6,144 control frames with INTL off and on. Audio matched all 25,344,000 output words in
 264,000 blocks, including 12,000 in POLY. The drawing was checked offscreen only.
+
+0.26.0 adds [precise values](#precise-values) on the newer machines, the track strips and setup controls.
+The readout tests measure the oscillator phases, sync and retrigger
+counters, vowel filter coefficients, sample offsets, fade steps, detuning
+and envelope gains in the native cores. The CLAP tests check formatting,
+typed values and changes to related parameters. The editor tests check
+all 21 machines with SYN controls. GND GND has none. The audio comparison
+with emulated OS 1.32B matched all 25,344,000 output words in 264,000
+blocks. The displays were checked offscreen in AppKit. These units are
+calculated by the plug-in. They have not been measured on a physical unit.
 
 0.14.4: the arpeggiator in POLY. A key went past it there and sounded as one held note; the note handler's POLY branches
 are the OS's now: an arpeggiator takes the keys and the sequencer's notes first, and the poly track's own plays into the
