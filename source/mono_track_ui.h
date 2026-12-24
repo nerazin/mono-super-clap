@@ -179,6 +179,7 @@ void mt_ui_own_begin(const clap_plugin_t *p, int k);   /* as mt_ui_begin, mt_ui_
 void mt_ui_own_set(const clap_plugin_t *p, int k, int v);
 void mt_ui_own_end(const clap_plugin_t *p, int k);
 void mt_ui_own_text(const clap_plugin_t *p, int k, int v, char *out, uint32_t cap);   /* a joystick row's DEST by its parameter's name */
+bool mt_ui_own_value(const clap_plugin_t *p, int k, const char *text, double *v);
 void mt_ui_meter(const clap_plugin_t *p, float peak[SU_TRACKS][2]);
 /* The shown pattern's arpeggiator of this track: its rhythm and offset track, 16 steps. -1: the step rests; else its offset + 64. */
 int mt_ui_arp_step(const clap_plugin_t *p, int i);

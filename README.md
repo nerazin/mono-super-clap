@@ -221,11 +221,23 @@ Windows open over the LFO page, as VEL's and KEY's do, and close by their cross,
 - **TRIG**: the six tracks' TRIG POS, PORTAMENTO and the three LEGATO switches (the unit's KIT > TRIG).
 - **MULTI TRIG**: MULTI ENV's ATK, DEC, SUS and REL, the split's key and track, the channel and the mode.
 
-JOY's and ARP's windows are one track's: they stay open when another track's cell is clicked, and show that
-track's. A value in a box is a list's entry (a press opens the list), one of two (a click takes the other), or a
-number (dragged up and down, or scrolled; a double-click is its default). A dial turns on its dial alone, as a
-track's knob; a double-click is its default. Each change is told to the host as a knob's, so it can be undone and
-recorded as automation. These own controls take no locks, no modulation and no typed values.
+JOY and ARP stay open when you select another track and show its settings.
+Click a list to open it or a switch to toggle it. Drag a dial or a numeric box
+up and down, or scroll over it, to change the value.
+
+**Type a setup value (0.29.1).** Double-click either line below a dial in JOY,
+ARP, TRANSPOSE or MULTI TRIG, or double-click the SWING or track TRANSPOSE number.
+Type the displayed value or a compatible unit. Examples include `C#4` for SPLIT KEY,
+`-24.1 dB` for MULTI ENV SUS, `1/8T` for ARP SPD, `-1 oct` for TRANSPOSE and
+`67%` for SWING. For JOY, type a page such as `AMP` and a destination on that
+page such as `VOL`. DEST also accepts a position from 1 to 8.
+
+- **Return** or **Tab** accepts the edit. Invalid text stays selected so you can correct it.
+  **Esc** cancels. Clicking elsewhere accepts valid text and discards invalid text.
+- **Double-click the dial** to reset it. **Option-double-click** resets the SWING
+  and track TRANSPOSE boxes.
+- Each change sends one gesture to the host for undo and automation in the active range.
+  These setup controls take no step locks or host modulation.
 
 **Keep trigs selected with Space.** With KEYBOARD CAPTURE on, hold one or more trig keys (`1–8` or `Q W E R T Y U I`),
 tap **Space**, then release the keys. A dashed ring marks each selected pad. Use the arrows to transpose the
@@ -889,6 +901,14 @@ all 21 machines with SYN controls. GND GND has none. The audio comparison
 with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
+
+0.29.1 adds text entry for setup dials and numeric boxes. Offscreen AppKit tests
+cover both readout lines, typed units, invalid input, cancel, reset, held steps,
+state recall and gestures on the Normal and Extended automation lanes. I checked
+entry at 50%, 100%, 150% and 200% with precise values shown and hidden.
+The DSP and state format are unchanged. In Normal, all 25,344,000 output words
+in 264,000 blocks matched emulated OS 1.32B, including POLY. I have not tried
+this build in Bitwig.
 
 0.29.0 stores [both ranges](#extended-ranges-experimental). The CLAP tests
 send automation and modulation to the inactive mode and compare the audio

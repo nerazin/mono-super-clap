@@ -1682,6 +1682,7 @@ static bool su_params_to_text(const clap_plugin_t *p, clap_id id, double v, char
 }
 static bool su_params_from_text(const clap_plugin_t *p, clap_id id, const char *text, double *v) {
    const Super *u = p->plugin_data;
+   const clap_id original = id;
    const int slot = su_decode(u, &id);
    if (slot < 0) return false;
    if (!text || !v) return false;
@@ -1710,18 +1711,37 @@ static bool su_params_from_text(const clap_plugin_t *p, clap_id id, const char *
       }
       char *end;
       double x = strtod(text, &end);
+      if (end == text || !isfinite(x)) return false;
+      while (*end == ' ') ++end;
+      if (k == SU_SWING && *end == '%') ++end;
+      if (k >= SU_TR && k < SU_TR_SCALE) {
+         if (!strcasecmp(end, "st")) end += 2;
+         else if (!strcasecmp(end, "oct")) { x *= 12; end += 3; }
+      }
+      if (su_arp(k) == A_RNGE && !strcasecmp(end, "oct")) end += 3;
       if (k == SU_SWING && wide_knobs(&u->track[0]->knobs[slot])) x = (x - 20) / 2;
       else if (su_arp(k) == A_SPD || su_arp(k) == A_LEN) x = su_arp_index(u, slot, k, x);
       else x += su_signed(k) ? 64 : k == SU_SWING ? -50 : su_plus1(k) ? -1 : 0;
-      if (end == text || !isfinite(x) || x < 0 || x > su_hi(k)) return false;
-      /* Accept the full display string. A rejected unit must not become a raw number. */
+      if (x < 0 || x > su_hi(k)) return false;
+      /* Accept the full display string, but never silently take the numeric prefix of a typo. */
       while (*end == ' ') ++end;
-      if ((kind || su_plus1(k)) && *end && *end != '(' && !(su_arp(k) == A_RNGE && !strcasecmp(end, "oct"))) return false;
+      if (*end) {
+         char display[CLAP_NAME_SIZE];
+         if (*end != '(' || !su_params_to_text(p, original, x, display, sizeof display) || strcasecmp(display, text)) return false;
+      }
       *v = lrint(x);
       return true;
    }
    for (int i = 0; i <= (int)su_hi(k); ++i)
       if (!strcasecmp(text, su_name(k, i))) { *v = i; return true; }
+   /* JOY DEST has a stable number in the host and a name on the current page in the editor. */
+   const int j = su_joy(k);
+   if (j >= 0 && j < SU_JOY_MIRR && j % 3 == 1 && strcmp(text, "-")) {
+      const int m = u->track[(k - SU_JOY) / SU_JOY_PER]->knobs[slot].machine;
+      const int page = (int)lrint(su_at(u, slot, k - 1));
+      for (int i = 0; i < 8; ++i)
+         if (!strcasecmp(text, dest_name(m, page, i))) { *v = i; return true; }
+   }
    return false;
 }
 static void su_params_flush(const clap_plugin_t *p, const clap_input_events_t *in, const clap_output_events_t *out) {
@@ -2398,6 +2418,12 @@ void mt_ui_own_text(const clap_plugin_t *p, int k, int v, char *out, uint32_t ca
    if (j >= 0 && j < SU_JOY_MIRR && j % 3 == 1)   /* DEST: named by the track's machine and the row's PAGE */
       text_of(knobs(u->track[(k - SU_JOY) / SU_JOY_PER]), P_ASSIGN + 1, v, su_value(u, k - 1), out, cap);
    else su_params_to_text(&u->plugin, (clap_id)(su_offset(u, su_slot(u)) + SU_OWN + k), v, out, cap);
+}
+bool mt_ui_own_value(const clap_plugin_t *p, int k, const char *text, double *v) {
+   const Plugin *s = p->plugin_data;
+   const Super *u = s->super;
+   return u && k >= 0 && k < SU_PARAMS &&
+          su_params_from_text(&u->plugin, (clap_id)(su_offset(u, su_slot(u)) + SU_OWN + k), text, v);
 }
 void mt_ui_meter(const clap_plugin_t *p, float peak[SU_TRACKS][2]) {
    const Plugin *s = p->plugin_data;

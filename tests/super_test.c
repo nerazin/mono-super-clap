@@ -701,6 +701,11 @@ int main(int argc, char **argv) {
       double v = -1;
       CHECK(pa->value_to_text(p, OWN + SPLIT_KEY, 60, t, sizeof t) && !strcmp(t, "60 (C4)"), "split: %s", t);
       CHECK(pa->text_to_value(p, OWN + SPLIT_KEY, "C#4", &v) && v == 61, "split typed: %g", v);
+      CHECK(!pa->text_to_value(p, OWN + SPLIT_KEY, "60xyz", &v) && !pa->text_to_value(p, OWN + SPLIT_KEY, "G#9", &v), "invalid split key");
+      CHECK(pa->text_to_value(p, OWN + TR, "-1 oct", &v) && v == 52 &&
+            pa->text_to_value(p, OWN + TR_TRACK + 5, "+7 st", &v) && v == 71, "typed transpose: %g", v);
+      CHECK(!pa->text_to_value(p, OWN + TR, "1/2", &v) && !pa->text_to_value(p, OWN + TR_TRACK, "+64", &v) &&
+            !pa->text_to_value(p, OWN + SWING, "60 ms", &v) && !pa->text_to_value(p, OWN + ARP + 3, "2 oct", &v), "invalid number or unit");
       CHECK(pa->value_to_text(p, OWN + MENV_ATK, 0, t, sizeof t) && !strcmp(t, "0 (0.73 ms)"), "attack: %s", t);
       CHECK(pa->value_to_text(p, OWN + MENV_SUS, 64, t, sizeof t) && !strcmp(t, "64 (−24.1 dB)"), "sustain: %s", t);
       CHECK(pa->text_to_value(p, OWN + MENV_SUS, "-24.1 dB", &v) && v == 64, "sustain typed: %g", v);
@@ -714,8 +719,13 @@ int main(int argc, char **argv) {
       CHECK(pa->value_to_text(p, OWN + ARP + 5, 7, t, sizeof t) && !strcmp(t, "8 (1 bar)"), "ARP LEN at SPD 12: %s", t);
       CHECK(pa->text_to_value(p, OWN + ARP + 5, "1/2", &v) && v == 3, "ARP LEN typed: %g", v);
       CHECK(pa->value_to_text(p, OWN + JOY + 2, 127, t, sizeof t) && !strcmp(t, "+63 (+2.01 st)"), "JOY pitch: %s", t);
+      CHECK(pa->text_to_value(p, OWN + JOY + 1, "7/12", &v) && v == 2, "JOY pitch destination: %g", v);
+      CHECK(pa->text_to_value(p, OWN + JOY + 2, "+2.01 st", &v) && v == 127, "JOY pitch typed: %g", v);
       set(p, OWN + JOY, 1);
       CHECK(pa->value_to_text(p, OWN + JOY + 2, 127, t, sizeof t) && !strcmp(t, "+63"), "JOY off pitch: %s", t);
+      CHECK(pa->text_to_value(p, OWN + JOY + 1, "subx", &v) && v == 4 && !pa->text_to_value(p, OWN + JOY + 1, "-", &v) &&
+            !pa->text_to_value(p, OWN + JOY + 2, "2 st", &v), "JOY saw destination or ADD");
+      CHECK(!pa->text_to_value(p, 2048 + OWN + JOY + 1, "subx", &v), "JOY destination crossed modes");
       done(p);
    }
    {  /* a note's channel is its track; the outputs */

@@ -348,6 +348,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    uint64_t _listSteps; /* or the locks of these steps, held when it opened, */
    NSRect _listBox;     /* where it is */
    NSTextField *_field; /* a value being typed: for control _fieldCtl, parameter _fieldId, */
+   NSString *_ownInitial;   /* leaving an untouched setup field must not undo automation */
    int _fieldCtl, _fieldId;
    uint64_t _fieldSteps;   /* or the locks of these steps, held when it opened */
    double _lenValue;    /* LEN's drag or scroll, between whole steps */
@@ -905,6 +906,10 @@ static BOOL ownSigned(int k) {
    return NO;
 }
 - (void)ownText:(int)k text:(char *)t { mt_ui_own_text(_p, k, mt_ui_own(_p, k), t, CLAP_NAME_SIZE); }
+/* The other boxes open a list or switch between two choices on the first click. */
+static BOOL ownField(const Ctl *c) {
+   return c->kind == C_OKNOB || (c->kind == C_OBOX && (c->id == SU_SWING || (c->id >= SU_TR_TRACK && c->id < SU_TR_SCALE)));
+}
 - (void)drawOwnSwitch:(const Ctl *)c {
    const BOOL on = mt_ui_own(_p, c->id) != 0, mute = c->id >= SU_MUTE && c->id < SU_MUTE + SU_TRACKS;
    if (on) fillRound(c->r, 4, C(mute ? LOCK : VALUE, 1));   /* a mute is amber: the track is silent */
@@ -915,16 +920,17 @@ static BOOL ownSigned(int k) {
 /* A value in a box: a list's entry (a press opens the list, as a menu), one of two (a click takes the other), or a number (dragged). */
 - (void)drawOwnBox:(const Ctl *)c index:(int)i {
    const int k = c->id;
-   const BOOL off = [self ownOff:k], open = _list == i || _ownDrag == i, lit = k == SU_POLY && mt_ui_own(_p, k);   /* POLY on changes what all six do */
+   const BOOL off = [self ownOff:k], open = _list == i || _ownDrag == i || _hover == i, lit = k == SU_POLY && mt_ui_own(_p, k);   /* POLY on changes what all six do */
    if (c->label) drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y - 15, c->r.size.width, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   if (_fieldCtl == i) return;
    if (lit) fillRound(c->r, 4, C(VALUE, 1));
    else strokeRound(c->r, 4, 1, off ? C(LINE, 1) : C(open ? VALUE : MUTED, open ? 1 : 0.8));
    char t[CLAP_NAME_SIZE] = "\u2014";
    if (!off) [self ownText:k text:t];
    drawText(t, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 7, c->r.size.width, 14), 10.5, NSFontWeightSemibold,
-            off ? C(MUTED, 0.5) : lit ? C(DARK, 1) : C(TEXT, 0.9), NSTextAlignmentCenter);
+            off ? C(MUTED, 0.5) : lit ? C(DARK, 1) : _hover == i ? C(VALUE, 1) : C(TEXT, 0.9), NSTextAlignmentCenter);
 }
-/* A dial, as a track's knob without what only a track's has: locks, the host's modulation, a typed value. */
+/* A setup dial has no locks or host modulation. */
 - (void)drawOwnKnob:(const Ctl *)c context:(CGContextRef)g {
    const int k = c->id, hi = mt_ui_own_hi(_p, k);
    const CGPoint o = CGPointMake(NSMidX(c->r), c->r.origin.y + 50);
@@ -940,11 +946,14 @@ static BOOL ownSigned(int k) {
    CGContextMoveToPoint(g, o.x + 5 * cos(a), o.y + 5 * sin(a));
    CGContextAddLineToPoint(g, o.x + (r - 3) * cos(a), o.y + (r - 3) * sin(a));
    CGContextStrokePath(g);
+   if (_fieldCtl == c - _c) { CGContextSetAlpha(g, 1); return; }
    char t[CLAP_NAME_SIZE];
    [self ownText:k text:t];
    char *unit = strstr(t, " (");
    if (unit) { *unit = 0; unit += 2; unit[strlen(unit) - 1] = 0; }
-   NSColor *color = C(_ownDrag == c - _c ? VALUE : MUTED, 1);
+   const BOOL hot = _hover == c - _c && ![self ownOff:k];
+   if (hot) fillRound([self valueBox:c], 3, C(MUTED, 0.3));
+   NSColor *color = C(hot || _ownDrag == c - _c ? VALUE : MUTED, 1);
    drawText(t, NSMakeRect(c->r.origin.x - 3, c->r.origin.y + (mt_ui_precise_hidden() ? 80 : 73), c->r.size.width + 6, 14), 10, NSFontWeightRegular, color, NSTextAlignmentCenter);
    if (unit) drawText(unit, NSMakeRect(c->r.origin.x, c->r.origin.y + 86, c->r.size.width, 12), 8.5, NSFontWeightRegular, color, NSTextAlignmentCenter);
    CGContextSetAlpha(g, 1);
@@ -1631,6 +1640,11 @@ static NSRect faderRail(const Ctl *c) {
 }
 /* The value's text, hugged: lit under the mouse. */
 - (NSRect)valueBox:(const Ctl *)c {
+   if (c->kind == C_OBOX) return c->r;
+   if (c->kind == C_OKNOB) {
+      const BOOL hide = mt_ui_precise_hidden();
+      return NSMakeRect(c->r.origin.x + 1, c->r.origin.y + (hide ? 79 : 73), c->r.size.width - 2, hide ? 16 : 25);
+   }
    if (c->kind == C_FADER) return NSMakeRect(NSMaxX(c->r) - 35, NSMidY(c->r) - 8, 35, 16);
    static CGFloat cw;   /* the monospaced font's advance */
    if (!cw) {
@@ -1656,9 +1670,12 @@ static NSRect faderRail(const Ctl *c) {
    return c->kind == C_SLIDER || c->kind == C_FADER ? b : NSMakeRect(c->r.origin.x, b.origin.y, c->r.size.width, b.size.height);
 }
 - (int)valueHit:(NSPoint)pt {
-   for (int i = 0; i < _n; ++i)
-      if ((_c[i].kind == C_KNOB || _c[i].kind == C_SLIDER || _c[i].kind == C_FADER) && [self reaches:&_c[i]] && !mt_ui_unused(_p, [self paramOf:&_c[i]])
-          && NSPointInRect(pt, [self valueArea:&_c[i]])) return i;
+   for (int i = 0; i < _n; ++i) {
+      const Ctl *c = &_c[i];
+      const BOOL own = ownField(c);
+      if (!own && c->kind != C_KNOB && c->kind != C_SLIDER && c->kind != C_FADER) continue;
+      if ([self reaches:c] && (own || !mt_ui_unused(_p, [self paramOf:c])) && NSPointInRect(pt, [self valueArea:c])) return i;
+   }
    return -1;
 }
 - (void)setHover:(int)i {
@@ -1700,23 +1717,29 @@ static NSRect faderRail(const Ctl *c) {
 - (void)openField:(int)i {
    const Ctl *c = &_c[i];
    const int ident = [self paramOf:c];
+   const BOOL own = ownField(c);
    char t[CLAP_NAME_SIZE] = "";
-   const double v = c->kind == C_FADER ? [self levelOf:c] : [self turns:ident] ? [self sounding:ident] : [self shown:ident];
-   _params->value_to_text([self targetOf:c], (clap_id)ident, v, t, sizeof t);
-   char *unit = mt_ui_precise(_p, ident) ? strstr(t, " (") : NULL;
+   if (own) [self ownText:ident text:t];
+   else {
+      const double v = c->kind == C_FADER ? [self levelOf:c] : [self turns:ident] ? [self sounding:ident] : [self shown:ident];
+      _params->value_to_text([self targetOf:c], (clap_id)ident, v, t, sizeof t);
+   }
+   char *unit = own || mt_ui_precise(_p, ident) ? strstr(t, " (") : NULL;
    if (unit) *unit = 0;   /* a precise value typed replaces it, so it has none */
    [self endScroll];
    const unsigned h = [self held];
    _fieldCtl = i;
    _fieldId = ident;
-   _fieldSteps = ident < UI_LOCKS ? [self heldSteps] : 0;
+   _fieldSteps = !own && ident < UI_LOCKS ? [self heldSteps] : 0;
    _edited |= h;   /* a key let go while typing is no tap */
    const NSRect box = [self valueBox:c];
-   const CGFloat w = fmax(box.size.width + 8, c->kind == C_KNOB ? c->r.size.width : 64);
+   const BOOL center = own || c->kind == C_KNOB;
+   const CGFloat w = own ? fmax(c->r.size.width, 60) : fmax(box.size.width + 8, center ? c->r.size.width : 64);
    NSTextField *f = [NSTextField textFieldWithString:[NSString stringWithUTF8String:t]];
-   f.frame = NSMakeRect(c->kind == C_KNOB ? NSMidX(box) - w / 2 : NSMaxX(box) - w, box.origin.y, w, 17);
+   _ownInitial = own ? f.stringValue : nil;
+   f.frame = NSMakeRect(center ? NSMidX(box) - w / 2 : NSMaxX(box) - w, own ? floor(NSMidY(box) - 8) : box.origin.y, w, 17);
    f.font = mono(10, NSFontWeightRegular);
-   f.alignment = c->kind == C_KNOB ? NSTextAlignmentCenter : NSTextAlignmentRight;
+   f.alignment = center ? NSTextAlignmentCenter : NSTextAlignmentRight;
    f.bezeled = f.bordered = NO;
    f.drawsBackground = YES;
    f.backgroundColor = C(DARK, 1);
@@ -1731,6 +1754,7 @@ static NSRect faderRail(const Ctl *c) {
    f.delegate = self;
    [self setHover:-1];
    _field = f;
+   if (own) [self setNeedsDisplayInRect:c->r];
    [self addSubview:f];
    [self.window makeKeyWindow];
    [self.window makeFirstResponder:f];
@@ -1845,16 +1869,26 @@ static const CGFloat kListRow = 18, kSynOnlyWidth = 94;
 - (void)closeField:(int)how {
    NSTextField *f = _field;
    if (!f) return;
+   const BOOL own = _ownInitial != nil;
+   NSString *input = f.stringValue;
+   if (own) {
+      input = [input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+      if ([input isEqualToString:_ownInitial] || [self ownOff:_fieldId]) how = 0;
+   }
    double v = 0;
    int spd = 0, mult = 0;
    const int step = _fieldSteps ? __builtin_ctzll(_fieldSteps) : -1;
-   const char *typed = f.stringValue.UTF8String;
-   const BOOL cycle = how && isSpeed(_fieldId) && mt_ui_cycle_from(_p, typed, [self multOf:_fieldId step:step], &spd, &mult);
+   const char *typed = input.UTF8String;
+   const BOOL cycle = how && !own && isSpeed(_fieldId) && mt_ui_cycle_from(_p, typed, [self multOf:_fieldId step:step], &spd, &mult);
    if (cycle) v = spd;
-   const BOOL ok = cycle || (how && mt_ui_value(_p, _fieldId, typed, [self beside:_fieldId step:step], &v));
+   const BOOL ok = cycle || (how && (own ? mt_ui_own_value(_p, _fieldId, typed, &v)
+                                       : mt_ui_value(_p, _fieldId, typed, [self beside:_fieldId step:step], &v)));
    if (how == 1 && !ok) { NSBeep(); [f.currentEditor selectAll:nil]; return; }   /* selectText: would end the editing */
    _field = nil;   /* first: giving up the focus below ends the editing, which calls back here */
-   if (ok && _fieldSteps) {
+   _ownInitial = nil;
+   if (ok && own) {
+      if (v != mt_ui_own(_p, _fieldId)) mt_ui_own_set(_p, _fieldId, (int)lrint(v));
+   } else if (ok && _fieldSteps) {
       const int8_t x = (int8_t)lrint([self clampTo:_fieldId value:v]);
       MtPattern *q = [self pat];
       for (int t = 0; t < UI_STEPS; ++t)
@@ -2865,6 +2899,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
 /* A state loaded meanwhile stays as it is: what a pin would put back is the old one's. */
 - (void)loaded {
    [self closeList];
+   if (_ownInitial) [self closeField:0];
    if (_pin >= 0) [self letGoPin];
 }
 /* A right-click on a pin takes it without a button held. The next one puts it back, anywhere, or takes another pin instead. */
@@ -3171,10 +3206,19 @@ static uint64_t mixText(uint64_t h, const char *t) {
    }
    case C_KIT: [self openKit:c]; return;   /* the editor may be gone */
    case C_OSW: mt_ui_own_set(_p, c->id, !mt_ui_own(_p, c->id)); break;
-   case C_OBOX: case C_OKNOB:   /* a dial and a number start at their default by a double-click; a box of a list opens it, as a menu: held and let go on a line, it picks it */
+   case C_OBOX: case C_OKNOB:
       [self endOwnScroll];
-      if (c->kind == C_OBOX && mt_ui_own_hi(_p, c->id) >= 2 && mt_ui_own_hi(_p, c->id) <= 24) { [self openOwnList:i]; _listPress = YES; _listAt = pt; break; }
-      if (e.clickCount == 2 && (c->kind == C_OKNOB || mt_ui_own_hi(_p, c->id) > 24)) { mt_ui_own_set(_p, c->id, mt_ui_own_def(_p, c->id)); break; }
+      if (ownField(c)) {
+         const BOOL dial = c->kind == C_OKNOB && NSPointInRect(pt, [self boxOf:c]);
+         if (e.clickCount == 2) {
+            if (dial || (c->kind == C_OBOX && (e.modifierFlags & NSEventModifierFlagOption))) mt_ui_own_set(_p, c->id, mt_ui_own_def(_p, c->id));
+            else [self openField:i];
+            return;
+         }
+         if (c->kind == C_OKNOB && !dial) return;   /* the readout never starts a drag */
+      } else if (mt_ui_own_hi(_p, c->id) > 1) {
+         [self openOwnList:i]; _listPress = YES; _listAt = pt; break;
+      }
       _ownDrag = i;
       _ownMoved = NO;
       _ownValue = mt_ui_own(_p, c->id);

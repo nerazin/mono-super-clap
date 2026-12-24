@@ -2399,6 +2399,40 @@ int main(int argc, char **argv) {
     * of machines; EDIT TRACK and MACHINE from the host do the same. */
    {
       enum { OWN = 6 * 256, EDIT = OWN + 31 };
+      /* 0.29.1: go through AppKit's field editor and check the gesture the host receives. */
+      NSTextField *(^setupField)(void) = ^{ return (NSTextField *)[V valueForKey:@"_field"]; };
+      void (^enterText)(NSString *, SEL) = ^(NSString *text, SEL command) {
+         NSTextView *ed = (NSTextView *)setupField().currentEditor;
+         CHECK(ed && ed == W.firstResponder, "no active field for %s", text.UTF8String);
+         [ed selectAll:nil];
+         [ed insertText:text replacementRange:ed.selectedRange];
+         if (command) [ed doCommandBySelector:command];
+         pump();
+      };
+      void (^typeSetup)(CGFloat, CGFloat, int, NSString *, double) = ^(CGFloat x, CGFloat y, int id, NSString *text, double want) {
+         flush();
+         begins = values = ends = 0;
+         const double old = val(id);
+         dbl(x, y);
+         CHECK(setupField() && val(id) == old && ![[V valueForKey:@"_fieldSteps"] unsignedLongLongValue],
+               "opening %d reset it or took a lock", id);
+         CHECK(NSEqualRanges(setupField().currentEditor.selectedRange, NSMakeRange(0, setupField().stringValue.length)),
+               "initial text not selected on %d", id);
+         enterText(text, @selector(insertNewline:));
+         flush();
+         CHECK(!setupField() && val(id) == want && begins == 1 && values == 1 && ends == 1 &&
+               gestureStart == id && editedParam == id && gestureEnd == id,
+               "typed %s for %d: %g, gesture %u %u %u (%d %d %d)", text.UTF8String, id, val(id),
+               gestureStart, editedParam, gestureEnd, begins, values, ends);
+      };
+      void (^resetBox)(CGFloat, CGFloat) = ^(CGFloat x, CGFloat y) {
+         for (int n = 1; n <= 2; ++n) {
+            mouse(NSEventTypeLeftMouseDown, x, y, NSEventModifierFlagOption, n);
+            mouse(NSEventTypeLeftMouseUp, x, y, NSEventModifierFlagOption, n);
+         }
+         pump();
+         CHECK(!setupField(), "Option-double-click opened a field");
+      };
       CGFloat (^sx)(int) = ^CGFloat(int t) { return 16 + 188 * t; };   /* the six tracks' band under the pads (0.16.0): a track's cell */
       const CGFloat sy = 440;
       P = f->create_plugin(f, &host, "works.reconstruction.monosuper");
@@ -2901,14 +2935,27 @@ int main(int argc, char **argv) {
          CHECK(own(SU_POLY) == 1, "POLY on");
          click(1228 + 58, sy + 16 + 48);
          CHECK(own(SU_POLY) == 0 && own(SU_PAT_LINK) == 1, "and off");
-         /* SWING beside the lanes: a number, dragged; a double-click is none again */
+         /* SWING beside the lanes: drag, type, or Option-double-click to reset. */
          flush();
          begins = values = ends = 0;
          drag(1136 + 38, 408, -100);
          flush();
          CHECK(own(SU_SWING) == 15 && begins == 1 && ends == 1 && values >= 1, "SWING dragged: %g, %d begins, %d ends", own(SU_SWING), begins, ends);
-         dbl(1136 + 38, 408);
-         CHECK(own(SU_SWING) == 0 && listOn() < 0, "a double-click: %g", own(SU_SWING));
+         typeSetup(1174, 408, OWN + SU_SWING, @"71%", 21);
+         begins = values = ends = 0;
+         dbl(1174, 408);
+         CHECK([setupField().stringValue isEqualToString:@"71%"], "SWING field");
+         enterText(@"62 junk", @selector(insertNewline:));
+         CHECK(setupField() && own(SU_SWING) == 21, "bad SWING accepted");
+         enterText(@"67", @selector(cancelOperation:));
+         CHECK(!setupField() && own(SU_SWING) == 21, "Esc changed SWING");
+         dbl(1174, 408);
+         setp(OWN + SU_SWING, 12);
+         click(10, 300);
+         flush();
+         CHECK(!setupField() && own(SU_SWING) == 12 && !begins && !values && !ends, "cancel or untouched field overwrote automation");
+         resetBox(1174, 408);
+         CHECK(own(SU_SWING) == 0 && listOn() < 0, "SWING reset: %g", own(SU_SWING));
          /* ARP: this track's arpeggiator in a window; a dial turns on its dial alone, as a track's knob */
          const int arp = SU_ARP + SU_ARP_PER * 2;
          const CGFloat ax = 1214 - 686, ay = 12;   /* 254 wide before the rhythm and offset track (0.17.0) */
@@ -2925,6 +2972,17 @@ int main(int argc, char **argv) {
          CHECK(own(arp + A_SPD) == 5 + 19 && begins == 1 && ends == 1, "SPD by its dial, one gesture: %g, %d begins, %d ends", own(arp + A_SPD), begins, ends);
          dbl(ax + 12 + 27, ay + 82 + 50);
          CHECK(own(arp + A_SPD) == 5, "a double-click on the dial: its default, %g", own(arp + A_SPD));
+         const CGFloat av = ay + 82 + 80;
+         const NSRect readout = NSMakeRect(ax + 12, av - 7, 54, 25);
+         const uint64_t normal = rectHash(readout);
+         [V mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:at(ax + 39, av + 12)
+            modifierFlags:0 timestamp:0 windowNumber:W.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0]];
+         CHECK(rectHash(readout) != normal, "hover over ARP's second line did not light it");
+         typeSetup(ax + 39, av + 12, OWN + arp + A_SPD, @"1/8", 11);
+         typeSetup(ax + 39 + 58, av, OWN + arp + A_RNGE, @"3 oct", 2);
+         typeSetup(ax + 39 + 116, av, OWN + arp + A_OJMP, @"11", 11);
+         typeSetup(ax + 39 + 174, av, OWN + arp + A_LEN, @"1/2", 3);
+         for (int k = 0; k < 4; ++k) dbl(ax + 39 + 58 * k, ay + 82 + 50);
          click(ax + 12 + 54, ay + 52 + 11);
          CHECK(listOn() >= 0 && listBox().size.height == 4 * 18 && NSMinY(listBox()) > ay + 52, "MODE's list, drawn over the window");
          {  /* the list is on top: its place is not the window's ground */
@@ -3007,7 +3065,10 @@ int main(int argc, char **argv) {
          shot(dir, "37_super_transpose");
          drag(nx + 40 + 38, 12 + 54 + 32 + 11, -20);
          CHECK(own(SU_TR_TRACK + 1) == 64 + 13, "track 2 up 13: %g", own(SU_TR_TRACK + 1));
-         dbl(nx + 40 + 38, 12 + 54 + 32 + 11);
+         typeSetup(nx + 78, 109, OWN + SU_TR_TRACK + 1, @"-12", 52);
+         resetBox(nx + 78, 109);
+         typeSetup(nx + 289, 178, OWN + SU_TR, @"+1 oct", 76);
+         dbl(nx + 289, 148);
          drag(nx + 262 + 27, 12 + 86 + 50, 20);
          CHECK(own(SU_TR_TRACK + 1) == 64 && own(SU_TR) == 64 - 13, "the pattern down 13: %g", own(SU_TR));
          dbl(nx + 262 + 27, 12 + 86 + 50);
@@ -3028,6 +3089,33 @@ int main(int argc, char **argv) {
          pump();
          flush();
          CHECK(ends == 1, "the scroll's gesture ended once it rested: %d", ends);
+         /* The small setup ids overlap lockable track ids. No held step takes a setup value. */
+         click(1312, 420);
+         right(padx(1), PADY);
+         click(1312, 420);
+         const int lock = heard(1, SU_SPLIT_KEY);
+         CHECK([[V valueForKey:@"_heldLatch"] unsignedIntValue] & 2, "step not held");
+         const CGFloat keyX = mx + 39 + 4 * 55;
+         typeSetup(keyX, 154, OWN + SU_SPLIT_KEY, @"C#4", 61);
+         CHECK(heard(1, SU_SPLIT_KEY) == lock && own(SU_SPLIT_KEY) == 61, "SPLIT KEY edited a lock");
+         dbl(keyX, 142);
+         CHECK([setupField().stringValue isEqualToString:@"61"], "expected primary value");
+         enterText(@"D4", NULL);
+         shot(dir, "38_super_typing");
+         click(mx + 110, 50);
+         CHECK(own(SU_SPLIT_KEY) == 62 && !setupField(), "click away lost D4");
+         dbl(keyX, 112);
+         typeSetup(mx + 39, 142, OWN + SU_MENV, @"0.73 ms", 0);
+         typeSetup(mx + 39 + 110, 142, OWN + SU_MENV + 2, @"-24.1 dB", 64);
+         dbl(mx + 39 + 110, 112);
+         dbl(mx + 39 + 55, 142);
+         enterText(@"45", @selector(insertTab:));
+         CHECK(own(SU_MENV + 1) == 45 && !setupField(), "Tab did not accept DEC");
+         dbl(mx + 39 + 55, 112);
+         typeSetup(mx + 39 + 165, 142, OWN + SU_MENV + 3, @"32", 32);
+         typeSetup(mx + 39 + 165, 142, OWN + SU_MENV + 3, @"holds", 127);
+         click(1312, 420);
+         right(padx(1), PADY);
          setp(OWN + SU_MENV, 0);
          /* JOY: the stick's four ways; with MIRR, JOY L is JOY R's and its dials are still */
          const CGFloat jx = 1214 - 696;
@@ -3037,6 +3125,18 @@ int main(int argc, char **argv) {
          shot(dir, "39_super_joy");
          drag(jx + 12 + 170 + 27, 12 + 50 + 50, -40);
          CHECK(own(joy + SU_JOY_MIRR) == 1 && own(joy + 6) == 0, "JOY L's PAGE turned with MIRR on: %g", own(joy + 6));
+         dbl(jx + 39 + 170, 142);
+         CHECK(!setupField(), "mirrored JOY L opened a field");
+         typeSetup(jx + 39, 240, OWN + joy + 3, @"syn", 1);
+         typeSetup(jx + 93, 240, OWN + joy + 4, @"wid", 5);   /* track 3's PHASER */
+         typeSetup(jx + 147, 240, OWN + joy + 5, @"-9", 55);
+         dbl(jx + 93, 240);
+         CHECK([setupField().stringValue isEqualToString:@"WID"], "expected PHASER DEST name");
+         enterText(@"1/12", @selector(insertNewline:));
+         CHECK(setupField() && own(joy + 4) == 5, "pitch range taken on SYN");
+         enterText(@"2", @selector(insertNewline:));
+         CHECK(!setupField() && own(joy + 4) == 1, "JOY DEST by number");
+         for (int k = 0; k < 3; ++k) dbl(jx + 39 + 54 * k, 210);
          const uint64_t mirrored = rectHash(NSMakeRect(jx + 12 + 170, 12 + 32, 162, 16));
          click(jx + 250 + 40, 12 + 15);
          CHECK(own(joy + SU_JOY_MIRR) == 0 && rectHash(NSMakeRect(jx + 12 + 170, 12 + 32, 162, 16)) != mirrored, "MIRR R/L off, and the heading says so");
@@ -3490,7 +3590,8 @@ int main(int argc, char **argv) {
                click(1332, SETUP_Y);
                click(1246, 396);
                CHECK([[V valueForKey:@"_setup"] intValue] == 6, "extended ARP window");
-               setp(X+OWN + SU_ARP + A_LEN, 15);
+               typeSetup(741, 174, X + OWN + SU_ARP + A_LEN, @"64", 15);
+               CHECK(val(OWN + SU_ARP + A_LEN) == 15, "typed ARP length changed Normal");
                click(1154, 71);
                CHECK([[V valueForKey:@"_arpPage"] intValue] == 3, "rhythm page four");
                click(1190, 131);
@@ -3501,12 +3602,18 @@ int main(int argc, char **argv) {
                for (int k = 0; k < 128; ++k) if (extra[24 + k*6*48 + 47] == 71) ++changed;
                CHECK(changed == 1, "step 64 not edited exactly once, got %d", changed);
                click(1246, 396);
+               typeSetup(1174, 408, X + OWN + SU_SWING, @"24%", 2);
+               CHECK(val(OWN + SU_SWING) == 0, "typed SWING changed Normal");
+               resetBox(1174, 408);
+               CHECK(val(X + OWN + SU_SWING) == 15, "extended SWING did not reset to 50%%");
                NSMenu *bend = [V valueForKey:@"bendMenu"];
                NSMenuItem *preset = [bend itemWithTag:5];
                [NSApp sendAction:preset.action to:preset.target from:preset];
                CHECK(val(X+OWN + SU_JOY + 1) == 2 && val(X+OWN + SU_JOY + 2) == 109 && val(X+OWN + SU_JOY + 8) == 19, "five semitone bend");
+               dbl(1174, 408);
+               enterText(@"76%", NULL);
                restoreSuper(edited);
-               CHECK(playedSpeed() == 5 && [edited isEqualToData:saveSuper()], "lost extended bank or speed on restore");
+               CHECK(!setupField() && playedSpeed() == 5 && [edited isEqualToData:saveSuper()], "pending text changed restored state");
                setp(X+4, 127); setp(X+29, 0); setp(X+P_LFO+7, 1); setp(X+OWN+SU_SWING, 2);
                setp(X+256+5, 0); setp(X+512+1, 0); setp(X+768, 127); setp(X+1024+7, 127);
                setp(X+OWN+SU_ARP+A_SPD, 95);
