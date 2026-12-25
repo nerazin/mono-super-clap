@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.29.3"
+#define MT_VERSION "0.29.4"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -764,6 +764,7 @@ static void reset(Plugin *s) {
    seq_clear(s);
    atomic_store_explicit(&s->ui.step, -1, memory_order_relaxed);
    atomic_store_explicit(&s->ui.arp_step, -1, memory_order_relaxed);
+   atomic_store_explicit(&s->ui.poly_notes, 0, memory_order_relaxed);
    memset(s->in, 0, sizeof s->in);
    memset(s->ext, 0, sizeof s->ext);
    memset(s->ext_last, 0, sizeof s->ext_last);
@@ -2623,6 +2624,7 @@ static Plugin *plugin_new(const clap_host_t *host, int m) {
    atomic_init(&s->ui.next, 0);
    atomic_init(&s->ui.step, -1);
    atomic_init(&s->ui.arp_step, -1);
+   atomic_init(&s->ui.poly_notes, 0);
    atomic_init(&s->ui.trig_pitch, 60);
    atomic_init(&s->ui.rec, false);
    atomic_init(&s->ui.erase, false);

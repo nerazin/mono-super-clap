@@ -68,6 +68,7 @@ typedef struct {
    _Atomic int rec_hold;                      /* the knob held down, id << 8 | value, or -1 */
    _Atomic int8_t live[UI_LOCKS];             /* a value just recorded, to sound at once, or -1 */
    _Atomic int8_t arp_step;                   /* this track's current rhythm step, 0..63, -1 if idle */
+   _Atomic uint64_t poly_notes;               /* POLY source only. Byte v is voice v's held note + 1, zero for idle. */
    /* the copied trig: main thread only, kept while the plug-in lives, not saved */
    int clip_full, clip_bits, clip_pitch;
    uint8_t clip_chord[UI_CHORD];

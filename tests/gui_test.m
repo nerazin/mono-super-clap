@@ -2934,6 +2934,33 @@ int main(int argc, char **argv) {
          click(1228 + 58, sy + 16 + 24);
          click(1228 + 58, sy + 16 + 48);
          CHECK(own(SU_POLY) == 1, "POLY on");
+         CHECK(blue(NSMakeRect(1030,445,60,18)) && [[V valueForKey:@"overlaps"] intValue] == 0, "missing POLY counter or overlapping controls");
+         /* 0.29.4: track 3 is the source. Its FX input, switches and ARP window are on the shared row. */
+         flush(); begins = values = ends = 0;
+         click(216,454); flush();
+         CHECK(own(SU_MUTE+2) == 1 && own(SU_MUTE+1) == 0 && begins == 1 && ends == 1 && values == 1 && editedParam == OWN+SU_MUTE+2,
+               "shared mute targeted the wrong sequencer");
+         click(216,454); flush();
+         for (int b = 0; b < 3; ++b) {
+            const int dest = 2*SU_PER + SU_OUT_AB + b;
+            const int start = own(dest);
+            click(405+57*b,454); flush();
+            CHECK(own(dest) == 1-start && editedParam == (clap_id)(OWN+dest), "shared output %d, value %g, ID %u", b, own(dest), editedParam);
+            click(405+57*b,454); flush();
+         }
+         const int input = 2*SU_PER + SU_INPUT, oldIn = own(input);
+         click(649,454);
+         CHECK(listOn() >= 0 && listNow() == oldIn && listBox().size.height == 7*18, "shared FX input");
+         pickLine(6); flush();
+         CHECK(own(input) == 6 && editedParam == OWN+input, "shared input on the wrong track");
+         click(649,454); pickLine(oldIn);
+         click(287,454);
+         CHECK(setup() == 6 && val(EDIT) == 2, "shared ARP did not open on the source");
+         click(287,454);
+         click(649,454);
+         setp(OWN+SU_POLY,0); pump();
+         CHECK(listOn() < 0 && !blue(NSMakeRect(1030,445,60,18)), "POLY off left the FX list or held counter");
+         setp(OWN+SU_POLY,1); pump();
          click(1228 + 58, sy + 16 + 48);
          CHECK(own(SU_POLY) == 0 && own(SU_PAT_LINK) == 1, "and off");
          /* SWING: drag anywhere, double-click the number to type or the surrounding button to reset. */
@@ -3940,6 +3967,115 @@ int main(int argc, char **argv) {
       [W close];
       P->destroy(P);
       superState = false;
+   }
+   {  /* 0.29.4: play actual notes through the six-voice allocator and check the band. */
+      enum { OWN = 6*256, EDIT = OWN+SU_EDIT, POLY = OWN+SU_POLY, LEVEL = 2*256+P_LEVEL, X = 2048 };
+      superState = true;
+      P = f->create_plugin(f, &host, "works.reconstruction.monosuper");
+      CHECK(P && P->init(P), "POLY instance");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      setp(EDIT,2); setp(POLY,1); setp(LEVEL,107);
+      CHECK(P->activate(P,44100,1,256) && P->start_processing(P), "POLY playback");
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000,-6000,MT_GUI_W,MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->create(P,CLAP_WINDOW_API_COCOA,false) && g->set_parent(P,&pw) && g->show(P), "POLY editor");
+      V = W.contentView.subviews.firstObject;
+      void (^key)(int,BOOL) = ^(int k, BOOL on) {
+         const clap_event_note_t e = {{sizeof e,0,CLAP_CORE_EVENT_SPACE_ID,on?CLAP_EVENT_NOTE_ON:CLAP_EVENT_NOTE_OFF,0},-1,0,0,(int16_t)k,0.8};
+         process(k < 0 ? NULL : &e.header,0,false); pump();
+      };
+      int (^pitch)(int) = ^int(int v) {
+         const uint64_t word = atomic_load(&ui_of()->poly_notes);
+         CHECK(word == [[V valueForKey:@"_polyNotes"] unsignedLongLongValue], "stale pitch snapshot");
+         return (int)(word >> (8*v) & 255)-1;
+      };
+      key(-1,NO);
+      const NSRect count = NSMakeRect(1030,445,60,18);
+      const uint64_t idle = rectHash(count);
+      CHECK(blue(count) && pitch(5) == -1 && val(EDIT) == 2, "open with POLY already on");
+      click(649,454);
+      CHECK(listOn() < 0, "synth source took FX input");
+      const int keys[] = {48,52,55,59,62,67,71};
+      const int edits = undoSteps;
+      for (int j=0; j<6; ++j) {
+         key(keys[j],YES);
+         for (int t=0; t<6; ++t) {
+            const int expected = t<5-j ? -1 : keys[5-t];
+            CHECK(pitch(t) == expected, "note %d voice %d got %d expected %d",j,t,pitch(t),expected);
+            CHECK(!!blue(NSMakeRect(69+188*t,507,76,19)) == (expected>=0), "voice %d note highlight", t);
+         }
+         if (j==3) {
+            shot(dir,"36_super_poly");
+            CHECK(blue(NSMakeRect(964,529,166,10)) && !blue(NSMakeRect(24,529,166,10)), "voice meters are not independent");
+         }
+      }
+      const uint64_t full = rectHash(count);
+      CHECK(full != idle, "held count stayed at zero");
+      key(71,YES); key(48,NO);
+      CHECK(pitch(5) == 71 && rectHash(count) == full, "seventh note, then old key released");
+      key(55,NO);
+      CHECK(pitch(3) == -1 && rectHash(count) != full, "voice 4 release");
+      key(55,YES);
+      CHECK(pitch(3) == 55 && rectHash(count) == full, "voice 4 reuse");
+      for (int j=1; j<=6; ++j) key(keys[j],NO);
+      CHECK(!atomic_load(&ui_of()->poly_notes) && rectHash(count) == idle && undoSteps == edits, "release or playback created edit");
+      /* No hidden mixer strip may intercept a click or scroll on a note. */
+      flush(); begins = values = ends = 0;
+      for (int t=0; t<6; ++t) {
+         click(16+188*t+55,498);
+         scroll(16+188*t+70,518,-18,0,0,NO);
+      }
+      later(0.3); pump(); flush();
+      CHECK(!begins && !ends && !values && listOn() < 0 && val(EDIT) == 2, "hidden channel control accepted input");
+      scroll(810,454,-10,0,0,NO); flush();
+      CHECK(begins == 1 && ends == 0 && editedParam == LEVEL && val(LEVEL) < 107, "shared level scroll");
+      later(0.3); pump(); flush();
+      CHECK(ends == 1 && gestureEnd == LEVEL, "shared level scroll did not end");
+      mouse(NSEventTypeLeftMouseDown,838,454,0,1);
+      mouse(NSEventTypeLeftMouseDragged,805,454,0,1); flush();
+      const double dragged = val(LEVEL);
+      CHECK(dragged < 96 && begins == 2 && ends == 1 && editedParam == LEVEL, "shared level drag: %g",dragged);
+      setp(POLY,0); pump(); flush();
+      mouse(NSEventTypeLeftMouseDragged,760,454,0,1);
+      mouse(NSEventTypeLeftMouseUp,760,454,0,1); flush();
+      CHECK(ends == 2 && gestureEnd == LEVEL && val(LEVEL) == dragged, "POLY switch left an open drag");
+      setp(POLY,1); pump();
+      dbl(838,454); flush();
+      CHECK(val(LEVEL) == 127 && editedParam == LEVEL, "shared LV reset");
+      dbl(943,454);
+      NSTextField *field = [V valueForKey:@"_field"];
+      NSTextView *ed = (NSTextView *)field.currentEditor;
+      CHECK(ed && ed == W.firstResponder, "shared LV entry");
+      [ed selectAll:nil]; [ed insertText:@"-12 dB" replacementRange:ed.selectedRange];
+      [ed doCommandBySelector:@selector(insertNewline:)]; pump(); flush();
+      CHECK(val(LEVEL) == 64 && val(P_LEVEL) == 127 && editedParam == LEVEL, "shared LV did not follow source");
+      dbl(943,454);
+      CHECK([V valueForKey:@"_field"], "missing LV field");
+      setp(POLY,0); pump(); key(-1,NO);
+      CHECK(![V valueForKey:@"_field"] && !blue(count) && val(LEVEL) == 64, "automation did not restore track layout");
+      for (int t=0;t<6;t++) CHECK(val(t*256+P_LEVEL) == (t==2 ? 64 : 127), "track %d's stored level changed",t);
+      setp(POLY,1); key(-1,NO);
+      key(0,YES); key(127,YES);
+      CHECK(pitch(5) == 0 && pitch(4) == 127, "lost bottom or top MIDI note");
+      key(0,NO); key(127,NO);
+      P->reset(P); key(-1,NO);
+      setp(OWN+SU_TR_TRACK+2,76); key(-1,NO); key(60,YES);
+      CHECK(pitch(5) == 72, "POLY pitch ignored transpose: %d",pitch(5));
+      click(16+188*4+75,484); P->on_main_thread(P); V = W.contentView.subviews.firstObject;
+      key(-1,NO);
+      CHECK(val(EDIT) == 4 && pitch(5) == -1 && rectHash(count) == idle, "track change left held notes");
+      key(61,YES);
+      CHECK(pitch(5) == 61, "new source's first voice");
+      [V performSelector:NSSelectorFromString(@"toggleExtended:") withObject:nil]; pump();
+      click(462,454); flush();
+      const int cd = OWN + 4*SU_PER + SU_OUT_CD;
+      CHECK(val(X+cd) == 1 && val(cd) == 0 && editedParam == X+cd, "shared OUT missed Extended automation lane");
+      P->stop_processing(P); pump();
+      CHECK(pitch(5) == -1, "stop left notes held");
+      P->reset(P); P->deactivate(P);
+      g->destroy(P); V = nil; [W close]; P->destroy(P); superState = false;
    }
    {  /* a single track has POLY there, no TRACK row, and its name is no button */
       P = f->create_plugin(f, &host, "works.reconstruction.monosuper.saw");

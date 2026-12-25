@@ -1221,9 +1221,23 @@ static void su_deactivate(const clap_plugin_t *p) {
    u->active = false;
 }
 static void su_plug_reset(const clap_plugin_t *p) { su_reset(p->plugin_data); }
-static void su_clear_arp_display(const clap_plugin_t *p) {
+static void su_clear_play_display(const clap_plugin_t *p) {
    Super *u = p->plugin_data;
-   for (int t = 0; t < SU_TRACKS; ++t) atomic_store_explicit(&u->track[t]->ui.arp_step, -1, memory_order_relaxed);
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      atomic_store_explicit(&u->track[t]->ui.arp_step, -1, memory_order_relaxed);
+      atomic_store_explicit(&u->track[t]->ui.poly_notes, 0, memory_order_relaxed);
+   }
+}
+/* The allocator lists held keys newest first. Show them in physical voice order, at the
+ * pitches actually played after TRANSPOSE. A release tail stays on the meter alone. */
+static uint64_t su_poly_notes(const Super *u) {
+   const Plugin *s = u->track[u->poly_track];
+   uint64_t notes = 0;
+   for (int i = 0; i < s->alloc.count; ++i) {
+      const int v = s->alloc.voice[i];
+      if (u->cpu.count[v]) notes |= (uint64_t)(s->voice[v].note + 1) << (8 * v);
+   }
+   return notes;
 }
 
 /* A note through the unit's handler, then what it makes of it to the tracks: a note from outside as a host's note to a
@@ -1496,6 +1510,8 @@ static clap_process_status su_process(const clap_plugin_t *p, const clap_process
       const bool running = a->count && a->from == u->cpu.pattern && !(a->waiting && (a->trigs & 1))
          && !(a->mode == M6_ARP_SID && a->count == 1 && !a->first);
       atomic_store_explicit(&u->track[t]->ui.arp_step, running ? a->rhythm_step - 1 : -1, memory_order_relaxed);
+      const uint64_t notes = u->poly && t == u->poly_track ? su_poly_notes(u) : 0;
+      atomic_store_explicit(&u->track[t]->ui.poly_notes, notes, memory_order_relaxed);
       ui_flush(u->track[t], pr->out_events);
    }
    su_ui_flush(u, pr->out_events);
@@ -2237,7 +2253,7 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
          atomic_store_explicit(&u->controls[su_slot(u)].value[j + 18 + 2], to_bits(64), memory_order_relaxed);
       }
       if (ok) su_restore_extra(u,extra);
-      su_clear_arp_display(p);
+      su_clear_play_display(p);
       atomic_store(&u->pat_fresh, true);
       atomic_store(&u->scene_fresh, true);
       atomic_store(&u->joy_fresh, true);
@@ -2946,7 +2962,7 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    u->plugin = (clap_plugin_t){
       .desc = &su_descriptor, .plugin_data = u, .init = su_init, .destroy = su_destroy,
       .activate = su_activate, .deactivate = su_deactivate, .start_processing = plug_start,
-      .stop_processing = su_clear_arp_display, .reset = su_plug_reset, .process = su_process,
+      .stop_processing = su_clear_play_display, .reset = su_plug_reset, .process = su_process,
       .get_extension = su_extension, .on_main_thread = su_main,
    };
    return &u->plugin;

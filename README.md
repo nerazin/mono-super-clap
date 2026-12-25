@@ -146,7 +146,7 @@ data pages. See [Precise values](#precise-values) for the readouts added here.
   notes on to a muted track.
 - **POLY**: the track shown plays with six voices, which take the six tracks' places on the two DSPs (the first
   note the sixth). The other tracks and their sequencers stand still, and notes on their channels play nothing.
-  The poly track is the one shown: showing another moves it. Turning it on or off ends every held note.
+  Changing the selected track in POLY or switching POLY on or off releases every held note.
 - **AUTO TRACK CH** (OFF, 1 to 16): the unit's auto track channel. Notes on it play the track shown (the bright cell
   of the band); a note's release goes to the track that got the note. It is 1 unless set, where the unit has 9, because
   a host sends channel 1 unless told otherwise. With it at 1, track 1 is played by channel only while it is the one
@@ -205,6 +205,17 @@ pages, as before, and under the pads **the six tracks' band**:
     red at it.
 - **The unit's own cell**, right of them: **ROUTING**, **PATTERNS** (ALL TRACKS / PER TRACK), **POLY** and **AUTO
   CH**.
+
+**POLY in the track band.** Turn on **POLY** at the right. The track with the white frame supplies the sound
+for all six voices. Its number and machine appear at the left of the shared row. **MUTE** controls its
+sequencer and **ARP** opens its arpeggiator. **OUT**, **IN** (FX only) and **LV** apply to all six voices.
+The precise dB value appears beside LV. Double-click either readout to type a level, or the slider to reset.
+
+Each voice shows its held note after TRANSPOSE in blue. The first note goes to voice 6. **HELD** counts
+the occupied voices, up to six. When the note ends, the name clears and the stereo meter continues to
+show the release. A dim header still shows the machine stored on that track. Click the header to make it
+the source. Turn POLY off to see each track's own controls again. The shared row uses the selected
+track's existing automation lanes and leaves the other tracks' settings in place.
 
 Windows open over the LFO page, as VEL's and KEY's do, and close by their cross, by Esc or by a click outside:
 
@@ -912,6 +923,15 @@ all 21 machines with SYN controls. GND GND has none. The audio comparison
 with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
+
+0.29.4 adds the shared POLY row and six voice displays. Offscreen AppKit tests
+send notes through the plug-in, check voice assignment, stealing, release, transpose
+and stereo meters, and exercise the shared controls and track switches. I checked
+50%, 100%, 150% and 200% with precise values shown and hidden. With POLY off,
+the idle track band matched 0.29.3 pixel for pixel at all eight settings. The DSP,
+voice allocator, parameters and state format are unchanged. In Normal, 25,344,000
+output words in 264,000 blocks matched emulated OS 1.32B, including 12,000 blocks
+in POLY. I have not tried this build in Bitwig.
 
 0.29.3 adds the ARP playhead, scrolling and typed offsets. Offscreen AppKit tests
 drive the arpeggiator through rests, a short loop and all 64 steps, including page

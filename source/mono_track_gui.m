@@ -36,7 +36,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_29_3
+#define MTEditorView MonoSuperEditorView_0_29_4
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -44,6 +44,8 @@ enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COP
        C_FADER,    /* the LEVEL slider on each track strip */
        C_GCLEAR,   /* CLEAR PATTERN beside the grid's CPY and PST (0.23.0) */
        C_MAX = 420 };
+/* The band has two mutually exclusive sets of controls. Each keeps its own hit boxes. */
+enum { S_TRACKS = -2, S_POLY = -1 };
 /* Controls of the setup windows have these sections: KIT ASSIGN's KEY VEL and KEY TRK tabs, and the patterns' grid. */
 enum { S_VEL = 5, S_KEY = 6, S_PAT = 7, S_JOY, S_MULTI, S_TRIG, S_ARP, S_TRN };
 /* The windows by number, _setup: a control's section less S_VEL. The last five are Mono Super's: KIT ASSIGN's joystick, MULTI
@@ -51,6 +53,8 @@ enum { S_VEL = 5, S_KEY = 6, S_PAT = 7, S_JOY, S_MULTI, S_TRIG, S_ARP, S_TRN };
 enum { W_VEL, W_KEY, W_PAT, W_JOY, W_MULTI, W_TRIG, W_ARP, W_TRN, W_COUNT };
 static const CGFloat kStepW = 24, kLaneH2 = 144, kSemi = 2;   /* the rhythm and offset track in ARP's window: a step's width, the offsets' lane, points a semitone */
 static const CGFloat kBandY = 440, kBandH = 104, kStrip = 188;   /* the six tracks' band under the pads: a cell a track, 182 wide, then the unit's own */
+static const CGFloat kPolyRow = 28, kPolyGap = 4;
+static const char *const kNotes[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 /* The window to open in the editor made next: a track's own (JOY, ARP) stays open from track to track. */
 static int keepSetup = -1;
 static NSTimeInterval keepAt;
@@ -415,6 +419,8 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    NSTimeInterval _ownScrollUntil;
    double _meter[SU_TRACKS][2];   /* each track's meter, 0 to 1 over 54 dB, falling 24 dB a second */
    NSTimeInterval _meterAt;
+   BOOL _bandPoly;
+   uint64_t _polyNotes;   /* held notes and count come from one buffer */
 }
 
 - (BOOL)isFlipped { return YES; }
@@ -534,16 +540,26 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
 /* Mono Super's own: the six tracks' band, the unit's settings beside it, and the windows of what is not one knob. */
 - (void)addUnit {
    static const char *const bus[3] = {"AB", "CD", "EF"}, *const three[3] = {"PAGE", "DEST", "ADD"}, *const trig[3] = {"AMP", "FILT", "LFO"};
+   _bandPoly = mt_ui_own(_p, SU_POLY) != 0;
+   if (_bandPoly) _polyNotes = atomic_load_explicit(&_ui->poly_notes, memory_order_relaxed);
    for (int t = 0; t < SU_TRACKS; ++t) {
       const CGFloat x = 16 + kStrip * t, y = kBandY;
-      [self add:C_STRIP id:t section:0 rect:NSMakeRect(x + 2, y + 1, 136, 26) label:NULL];
-      [self add:C_OSW id:SU_MUTE + t section:0 rect:NSMakeRect(x + 142, y + 5, 32, 18) label:"MUTE"];
-      for (int b = 0; b < 3; ++b) [self add:C_OSW id:SU_PER * t + SU_OUT_AB + b section:0 rect:NSMakeRect(x + 40 + 33 * b, y + 28, 30, 18) label:bus[b]];
-      [self add:C_ARP id:t section:0 rect:NSMakeRect(x + 142, y + 28, 32, 18) label:"ARP"];
-      [self add:C_OBOX id:SU_PER * t + SU_INPUT section:0 rect:NSMakeRect(x + 40, y + 49, 96, 18) label:NULL];
-      [self add:C_FADER id:t section:0 rect:NSMakeRect(x + 36, y + 68, 140, 20) label:NULL];
+      [self add:C_STRIP id:t section:S_TRACKS rect:NSMakeRect(x + 2, y + 1, 136, 26) label:NULL];
+      [self add:C_OSW id:SU_MUTE + t section:S_TRACKS rect:NSMakeRect(x + 142, y + 5, 32, 18) label:"MUTE"];
+      for (int b = 0; b < 3; ++b) [self add:C_OSW id:SU_PER * t + SU_OUT_AB + b section:S_TRACKS rect:NSMakeRect(x + 40 + 33 * b, y + 28, 30, 18) label:bus[b]];
+      [self add:C_ARP id:t section:S_TRACKS rect:NSMakeRect(x + 142, y + 28, 32, 18) label:"ARP"];
+      [self add:C_OBOX id:SU_PER * t + SU_INPUT section:S_TRACKS rect:NSMakeRect(x + 40, y + 49, 96, 18) label:NULL];
+      [self add:C_FADER id:t section:S_TRACKS rect:NSMakeRect(x + 36, y + 68, 140, 20) label:NULL];
+      [self add:C_STRIP id:t section:S_POLY rect:NSMakeRect(x + 2, y + kPolyRow + kPolyGap + 1, 178, 23) label:NULL];
       [self add:C_METER id:t section:0 rect:NSMakeRect(x + 8, y + 89, 166, 10) label:NULL];
    }
+   /* In POLY all six voices take this track's sound and routing. The source track
+    * changes by replacing the editor, so the existing controls can use its IDs. */
+   [self add:C_OSW id:SU_MUTE + _track section:S_POLY rect:NSMakeRect(185, kBandY + 4, 64, 20) label:"MUTE"];
+   [self add:C_ARP id:_track section:S_POLY rect:NSMakeRect(255, kBandY + 4, 64, 20) label:"ARP"];
+   for (int b = 0; b < 3; ++b) [self add:C_OSW id:SU_PER * _track + SU_OUT_AB + b section:S_POLY rect:NSMakeRect(379 + 57 * b, kBandY + 4, 52, 20) label:bus[b]];
+   [self add:C_OBOX id:SU_PER * _track + SU_INPUT section:S_POLY rect:NSMakeRect(594, kBandY + 4, 110, 20) label:NULL];
+   [self add:C_FADER id:_track section:S_POLY rect:NSMakeRect(754, kBandY + 4, 260, 20) label:NULL];
    const CGFloat gx = 16 + kStrip * SU_TRACKS, gy = kBandY;   /* the unit's own cell: 208 wide */
    static const int unit[4] = {SU_ROUTING, SU_PAT_LINK, SU_POLY, SU_AUTO};
    for (int k = 0; k < 4; ++k) [self add:C_OBOX id:unit[k] section:0 rect:NSMakeRect(gx + 84, gy + 6 + 24 * k, 116, 20) label:NULL];
@@ -629,7 +645,11 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    return NSMakeRect(1214 - width[w], 12, width[w], 254);
 }   /* over the tabs too, and down to the panels' bottom */
 /* Whether a control is on screen: a setup window's only while it is open. */
-- (BOOL)visible:(const Ctl *)c { return c->section < S_VEL || c->section - S_VEL == _setup; }
+- (BOOL)visible:(const Ctl *)c {
+   if (c->section == S_TRACKS) return !_bandPoly;
+   if (c->section == S_POLY) return _bandPoly;
+   return c->section < S_VEL || c->section - S_VEL == _setup;
+}
 - (int)lockAt:(int)step id:(int)ident { return atomic_load_explicit(&[self pat]->lock[step][ident], memory_order_relaxed); }
 /* The first held step's lock on this parameter, or -1. */
 - (int)heldLock:(int)ident {
@@ -723,7 +743,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    drawText(about, NSMakeRect(16, 2, 300, 12), 9, NSFontWeightRegular, C(MUTED, 0.3), NSTextAlignmentLeft);   /* above SYN, clear of the pads' CPY/PST */
    if (_track >= 0) [self drawBand];
    for (int i = 0; i < _n; ++i)
-      if (_c[i].section < S_VEL) [self drawCtl:i context:g];
+      if (_c[i].section < S_VEL && [self visible:&_c[i]]) [self drawCtl:i context:g];
    [self drawRoutes];
    if (_pin >= 0) [self drawPin:g];
    if (_setup >= 0) [self drawWindow:g];
@@ -743,7 +763,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
       }
       for (int i = 0; i < _n; ++i) {
          const Ctl *c = &_c[i];
-         if (c->section < S_VEL ? layer >= 0 : c->section - S_VEL != layer) continue;
+         if (c->section < S_VEL ? layer >= 0 || ![self visible:c] : c->section - S_VEL != layer) continue;
          if (c->kind == C_TITLE || c->kind == C_LANE || c->kind == C_COPY || c->kind == C_PASTE || c->kind == C_KEEP || c->kind == C_SIZE) continue;   /* a pad's lanes and its CPY and PST are parts of it; DEFAULT stands in KEYBOARD CAPTURE's row */
          if (c->kind == C_KNOB || c->kind == C_OKNOB) r[m++] = NSMakeRect(c->r.origin.x, c->r.origin.y + 4, c->r.size.width, c->kind == C_KNOB ? 100 : 90);
          else if (c->kind == C_OBOX && c->label) r[m++] = NSMakeRect(c->r.origin.x, c->r.origin.y - 15, c->r.size.width, c->r.size.height + 15);
@@ -755,14 +775,51 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    }
    return n;
 }
+static int polyPitch(uint64_t notes, int t) { return (int)((notes >> (8 * t)) & 255) - 1; }
+- (void)drawPolyRow {
+   const NSRect r = NSMakeRect(16, kBandY, kStrip * SU_TRACKS - 6, kPolyRow);
+   if (![self needsToDrawRect:r]) return;
+   fillRound(r, 6, C(PANEL, 1));
+   strokeRound(r, 6, 1, C(LINE, 1));
+   const int m = mt_ui_own(_p, SU_PER * _track + SU_MACHINE);
+   const CGFloat y = NSMidY(r);
+   char text[24];
+   snprintf(text, sizeof text, "T%d", _track + 1);
+   drawText(text, NSMakeRect(27, y - 7, 23, 14), 11, NSFontWeightSemibold, C(TEXT, 1), NSTextAlignmentLeft);
+   drawIcon(m, NSMakePoint(51, y - 8), C(TEXT, 1));
+   drawText(mt_ui_machine_name(m), NSMakeRect(84, y - 7, 96, 14), 12, NSFontWeightSemibold, C(VALUE, 1), NSTextAlignmentLeft);
+   drawText("OUT", NSMakeRect(347, y - 6, 26, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   drawText("IN", NSMakeRect(570, y - 6, 20, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   drawText("LV", NSMakeRect(733, y - 6, 20, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+   int held = 0;
+   for (int t = 0; t < SU_TRACKS; ++t) held += polyPitch(_polyNotes, t) >= 0;
+   snprintf(text, sizeof text, "%d / %d", held, SU_TRACKS);
+   drawText(text, NSMakeRect(1030, y - 7, 60, 14), 12, NSFontWeightSemibold, C(NOTE, 1), NSTextAlignmentRight);
+   drawText("HELD", NSMakeRect(1096, y - 6, 31, 12), 10, NSFontWeightSemibold, C(TEXT, 0.8), NSTextAlignmentRight);
+}
+- (void)drawVoice:(int)t frame:(NSRect)r {
+   const int pitch = polyPitch(_polyNotes, t);
+   char text[16];
+   snprintf(text, sizeof text, "VOICE %d", t + 1);
+   drawText(text, NSMakeRect(r.origin.x, r.origin.y + 23, r.size.width, 12), 9.5, NSFontWeightMedium,
+            pitch < 0 ? C(TEXT, 0.7) : C(NOTE, 1), NSTextAlignmentCenter);
+   if (pitch < 0) strcpy(text, "—");
+   else snprintf(text, sizeof text, "%s%d", kNotes[pitch % 12], pitch / 12 - 1);
+   drawText(text, NSMakeRect(r.origin.x, r.origin.y + 34, r.size.width, 21), 17, NSFontWeightSemibold,
+            pitch < 0 ? C(MUTED, 0.65) : C(NOTE, 1), NSTextAlignmentCenter);
+}
 /* The six tracks' cells, the unit's own beside them, and the names of what stands in them. */
 - (void)drawBand {
+   if (_bandPoly) [self drawPolyRow];
    for (int t = 0; t <= SU_TRACKS; ++t) {
-      const NSRect r = NSMakeRect(16 + kStrip * t, kBandY, t < SU_TRACKS ? 182 : 208, kBandH);
+      const BOOL voice = _bandPoly && t < SU_TRACKS;
+      const CGFloat inset = voice ? kPolyRow + kPolyGap : 0;
+      const NSRect r = NSMakeRect(16 + kStrip * t, kBandY + inset, t < SU_TRACKS ? 182 : 208, kBandH - inset);
       if (![self needsToDrawRect:r]) continue;
       fillRound(r, 6, C(PANEL, 1));
       strokeRound(r, 6, t == _track ? 1.5 : 1, t == _track ? C(VALUE, 0.85) : C(LINE, 1));   /* the track this editor is of */
-      if (t < SU_TRACKS) {
+      if (voice) [self drawVoice:t frame:r];
+      else if (t < SU_TRACKS) {
          drawText("OUT", NSMakeRect(r.origin.x + 10, r.origin.y + 31, 28, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
          drawText("IN", NSMakeRect(r.origin.x + 10, r.origin.y + 52, 28, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
          drawText("LV", NSMakeRect(r.origin.x + 10, r.origin.y + 72, 24, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
@@ -935,7 +992,7 @@ static BOOL ownField(const Ctl *c) {
 }
 - (void)drawOwnSwitch:(const Ctl *)c {
    const BOOL on = mt_ui_own(_p, c->id) != 0, mute = c->id >= SU_MUTE && c->id < SU_MUTE + SU_TRACKS;
-   if (on) fillRound(c->r, 4, C(mute ? LOCK : VALUE, 1));   /* a mute is amber: the track is silent */
+   if (on) fillRound(c->r, 4, C(mute ? LOCK : VALUE, 1));   /* amber for a muted sequencer */
    else strokeRound(c->r, 4, 1, C(MUTED, mute ? 0.5 : 0.8));
    drawText(c->label, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 6.5, c->r.size.width, 13), 9.5, NSFontWeightSemibold,
             on ? C(DARK, 1) : C(TEXT, mute ? 0.55 : 0.85), NSTextAlignmentCenter);
@@ -990,7 +1047,7 @@ static BOOL ownField(const Ctl *c) {
    const NSRect chip = NSMakeRect(x + 8, y + 8, 18, 18);
    const char n[2] = {(char)('1' + t), 0};
    const char *name = mt_ui_machine_name(m);
-   NSColor *color = C(TEXT, muted ? 0.35 : on ? 1 : 0.8);
+   NSColor *color = C(TEXT, _bandPoly ? (on ? 1 : 0.65) : muted ? 0.35 : on ? 1 : 0.8);
    if (on) fillRound(chip, 4, C(VALUE, 1)); else strokeRound(chip, 4, 1, C(MUTED, 0.8));
    drawText(n, NSMakeRect(chip.origin.x, chip.origin.y + 2, 18, 14), 11, NSFontWeightBold, on ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
    drawIcon(m, NSMakePoint(x + 33, y + 9), color);
@@ -1006,7 +1063,19 @@ static BOOL ownField(const Ctl *c) {
 /* Use the track's own LEVEL. The white thumb stays on the kit value, the
  * violet line follows the host, and the number shows what a drag edits. */
 static NSRect faderRail(const Ctl *c) {
-   return NSMakeRect(c->r.origin.x + 4, NSMidY(c->r) - 3, 96, 5);
+   const CGFloat db = c->section == S_POLY && !mt_ui_precise_hidden() ? 54 : 0;
+   return NSMakeRect(c->r.origin.x + 4, NSMidY(c->r) - 3, c->r.size.width - 44 - db, 5);
+}
+/* The precise LV readout belongs to the source in POLY, beside the shared fader. */
+- (void)drawGain:(const Ctl *)c level:(double)level {
+   char text[CLAP_NAME_SIZE];
+   mt_ui_text([self targetOf:c], P_LEVEL, level, 0, text, sizeof text);
+   char *unit = strstr(text, " (");
+   if (unit) {
+      unit += 2;
+      unit[strlen(unit) - 1] = 0;
+      drawText(unit, NSMakeRect(NSMaxX(c->r) - 50, NSMidY(c->r) - 6, 50, 12), 8.5, NSFontWeightRegular, C(MUTED, 1), NSTextAlignmentRight);
+   }
 }
 - (void)drawFader:(const Ctl *)c {
    const BOOL hot = _hover == c - _c, dragging = _dragCtl == c - _c;
@@ -1019,13 +1088,17 @@ static NSRect faderRail(const Ctl *c) {
    if (x > rail.origin.x) fillRound(NSMakeRect(rail.origin.x, rail.origin.y, x - rail.origin.x, 5), 2.5, C(VALUE, 0.75));
    fillRound(NSMakeRect(x - 2.5, NSMidY(rail) - 6, 5, 12), 1.5, C(VALUE, 1));
    if (fabs(end - x) > 0.3) fillRound(NSMakeRect(fmin(x, end), NSMidY(c->r) + 6, fabs(end - x), 2), 1, C(MOD, 1));
-   const NSRect box = [self valueBox:c];
+   NSRect box = [self valueBox:c];
    if (hot) fillRound(box, 3, C(MUTED, 0.3));
+   if (c->section == S_POLY && !mt_ui_precise_hidden()) {
+      [self drawGain:c level:dragging ? base : eff];
+      box.size.width -= 54;
+   }
    char text[16];
    snprintf(text, sizeof text, "%.1f", dragging ? base : eff);
    drawText(text, NSInsetRect(box, 2, 1), 10, NSFontWeightRegular, C(hot || dragging ? VALUE : TEXT, 1), NSTextAlignmentRight);
 }
-/* A track's level, left over right: green, amber from 6 dB under full scale, red at it. */
+/* Stereo meters are green for tracks and blue for voices. Both turn amber at −6 dB and red at full scale. */
 - (double)stripLevel:(const Ctl *)c {
    const double base = [self levelOf:c];
    if (_dragCtl >= 0 && _c[_dragCtl].kind == C_FADER && _c[_dragCtl].id == c->id) return base;
@@ -1033,23 +1106,34 @@ static NSRect faderRail(const Ctl *c) {
 }
 - (void)drawMeter:(const Ctl *)c {
    CGFloat width = c->r.size.width;
-   if (!mt_ui_precise_hidden()) {
-      char text[CLAP_NAME_SIZE];
-      mt_ui_text([self targetOf:c], P_LEVEL, [self stripLevel:c], 0, text, sizeof text);
-      char *unit = strstr(text, " (");
-      if (unit) {
-         unit += 2;
-         unit[strlen(unit) - 1] = 0;
-         width -= 54;
-         drawText(unit, NSMakeRect(NSMaxX(c->r) - 50, c->r.origin.y - 1, 50, 12), 8.5, NSFontWeightRegular, C(MUTED, 1), NSTextAlignmentRight);
-      }
+   if (!_bandPoly && !mt_ui_precise_hidden()) {
+      [self drawGain:c level:[self stripLevel:c]];
+      width -= 54;
    }
    for (int ch = 0; ch < 2; ++ch) {
       const NSRect bar = NSMakeRect(c->r.origin.x, c->r.origin.y + 6 * ch, width, 4);
       const double f = _meter[c->id][ch];
       fillRound(bar, 2, C(DARK, 1));
-      if (f > 0.004) fillRound(NSMakeRect(bar.origin.x, bar.origin.y, fmax(4, bar.size.width * f), 4), 2, C(f >= 0.999 ? TRIG : f > 0.889 ? LOCK : TRIGLESS, 0.9));
+      if (f > 0.004) fillRound(NSMakeRect(bar.origin.x, bar.origin.y, fmax(4, bar.size.width * f), 4), 2, C(f >= 0.999 ? TRIG : f > 0.889 ? LOCK : _bandPoly ? NOTE : TRIGLESS, 0.9));
    }
+}
+/* POLY can change from the host in the middle of a gesture. Finish it against the
+ * original track and remove any field or list whose control is about to disappear. */
+- (void)followBand {
+   const BOOL poly = mt_ui_own(_p, SU_POLY) != 0;
+   const uint64_t notes = poly ? atomic_load_explicit(&_ui->poly_notes, memory_order_relaxed) : 0;
+   if (poly == _bandPoly && notes == _polyNotes) return;
+   const BOOL change = poly != _bandPoly;
+   _bandPoly = poly;
+   _polyNotes = notes;
+   if (change) {
+      if (_dragCtl >= 0 && _c[_dragCtl].kind == C_FADER) [self endDrag];
+      if (_scrollId == P_LEVEL) [self endScroll];
+      if (_list >= 0 && _c[_list].section < 0) [self closeList];
+      if (_hover >= 0 && _c[_hover].section < 0) [self setHover:-1];
+      if (_field && _c[_fieldCtl].kind == C_FADER) [self closeField:0];
+   }
+   [self setNeedsDisplayInRect:NSMakeRect(14, kBandY - 2, kStrip * SU_TRACKS, kBandH + 4)];
 }
 /* The tracks' levels since the last look, each falling 24 dB a second from its last peak. */
 - (void)followMeters {
@@ -1696,7 +1780,10 @@ static NSRect faderRail(const Ctl *c) {
       const BOOL hide = mt_ui_precise_hidden();
       return NSMakeRect(c->r.origin.x + 1, c->r.origin.y + (hide ? 79 : 73), c->r.size.width - 2, hide ? 16 : 25);
    }
-   if (c->kind == C_FADER) return NSMakeRect(NSMaxX(c->r) - 35, NSMidY(c->r) - 8, 35, 16);
+   if (c->kind == C_FADER) {
+      const CGFloat x = NSMaxX(faderRail(c)) + 5;
+      return NSMakeRect(x, NSMidY(c->r) - 8, NSMaxX(c->r) - x, 16);
+   }
    static CGFloat cw;   /* the monospaced font's advance */
    if (!cw) {
       NSFont *font = mono(10, NSFontWeightRegular);
@@ -2151,11 +2238,10 @@ static BOOL rhythmValue(NSString *input, double *value) {
    drawText(c->label, NSMakeRect(pad.origin.x, pad.origin.y + (pitch == UI_NO_PITCH ? 12 : 7), pad.size.width, 18), 14, NSFontWeightSemibold,
             held ? C(LOCK, 1) : [self keysReach] ? C(TEXT, 1) : C(MUTED, 1), NSTextAlignmentCenter);
    if (pitch != UI_NO_PITCH) {   /* the step's note, under its key */
-      static const char *const names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
       char t[12];
       int chord = 0;
       while (chord < UI_CHORD && atomic_load_explicit(&[self pat]->chord[step][chord], memory_order_relaxed) != UI_NO_PITCH) ++chord;
-      snprintf(t, sizeof t, chord ? "%s%d+%d" : "%s%d", names[pitch % 12], pitch / 12 - 1, chord);   /* +2: a chord's two more notes */
+      snprintf(t, sizeof t, chord ? "%s%d+%d" : "%s%d", kNotes[pitch % 12], pitch / 12 - 1, chord);   /* +2: a chord's two more notes */
       drawText(t, NSMakeRect(pad.origin.x, pad.origin.y + 24, pad.size.width, 12), 9, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentCenter);
    }
    const int note = [self noteLevel:step];
@@ -2614,7 +2700,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
    case C_LANE: return mix(mix(mix(mix(h, (double)((_laneSet ? mt_ui_track_mask(_p, c->id) : atomic_load_explicit(&[self pat]->mask[c->id], memory_order_relaxed)) >> (16 * _page) & 0xffff)), _page), [self length]), _laneSet);
    case C_LANES: return mix(h, _laneSet == c->id);
    case C_STRIP: return mix(mix(h, mt_ui_own(_p, SU_PER * c->id + SU_MACHINE)), mt_ui_own(_p, SU_MUTE + c->id));
-   case C_FADER: return mix(mix(mix(h, [self levelOf:c]), mt_ui_level_mod([self targetOf:c])), _dragCtl == c - _c);
+   case C_FADER: return mix(mix(mix(mix(h, [self levelOf:c]), mt_ui_level_mod([self targetOf:c])), _dragCtl == c - _c), mt_ui_precise_hidden());
    case C_OSW: return mix(h, mt_ui_own(_p, c->id));
    case C_OBOX: case C_OKNOB: {
       char t[CLAP_NAME_SIZE] = "";
@@ -2626,7 +2712,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
    case C_KIT: return mix(h, mt_ui_kit(_p));
    case C_ARP: return mix(mix(h, mt_ui_own(_p, SU_ARP + SU_ARP_PER * c->id + A_MODE)), _setup == W_ARP);
    case C_METER:
-      h = mix(h, mt_ui_precise_hidden() ? -1 : [self stripLevel:c]);
+      if (!_bandPoly) h = mix(h, mt_ui_precise_hidden() ? -1 : [self stripLevel:c]);
       return mix(mix(h, (double)lround(_meter[c->id][0] * 166)), (double)lround(_meter[c->id][1] * 166));
    case C_CLOSE: return h;
    case C_RHYTHM: {
@@ -2691,6 +2777,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
    [self followLfos];
    [self followRoutes];
    [self followPatterns];
+   if (_track >= 0) [self followBand];
    [self followMeters];
    if (_ownScroll >= 0 && CACurrentMediaTime() > _ownScrollUntil) [self endOwnScroll];
    if (_setup == W_ARP) {
@@ -3004,7 +3091,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
    _rhythmChanged = _rhythmDrag = NO;
    _rhythmScroll = _arpHover = -1;
    if (!mt_ui_expanded(_p)) _arpPage = 0;
-   if (_setupInitial) [self closeField:0];
+   if (_setupInitial || (_field && _c[_fieldCtl].kind == C_FADER)) [self closeField:0];
    if (_pin >= 0) [self letGoPin];
 }
 /* A right-click on a pin takes it without a button held. The next one puts it back, anywhere, or takes another pin instead. */
