@@ -71,6 +71,7 @@ static const double kTapSeconds = 0.25;   /* shorter is a tap (toggles the trig)
 static const double kNoteFade = 0.7;      /* seconds a MIDI note's line takes to fade */
 static const double kScrollPause = 0.25;  /* a wheel idle this long has finished its scroll */
 static const double kScrollLift = 0.05;   /* fingers lifted this long ago, the scroll does not glide on */
+static const double kDragSpan = 200;      /* points of drag that sweep a dial's whole range */
 static const double kScrollSpan = 1000;   /* points of scroll that sweep a whole range (400 before 0.5.1) */
 static const double kPressFlash = 0.15;   /* seconds CPY or PST stays lit after a click */
 static const double kGrab = 16;           /* points from a window's edges: near two of them AppKit drags the corner (macOS 27) */
@@ -920,11 +921,12 @@ static BOOL ownField(const Ctl *c) {
 /* A value in a box: a list's entry (a press opens the list, as a menu), one of two (a click takes the other), or a number (dragged). */
 - (void)drawOwnBox:(const Ctl *)c index:(int)i {
    const int k = c->id;
-   const BOOL off = [self ownOff:k], open = _list == i || _ownDrag == i || _hover == i, lit = k == SU_POLY && mt_ui_own(_p, k);   /* POLY on changes what all six do */
+   const BOOL off = [self ownOff:k], open = _list == i || _ownDrag == i, lit = k == SU_POLY && mt_ui_own(_p, k);   /* POLY on changes what all six do */
    if (c->label) drawText(c->label, NSMakeRect(c->r.origin.x, c->r.origin.y - 15, c->r.size.width, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
    if (_fieldCtl == i) return;
    if (lit) fillRound(c->r, 4, C(VALUE, 1));
    else strokeRound(c->r, 4, 1, off ? C(LINE, 1) : C(open ? VALUE : MUTED, open ? 1 : 0.8));
+   if (_hover == i) fillRound([self valueBox:c], 3, C(MUTED, 0.3));
    char t[CLAP_NAME_SIZE] = "\u2014";
    if (!off) [self ownText:k text:t];
    drawText(t, NSMakeRect(c->r.origin.x, NSMidY(c->r) - 7, c->r.size.width, 14), 10.5, NSFontWeightSemibold,
@@ -1640,7 +1642,8 @@ static NSRect faderRail(const Ctl *c) {
 }
 /* The value's text, hugged: lit under the mouse. */
 - (NSRect)valueBox:(const Ctl *)c {
-   if (c->kind == C_OBOX) return c->r;
+   /* Keep the same target for +0 and -64 (or 50%). The rest of the button resets. */
+   if (c->kind == C_OBOX) return NSMakeRect(NSMidX(c->r) - 14, NSMidY(c->r) - 8, 28, 16);
    if (c->kind == C_OKNOB) {
       const BOOL hide = mt_ui_precise_hidden();
       return NSMakeRect(c->r.origin.x + 1, c->r.origin.y + (hide ? 79 : 73), c->r.size.width - 2, hide ? 16 : 25);
@@ -1667,7 +1670,7 @@ static NSRect faderRail(const Ctl *c) {
  * line, so a value that just got shorter is still under a second click. */
 - (NSRect)valueArea:(const Ctl *)c {
    const NSRect b = [self valueBox:c];
-   return c->kind == C_SLIDER || c->kind == C_FADER ? b : NSMakeRect(c->r.origin.x, b.origin.y, c->r.size.width, b.size.height);
+   return c->kind == C_KNOB || c->kind == C_OKNOB ? NSMakeRect(c->r.origin.x, b.origin.y, c->r.size.width, b.size.height) : b;
 }
 - (int)valueHit:(NSPoint)pt {
    for (int i = 0; i < _n; ++i) {
@@ -3209,13 +3212,13 @@ static uint64_t mixText(uint64_t h, const char *t) {
    case C_OBOX: case C_OKNOB:
       [self endOwnScroll];
       if (ownField(c)) {
-         const BOOL dial = c->kind == C_OKNOB && NSPointInRect(pt, [self boxOf:c]);
+         const BOOL onValue = NSPointInRect(pt, [self valueArea:c]);
          if (e.clickCount == 2) {
-            if (dial || (c->kind == C_OBOX && (e.modifierFlags & NSEventModifierFlagOption))) mt_ui_own_set(_p, c->id, mt_ui_own_def(_p, c->id));
-            else [self openField:i];
+            if (onValue) [self openField:i];
+            else mt_ui_own_set(_p, c->id, mt_ui_own_def(_p, c->id));
             return;
          }
-         if (c->kind == C_OKNOB && !dial) return;   /* the readout never starts a drag */
+         if (c->kind == C_OKNOB && onValue) return;   /* the readout never starts a drag */
       } else if (mt_ui_own_hi(_p, c->id) > 1) {
          [self openOwnList:i]; _listPress = YES; _listAt = pt; break;
       }
@@ -3326,6 +3329,12 @@ static uint64_t mixText(uint64_t h, const char *t) {
    [self hoverAt:e];   /* a tab or a window may have put another control here */
    [self tick:nil];
 }
+/* All dials sweep their actual range, including the short PAGE and DEST ranges.
+ * Only boxes with a few choices keep the quicker response. */
+static double controlDelta(const Ctl *c, NSEvent *e, double distance, double range, double span) {
+   if (c->kind == C_OBOX) range = fmax(range, 20);
+   return distance * range / span * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1);
+}
 - (void)mouseDragged:(NSEvent *)e {
    [self checkHolds];
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
@@ -3349,9 +3358,10 @@ static uint64_t mixText(uint64_t h, const char *t) {
    }
    if (_laneDrag >= 0) { [self paintLane:pt]; return; }
    if (_pin >= 0) { [self movePin:pt]; return; }
-   if (_ownDrag >= 0) {   /* an own parameter: its range, or twenty steps of it, over 200 points */
-      const int k = _c[_ownDrag].id, hi = mt_ui_own_hi(_p, k);
-      const double delta = (_ownLast.y - pt.y) * fmax(hi, 20) / 200 * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1);
+   if (_ownDrag >= 0) {
+      const Ctl *c = &_c[_ownDrag];
+      const int k = c->id, hi = mt_ui_own_hi(_p, k);
+      const double delta = controlDelta(c, e, _ownLast.y - pt.y, hi, kDragSpan);
       _ownLast = pt;
       if (delta == 0) return;
       if (!_ownMoved) { _ownMoved = YES; mt_ui_own_begin(_p, k); }
@@ -3377,14 +3387,14 @@ static uint64_t mixText(uint64_t h, const char *t) {
    }
    if (_dragId < 0) return;
    const clap_param_info_t *info = &_info[_dragId];
-   const double range = info->max_value - info->min_value, fine = e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1;
+   const double range = info->max_value - info->min_value;
    const Ctl *c = &_c[_dragCtl];
-   const double width = c->kind == C_FADER ? faderRail(c).size.width : c->r.size.width;
-   const double delta = c->kind == C_KNOB ? (_dragLast.y - pt.y) * range / 200 : (pt.x - _dragLast.x) * range / width;
+   const double span = c->kind == C_KNOB ? kDragSpan : c->kind == C_FADER ? faderRail(c).size.width : c->r.size.width;
+   const double delta = controlDelta(c, e, c->kind == C_KNOB ? _dragLast.y - pt.y : pt.x - _dragLast.x, range, span);
    _dragLast = pt;
    if (delta == 0) return;
    _dragMoved = YES;
-   _dragValue = fmin(fmax(_dragValue + delta * fine, info->min_value), info->max_value);   /* the float keeps slow drags moving through steps */
+   _dragValue = fmin(fmax(_dragValue + delta, info->min_value), info->max_value);   /* the float keeps slow drags moving through steps */
    if (_dragGesture) mt_ui_set(_dragTarget, _dragId, _dragValue);
    else if (_dragRec) [self turn:_dragId value:_dragValue];
    else [self writeLock:_dragId value:_dragValue];
@@ -3470,6 +3480,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
    _scrollLast = now;
    if (starts) {
       [self endScroll];
+      [self endOwnScroll];
       _scrollDead = NO;
       _scrollHeld = [self held];
    }
@@ -3485,7 +3496,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
    }
    if (i >= 0 && (_c[i].kind == C_OKNOB || _c[i].kind == C_OBOX)) {   /* an own parameter: one scroll is one gesture, ended in tick */
       const int k = _c[i].id, hi = mt_ui_own_hi(_p, k);
-      const double delta = px * fmax(hi, 20) / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1);
+      const double delta = controlDelta(&_c[i], e, px, hi, kScrollSpan);
       if (delta == 0 || _ownDrag >= 0) return;
       if (_ownScroll != k) { [self endOwnScroll]; _ownScroll = k; _ownScrolled = NO; _ownScrollValue = mt_ui_own(_p, k); }
       _ownScrollUntil = now + kScrollPause;
@@ -3504,7 +3515,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
    if (mt_ui_unused(target, ident)) return;
    if (ident == P_LEVEL && (_dragId == P_LEVEL || (e.momentumPhase && (_scrollId != ident || _scrollTarget != target)))) return;
    const clap_param_info_t *info = &_info[ident];
-   const double delta = px * (info->max_value - info->min_value) / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1);
+   const double delta = controlDelta(&_c[i], e, px, info->max_value - info->min_value, kScrollSpan);
    if (delta == 0) return;         /* a gesture's begin and end events carry none */
    const BOOL lockEdit = [self held] && ident < UI_LOCKS;
    if (_scrollId != ident || _scrollTarget != target) {       /* one scroll is one gesture, ended in tick: after a pause */

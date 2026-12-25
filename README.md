@@ -223,9 +223,11 @@ Windows open over the LFO page, as VEL's and KEY's do, and close by their cross,
 
 JOY and ARP stay open when you select another track and show its settings.
 Click a list to open it or a switch to toggle it. Drag a dial or a numeric box
-up and down, or scroll over it, to change the value.
+up and down, or scroll over it, to change the value. Hold **Shift** for fine
+adjustments. All dials take the same movement to cover their range. In particular,
+PAGE, DEST and ADD respond the same way in JOY, VEL and KEY.
 
-**Type a setup value (0.29.1).** Double-click either line below a dial in JOY,
+**Type a setup value.** Double-click either line below a dial in JOY,
 ARP, TRANSPOSE or MULTI TRIG, or double-click the SWING or track TRANSPOSE number.
 Type the displayed value or a compatible unit. Examples include `C#4` for SPLIT KEY,
 `-24.1 dB` for MULTI ENV SUS, `1/8T` for ARP SPD, `-1 oct` for TRANSPOSE and
@@ -234,8 +236,9 @@ page such as `VOL`. DEST also accepts a position from 1 to 8.
 
 - **Return** or **Tab** accepts the edit. Invalid text stays selected so you can correct it.
   **Esc** cancels. Clicking elsewhere accepts valid text and discards invalid text.
-- **Double-click the dial** to reset it. **Option-double-click** resets the SWING
-  and track TRANSPOSE boxes.
+- **Double-click the dial** to reset it. For SWING and track TRANSPOSE, the
+  number highlights when you point at it. Double-click the number to type or
+  double-click the empty space on either side to reset.
 - Each change sends one gesture to the host for undo and automation in the active range.
   These setup controls take no step locks or host modulation.
 
@@ -901,6 +904,14 @@ all 21 machines with SYN controls. GND GND has none. The audio comparison
 with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
+
+0.29.2 separates the number from the rest of the button for double-clicks.
+I checked entry and reset on SWING and all six track TRANSPOSE buttons at
+50%, 100%, 150% and 200% with precise values shown and hidden. Offscreen AppKit
+tests compare regular drags, Shift drags and scrolling on PAGE, DEST and ADD in
+JOY, VEL and KEY. They also check ARP's short dial ranges. The DSP and state
+format are unchanged. In Normal, all 25,344,000 output words in 264,000 blocks
+matched emulated OS 1.32B, including POLY. I have not tried this build in Bitwig.
 
 0.29.1 adds text entry for setup dials and numeric boxes. Offscreen AppKit tests
 cover both readout lines, typed units, invalid input, cancel, reset, held steps,

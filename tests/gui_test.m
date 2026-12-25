@@ -2425,13 +2425,14 @@ int main(int argc, char **argv) {
                "typed %s for %d: %g, gesture %u %u %u (%d %d %d)", text.UTF8String, id, val(id),
                gestureStart, editedParam, gestureEnd, begins, values, ends);
       };
-      void (^resetBox)(CGFloat, CGFloat) = ^(CGFloat x, CGFloat y) {
-         for (int n = 1; n <= 2; ++n) {
-            mouse(NSEventTypeLeftMouseDown, x, y, NSEventModifierFlagOption, n);
-            mouse(NSEventTypeLeftMouseUp, x, y, NSEventModifierFlagOption, n);
-         }
-         pump();
-         CHECK(!setupField(), "Option-double-click opened a field");
+      void (^resetBox)(CGFloat, CGFloat, int) = ^(CGFloat x, CGFloat y, int id) {
+         flush();
+         begins = values = ends = 0;
+         dbl(x, y);
+         flush();
+         CHECK(!setupField() && begins == 1 && values == 1 && ends == 1 &&
+               gestureStart == id && editedParam == id && gestureEnd == id,
+               "double-click beside the number should reset %d in one gesture", id);
       };
       CGFloat (^sx)(int) = ^CGFloat(int t) { return 16 + 188 * t; };   /* the six tracks' band under the pads (0.16.0): a track's cell */
       const CGFloat sy = 440;
@@ -2935,13 +2936,13 @@ int main(int argc, char **argv) {
          CHECK(own(SU_POLY) == 1, "POLY on");
          click(1228 + 58, sy + 16 + 48);
          CHECK(own(SU_POLY) == 0 && own(SU_PAT_LINK) == 1, "and off");
-         /* SWING beside the lanes: drag, type, or Option-double-click to reset. */
+         /* SWING: drag anywhere, double-click the number to type or the surrounding button to reset. */
          flush();
          begins = values = ends = 0;
          drag(1136 + 38, 408, -100);
          flush();
          CHECK(own(SU_SWING) == 15 && begins == 1 && ends == 1 && values >= 1, "SWING dragged: %g, %d begins, %d ends", own(SU_SWING), begins, ends);
-         typeSetup(1174, 408, OWN + SU_SWING, @"71%", 21);
+         typeSetup(1174 + 8, 408, OWN + SU_SWING, @"71%", 21);   /* the percent sign */
          begins = values = ends = 0;
          dbl(1174, 408);
          CHECK([setupField().stringValue isEqualToString:@"71%"], "SWING field");
@@ -2954,7 +2955,7 @@ int main(int argc, char **argv) {
          click(10, 300);
          flush();
          CHECK(!setupField() && own(SU_SWING) == 12 && !begins && !values && !ends, "cancel or untouched field overwrote automation");
-         resetBox(1174, 408);
+         resetBox(1174 - 24, 408, OWN + SU_SWING);
          CHECK(own(SU_SWING) == 0 && listOn() < 0, "SWING reset: %g", own(SU_SWING));
          /* ARP: this track's arpeggiator in a window; a dial turns on its dial alone, as a track's knob */
          const int arp = SU_ARP + SU_ARP_PER * 2;
@@ -2972,6 +2973,11 @@ int main(int argc, char **argv) {
          CHECK(own(arp + A_SPD) == 5 + 19 && begins == 1 && ends == 1, "SPD by its dial, one gesture: %g, %d begins, %d ends", own(arp + A_SPD), begins, ends);
          dbl(ax + 12 + 27, ay + 82 + 50);
          CHECK(own(arp + A_SPD) == 5, "a double-click on the dial: its default, %g", own(arp + A_SPD));
+         drag(ax + 39 + 58, ay + 82 + 50, -40);
+         drag(ax + 39 + 116, ay + 82 + 50, -40);
+         CHECK(own(arp + A_RNGE) == 2 && own(arp + A_OJMP) == 3, "ARP RNGE and OJMP should move a fifth of their ranges");
+         dbl(ax + 39 + 58, ay + 82 + 50);
+         dbl(ax + 39 + 116, ay + 82 + 50);
          const CGFloat av = ay + 82 + 80;
          const NSRect readout = NSMakeRect(ax + 12, av - 7, 54, 25);
          const uint64_t normal = rectHash(readout);
@@ -3065,8 +3071,8 @@ int main(int argc, char **argv) {
          shot(dir, "37_super_transpose");
          drag(nx + 40 + 38, 12 + 54 + 32 + 11, -20);
          CHECK(own(SU_TR_TRACK + 1) == 64 + 13, "track 2 up 13: %g", own(SU_TR_TRACK + 1));
-         typeSetup(nx + 78, 109, OWN + SU_TR_TRACK + 1, @"-12", 52);
-         resetBox(nx + 78, 109);
+         typeSetup(nx + 78 - 7, 109, OWN + SU_TR_TRACK + 1, @"-12", 52);   /* the sign */
+         resetBox(nx + 78 + 24, 109, OWN + SU_TR_TRACK + 1);
          typeSetup(nx + 289, 178, OWN + SU_TR, @"+1 oct", 76);
          dbl(nx + 289, 148);
          drag(nx + 262 + 27, 12 + 86 + 50, 20);
@@ -3141,18 +3147,44 @@ int main(int argc, char **argv) {
          click(jx + 250 + 40, 12 + 15);
          CHECK(own(joy + SU_JOY_MIRR) == 0 && rectHash(NSMakeRect(jx + 12 + 170, 12 + 32, 162, 16)) != mirrored, "MIRR R/L off, and the heading says so");
          drag(jx + 12 + 170 + 27, 12 + 50 + 50, -40);
-         CHECK(own(joy + 6) == 4, "JOY L's own PAGE now: %g", own(joy + 6));
+         CHECK(own(joy + 6) == 2, "JOY L's own PAGE now: %g", own(joy + 6));
          dbl(jx + 12 + 170 + 27, 12 + 50 + 50);
          click(jx + 250 + 40, 12 + 15);
          drag(jx + 12 + 54 + 27, 12 + 50 + 50, -40);   /* JOY R's first DEST: the bend's range, which BEND shows too */
          flush();
-         CHECK(own(joy + 1) == 5 && val(2 * 256 + P_BEND) == 5, "JOY R's DEST and the track's BEND are one: %g %g", own(joy + 1), val(2 * 256 + P_BEND));
+         CHECK(own(joy + 1) == 2 && val(2 * 256 + P_BEND) == 2, "JOY R's DEST and the track's BEND are one: %g %g", own(joy + 1), val(2 * 256 + P_BEND));
          dbl(jx + 12 + 54 + 27, 12 + 50 + 50);
+         /* JOY R, VEL and KEY have the same second row. Compare a fifth of each dial's
+          * range, a fine drag and a series of small scroll events from the same defaults. */
+         void (^checkRow)(CGFloat, CGFloat, int) = ^(CGFloat left, CGFloat y, int first) {
+            const int fifth[] = {2, 1, 89}, fine[] = {1, 1, 74};
+            for (int k = 0; k < 3; ++k) {
+               const CGFloat x = left + 54 * k;
+               const int id = first + k;
+               drag(x, y, -40);
+               CHECK(val(id) == fifth[k], "drag on %d: %g", id, val(id));
+               dbl(x, y);
+               stroke(NO, NSEventModifierFlagShift, 2, (CGFloat[]){x, y, x, y - 160});
+               CHECK(val(id) == fine[k], "fine drag on %d: %g", id, val(id));
+               dbl(x, y);
+               for (int n = 0; n < 10; ++n) scroll(x, y, 20, n ? 2 : 1, 0, YES);
+               CHECK(val(id) == fifth[k], "scroll on %d: %g", id, val(id));
+               if (k == 0) {   /* a new scroll starts at the displayed page, not the previous 1.6 */
+                  scroll(x, y, 0, 4, 0, YES);
+                  scroll(x, y, -30, 1, 0, YES);
+                  CHECK(val(id) == 2, "fraction carried into a new PAGE scroll on %d", id);
+               }
+               dbl(x, y);
+            }
+         };
+         checkRow(jx + 39, 210, OWN + joy + 3);
          /* VEL beside it still opens, and a click outside closes */
          click(1224 + 44 + 20, SETUP_Y);
          CHECK(setup() == 0, "VEL's window: %d", setup());
+         checkRow(1214 - 178 + 35, 208, 2 * 256 + P_ASSIGN + 3);
          click(1224 + 88 + 20, SETUP_Y);
          CHECK(setup() == 1, "KEY's");
+         checkRow(1214 - 254 + 35, 208, 2 * 256 + P_ASSIGN + 9);
          click(300, 300);
          CHECK(setup() < 0, "closed by a click outside");
          CHECK([[V valueForKey:@"overlaps"] intValue] == 0, "overlaps: %d", [[V valueForKey:@"overlaps"] intValue]);
@@ -3604,7 +3636,7 @@ int main(int argc, char **argv) {
                click(1246, 396);
                typeSetup(1174, 408, X + OWN + SU_SWING, @"24%", 2);
                CHECK(val(OWN + SU_SWING) == 0, "typed SWING changed Normal");
-               resetBox(1174, 408);
+               resetBox(1174 + 24, 408, X + OWN + SU_SWING);
                CHECK(val(X + OWN + SU_SWING) == 15, "extended SWING did not reset to 50%%");
                NSMenu *bend = [V valueForKey:@"bendMenu"];
                NSMenuItem *preset = [bend itemWithTag:5];
