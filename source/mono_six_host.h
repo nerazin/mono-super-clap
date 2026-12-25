@@ -61,6 +61,7 @@ typedef struct {
    int waiting;                 /* 0x2c0d8a: settings changed, taken at the next note into the list */
    int sounding;                /* 0x26d020 */
    int8_t last;                 /* 0x2bc25b: the note sounding */
+   int8_t rhythm_step;          /* display only: last step visited, 1..64 including rests, 0 before the first clock */
    int8_t sorted[32], played[32];   /* 0x2bbae0, 0x2bbba0 */
 } M6Arp;
 
@@ -275,6 +276,7 @@ static int m6_put(MonoSixHost *c, M6Msg *out, int n, int on, int t, int key, int
 static void m6_arp_reset(MonoSixHost *c, int t) {
    M6Arp *a = &c->arp[t];
    a->pos = a->count = a->keys = a->div = a->at = a->oct = a->first = 0;
+   a->rhythm_step = 0;
    a->dir = 1;
    c->rnd_a = 0x12d3d16;
    c->rnd_b = 0x27b35ea9;
@@ -348,6 +350,7 @@ static int m6_arp_on(MonoSixHost *c, int t, int note, int seq, M6Msg *out, int n
          a->pos = 0;
          a->oct = -1;
          a->at = 0;
+         a->rhythm_step = 0;
       }
       if (a->count == 1) { a->first = 1; a->div = now->speed; }
    }
@@ -401,6 +404,7 @@ static int m6_arp_clock(MonoSixHost *c, int t, M6Msg *out, int n) {
    a->div = 0;
    if (a->count < 1 || (a->waiting && (a->trigs & 1))) return m6_arp_quiet(c, t, out, n);
    const int step = s->step[a->at & 63], count = a->count, play = s->play & 7, jump = s->play >> 3;
+   a->rhythm_step = (int8_t)(a->at + 1);   /* at will point to the next step, possibly in a different loop */
    if (++a->at >= s->length) a->at = 0;
    if (step == -1) return n;
    if (play <= M6_PLAY_UP) {

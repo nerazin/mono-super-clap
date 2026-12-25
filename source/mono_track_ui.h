@@ -67,6 +67,7 @@ typedef struct {
    _Atomic int8_t rec_step;                   /* the step a turn is recorded on, the nearest */
    _Atomic int rec_hold;                      /* the knob held down, id << 8 | value, or -1 */
    _Atomic int8_t live[UI_LOCKS];             /* a value just recorded, to sound at once, or -1 */
+   _Atomic int8_t arp_step;                   /* this track's current rhythm step, 0..63, -1 if idle */
    /* the copied trig: main thread only, kept while the plug-in lives, not saved */
    int clip_full, clip_bits, clip_pitch;
    uint8_t clip_chord[UI_CHORD];
@@ -109,6 +110,7 @@ void mt_ui_tried(const clap_plugin_t *p);                       /* what was trie
 void mt_ui_pattern_changed(const clap_plugin_t *p, const char *what);   /* one undo step, named, unless a change is open */
 void mt_ui_change_begin(const clap_plugin_t *p);   /* the edits until mt_ui_change_end are one undo step */
 void mt_ui_change_end(const clap_plugin_t *p);
+void mt_ui_change_cancel(const clap_plugin_t *p);   /* host state already replaced the edit */
 void mt_ui_rec(const clap_plugin_t *p, bool on);   /* off ends the pass: one undo step */
 void mt_ui_rec_turn(const clap_plugin_t *p, int id, double value);   /* sounds, and locks the nearest step */
 void mt_ui_rec_hold(const clap_plugin_t *p, int id, double value);   /* locks every step the playhead comes to, until id -1 */
@@ -180,10 +182,12 @@ void mt_ui_own_set(const clap_plugin_t *p, int k, int v);
 void mt_ui_own_end(const clap_plugin_t *p, int k);
 void mt_ui_own_text(const clap_plugin_t *p, int k, int v, char *out, uint32_t cap);   /* a joystick row's DEST by its parameter's name */
 bool mt_ui_own_value(const clap_plugin_t *p, int k, const char *text, double *v);
-void mt_ui_meter(const clap_plugin_t *p, float peak[SU_TRACKS][2]);
-/* The shown pattern's arpeggiator of this track: its rhythm and offset track, 16 steps. -1: the step rests; else its offset + 64. */
-int mt_ui_arp_step(const clap_plugin_t *p, int i);
-void mt_ui_arp_step_set(const clap_plugin_t *p, int i, int v);   /* an undo step, unless a change is open */   /* each track's largest output sample since the last call, 1 full scale */
+void mt_ui_meter(const clap_plugin_t *p, float peak[SU_TRACKS][2]);   /* each track's largest output sample since the last call, 1 full scale */
+/* The arpeggiators use track 1's pattern even at PER TRACK. Keep that pattern for the duration of an edit.
+ * The rhythm track has 16 or 64 steps. -1 is a rest, else the offset + 64. */
+int mt_ui_arp_pattern(const clap_plugin_t *p);
+int mt_ui_arp_step(const clap_plugin_t *p, int pattern, int i);
+void mt_ui_arp_step_set(const clap_plugin_t *p, int pattern, int i, int v);   /* an undo step, unless a change is open */
 int mt_ui_sysex_kit(const clap_plugin_t *p, uint8_t *out);   /* the kit being played, saved in the memory, as its dump (MT_UI_SYSEX bytes at most); 0 for a plug-in of one track */
 
 /* The editor (mono_track_gui.m). */

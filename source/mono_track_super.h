@@ -1221,6 +1221,10 @@ static void su_deactivate(const clap_plugin_t *p) {
    u->active = false;
 }
 static void su_plug_reset(const clap_plugin_t *p) { su_reset(p->plugin_data); }
+static void su_clear_arp_display(const clap_plugin_t *p) {
+   Super *u = p->plugin_data;
+   for (int t = 0; t < SU_TRACKS; ++t) atomic_store_explicit(&u->track[t]->ui.arp_step, -1, memory_order_relaxed);
+}
 
 /* A note through the unit's handler, then what it makes of it to the tracks: a note from outside as a host's note to a
  * track alone (the editor learns it), one passed on by TRIG POS with the track's MIDI TRIGS, the sequencer's with all three. */
@@ -1485,7 +1489,15 @@ static clap_process_status su_process(const clap_plugin_t *p, const clap_process
       }
    }
    for (; next < count; ++next) su_event(u, ev->get(ev, next));
-   for (int t = 0; t < SU_TRACKS; ++t) ui_flush(u->track[t], pr->out_events);
+   for (int t = 0; t < SU_TRACKS; ++t) {
+      /* Publish the rhythm position once per buffer. A SID chord can keep running after key-up,
+       * and a held key can play with the transport stopped. Neither the host nor sounding tells us the step. */
+      const M6Arp *a = &u->cpu.arp[t];
+      const bool running = a->count && a->from == u->cpu.pattern && !(a->waiting && (a->trigs & 1))
+         && !(a->mode == M6_ARP_SID && a->count == 1 && !a->first);
+      atomic_store_explicit(&u->track[t]->ui.arp_step, running ? a->rhythm_step - 1 : -1, memory_order_relaxed);
+      ui_flush(u->track[t], pr->out_events);
+   }
    su_ui_flush(u, pr->out_events);
    const uint32_t answer = atomic_load_explicit(&u->sx_out_size, memory_order_acquire);
    if (answer && pr->out_events && pr->out_events->try_push) {   /* a dump that was asked for: the host copies it */
@@ -2225,6 +2237,7 @@ static bool su_load_for(const clap_plugin_t *p, const clap_istream_t *st, uint32
          atomic_store_explicit(&u->controls[su_slot(u)].value[j + 18 + 2], to_bits(64), memory_order_relaxed);
       }
       if (ok) su_restore_extra(u,extra);
+      su_clear_arp_display(p);
       atomic_store(&u->pat_fresh, true);
       atomic_store(&u->scene_fresh, true);
       atomic_store(&u->joy_fresh, true);
@@ -2730,16 +2743,20 @@ void mt_ui_track_toggle(const clap_plugin_t *p, int which, int step) {
 /* A step of the track's arpeggiator's rhythm and offset track, as the unit's ARPEGGIATOR window sets it with a TRIG key and
  * the arrows. It is the pattern's whose settings the arpeggiators play: the one playing, track 1's at PATTERNS = PER TRACK
  * (su_scene_sync). The arpeggiators read the track as it stands, at the next frame. */
-static _Atomic int8_t *su_arp_step(const Plugin *s, int i) {
-   Super *u = s->super;
-   return !u || i < 0 || i >= (expanded(s) ? 64 : 16) ? NULL : &u->rhythm[atomic_load_explicit(&u->track[0]->ui.cur, memory_order_relaxed)][s->base / SU_STRIDE][i];
+int mt_ui_arp_pattern(const clap_plugin_t *p) {
+   const Plugin *s = p->plugin_data;
+   return s->super ? su_cur(s->super, 0) : -1;
 }
-int mt_ui_arp_step(const clap_plugin_t *p, int i) {
-   _Atomic int8_t *at = su_arp_step(p->plugin_data, i);
+static _Atomic int8_t *su_arp_step(const Plugin *s, int pattern, int i) {
+   Super *u = s->super;
+   return !u || pattern < 0 || pattern >= UI_PATTERNS || i < 0 || i >= (expanded(s) ? 64 : 16) ? NULL : &u->rhythm[pattern][s->base / SU_STRIDE][i];
+}
+int mt_ui_arp_step(const clap_plugin_t *p, int pattern, int i) {
+   _Atomic int8_t *at = su_arp_step(p->plugin_data, pattern, i);
    return at ? atomic_load_explicit(at, memory_order_relaxed) : 64;
 }
-void mt_ui_arp_step_set(const clap_plugin_t *p, int i, int v) {
-   _Atomic int8_t *at = su_arp_step(p->plugin_data, i);
+void mt_ui_arp_step_set(const clap_plugin_t *p, int pattern, int i, int v) {
+   _Atomic int8_t *at = su_arp_step(p->plugin_data, pattern, i);
    if (!at || v < -1 || v > 127 || v == atomic_load_explicit(at, memory_order_relaxed)) return;
    atomic_store_explicit(at, (int8_t)v, memory_order_relaxed);
    mt_ui_pattern_changed(p, "Arp Step");
@@ -2929,7 +2946,7 @@ static const clap_plugin_t *su_new(const clap_host_t *host) {
    u->plugin = (clap_plugin_t){
       .desc = &su_descriptor, .plugin_data = u, .init = su_init, .destroy = su_destroy,
       .activate = su_activate, .deactivate = su_deactivate, .start_processing = plug_start,
-      .stop_processing = plug_stop, .reset = su_plug_reset, .process = su_process,
+      .stop_processing = su_clear_arp_display, .reset = su_plug_reset, .process = su_process,
       .get_extension = su_extension, .on_main_thread = su_main,
    };
    return &u->plugin;

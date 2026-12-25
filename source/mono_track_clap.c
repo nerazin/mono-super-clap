@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.29.2"
+#define MT_VERSION "0.29.3"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -763,6 +763,7 @@ static void reset(Plugin *s) {
    s->seq_clock = SEQ_STOPPED;
    seq_clear(s);
    atomic_store_explicit(&s->ui.step, -1, memory_order_relaxed);
+   atomic_store_explicit(&s->ui.arp_step, -1, memory_order_relaxed);
    memset(s->in, 0, sizeof s->in);
    memset(s->ext, 0, sizeof s->ext);
    memset(s->ext_last, 0, sizeof s->ext_last);
@@ -2387,6 +2388,11 @@ void mt_ui_change_end(const clap_plugin_t *p) {
    if (s->undo_name[0]) u->change_made(s->host, s->undo_name, NULL, 0, false);
    else u->cancel_change(s->host);
 }
+void mt_ui_change_cancel(const clap_plugin_t *p) {
+   Plugin *s = p->plugin_data;
+   s->undo_name[0] = 0;
+   mt_ui_change_end(p);
+}
 /* A pass, from what is recorded first until recording ends, is one undo step. No change is open in the host meanwhile. */
 static void rec_done(const clap_plugin_t *p) {
    const Plugin *s = p->plugin_data;
@@ -2616,6 +2622,7 @@ static Plugin *plugin_new(const clap_host_t *host, int m) {
    atomic_init(&s->ui.cur, 0);
    atomic_init(&s->ui.next, 0);
    atomic_init(&s->ui.step, -1);
+   atomic_init(&s->ui.arp_step, -1);
    atomic_init(&s->ui.trig_pitch, 60);
    atomic_init(&s->ui.rec, false);
    atomic_init(&s->ui.erase, false);

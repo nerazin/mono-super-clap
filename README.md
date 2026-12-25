@@ -120,8 +120,9 @@ data pages. See [Precise values](#precise-values) for the readouts added here.
   - **n ARP RNGE** (1 to 9 octaves) and **n ARP OJMP** (how many steps before the chord's end the octave moves on).
   - **n ARP TRIG AMP, FILT, LFO**: whether each note trigs them. With all three on a note is a note-off and a
     note-on; with one off the pitch moves and the trigs that are on are set. A cycle's first note trigs all.
-  - **n ARP LEN** (1 to 16): the length of the rhythm and offset track. The track itself (which steps rest, and each
-    step's offset in semitones) is stored with the pattern but cannot be edited yet: every step plays, none is moved.
+  - **n ARP LEN** sets the length of the rhythm and offset track, 1 to 16 steps in Normal and up to 64 in
+    [Extended Ranges](#extended-ranges-experimental). Edit the rests and semitone offsets in **ARP**.
+    They are stored with the pattern.
   - A pattern change silences a cycle that is playing: the new pattern's arpeggiator is taken at the next note,
     and the old one rests until then. So does the unit.
   - The sequencer's notes go into the arpeggiator as keys do. Its notes are transposed as any (TRANSPOSE).
@@ -210,13 +211,21 @@ Windows open over the LFO page, as VEL's and KEY's do, and close by their cross,
 - **JOY** (under ASSIGN, beside VEL and KEY): the stick's four ways, each with two rows of PAGE, DEST and ADD, and
   MIRR R/L and MIRR U/D in the window's bar. With MIRR on, JOY L takes JOY R's rows (JOY D takes JOY U's) and its
   own are still. A DEST reads as the parameter it is.
-- **ARP**: the shown track's arpeggiator: MODE, PLAY, SPD, RNGE, OJMP, LEN and the three trig switches, and
-  beside them its **rhythm and offset track** (since 0.17.0): sixteen steps, the ones past LEN dim. A step's cell
-  under the lane switches it between playing and resting, as its TRIG key does on the unit (it comes back at no
-  offset). In the lane a press sets the step's offset in semitones and a drag draws offsets across the steps, one
-  undo step a drag; a double-click is no offset. The lane shows two octaves each way; an offset can go on to -64
-  and +63 by dragging past it, and the number under the step says it. These steps are the pattern's, not
-  parameters: the host's undo has them, its automation does not.
+- **ARP** shows MODE, PLAY, SPD, RNGE, OJMP, LEN and the three trig switches for the selected track.
+  The **rhythm and offset track** shows 16 steps at a time. Steps past LEN are dim.
+  - The blue column and **STEP** counter follow the arpeggiator, including rests. A rest has a hollow
+    square. In Extended Ranges the blue dot marks the page playing. The white tab stays on the page
+    you chose. Hover over a step to see its number and offset or REST.
+  - Click a square below the graph to switch a step off or bring it back at zero.
+    Click in the graph to set an offset, drag across steps to draw, or double-click to reset to zero.
+    A quick drag fills in the steps it crosses. The graph marks two octaves each way.
+    Drag past the edge to reach −64 or +63 semitones.
+  - Scroll over a step to move by one semitone per wheel notch. A trackpad takes eight points of travel
+    per semitone and ignores momentum after lift-off. Scrolling leaves rests alone.
+  - Double-click the number below a square to type a whole number from −64 to +63, such as `+7` or
+    `-12 st`. Return or Tab applies it. Esc cancels. Entering a value on a rest turns that step on.
+  - Each drag or continuous scroll is one undo step. Offsets and rests belong to the pattern and
+    have no automation lanes.
 - **TRANSPOSE**: each track's transpose, SCALE and KEY, and the pattern's.
 - **TRIG**: the six tracks' TRIG POS, PORTAMENTO and the three LEGATO switches (the unit's KIT > TRIG).
 - **MULTI TRIG**: MULTI ENV's ATK, DEC, SUS and REL, the split's key and track, the channel and the mode.
@@ -348,9 +357,8 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
   a user's waveform (none for the factory's, as on the unit).
 - **What a pattern's dump holds**: for each track its AMP, FILT and LFO trigs, NOTE OFF and trigless steps, pitches,
   chord notes, the parameter locks of its seven pages, its swing track, its slide track and its arpeggiator with
-  the rhythm track; for the pattern its length and speed, TRANSPOSE's settings, the swing amount and its kit. So a
-  dump is also the way to set the swing, slide and rhythm tracks, which the editor cannot edit yet. The MIDI
-  tracks' part has no place here; it is kept as it came and goes back out with the pattern.
+  the rhythm track. The dump also holds the pattern's length and speed, TRANSPOSE settings, swing amount and
+  kit. The plug-in keeps the MIDI tracks as received and sends them back out with the pattern.
 - **A pattern's kit.** On the unit every pattern names a kit, which is loaded when the pattern begins. Here a
   pattern names a kit only if its dump was received: when such a pattern begins, and its kit is in the memory and
   is not the one being played, that kit is loaded. As on the unit, what was changed in the kit being played and
@@ -904,6 +912,15 @@ all 21 machines with SYN controls. GND GND has none. The audio comparison
 with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
+
+0.29.3 adds the ARP playhead, scrolling and typed offsets. Offscreen AppKit tests
+drive the arpeggiator through rests, a short loop and all 64 steps, including page
+and track changes. They check the drawn marker, SID, a held key with the transport
+stopped, simulated wheel and trackpad gestures, undo and state recall during edits.
+I checked the editor at 50%, 100%, 150% and 200% with precise values shown and hidden.
+The DSP and state format are unchanged. In Normal, all 25,344,000 output words
+in 264,000 blocks matched emulated OS 1.32B, including POLY. I have not tried this
+build in Bitwig or tested the gestures on a physical trackpad.
 
 0.29.2 separates the number from the rest of the button for double-clicks.
 I checked entry and reset on SWING and all six track TRANSPOSE buttons at

@@ -24,6 +24,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -35,7 +36,7 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_29_0
+#define MTEditorView MonoSuperEditorView_0_29_3
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -349,7 +350,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    uint64_t _listSteps; /* or the locks of these steps, held when it opened, */
    NSRect _listBox;     /* where it is */
    NSTextField *_field; /* a value being typed: for control _fieldCtl, parameter _fieldId, */
-   NSString *_ownInitial;   /* leaving an untouched setup field must not undo automation */
+   NSString *_setupInitial;   /* unchanged setup fields leave automation and rhythm steps alone */
    int _fieldCtl, _fieldId;
    uint64_t _fieldSteps;   /* or the locks of these steps, held when it opened */
    double _lenValue;    /* LEN's drag or scroll, between whole steps */
@@ -395,10 +396,16 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    BOOL _listSynOnly;   /* pointer over a machine's RESET SYN button */
    NSRect _listFrom;    /* what was pressed to open it: let go there, the list stays open, for a click on a line */
    NSPoint _listAt;     /* and where: let go without a move, it stays open too, though a line may lie under the pointer (an LFO's list opens over its value) */
-   int _arpPage, _trackingId, _trackingStart;
+   int _arpPage, _arpAt, _arpHover;   /* page being edited, step playing, step under the pointer */
+   int _rhythmPattern;   /* pattern where a drag, scroll or text entry started */
+   int _rhythmScroll;    /* step collecting trackpad motion, or -1 */
+   double _rhythmDelta;
+   BOOL _rhythmChanged;
+   BOOL _rhythmDrag;
+   int _rhythmLast, _rhythmValue;   /* previous step and offset, to fill gaps in a fast stroke */
+   int _trackingId, _trackingStart;
    CGFloat _trackingY;
    BOOL _trackingMoved;
-   BOOL _rhythmDrag;    /* a drag draws offsets in the rhythm and offset track */
    int _laneDrag;       /* the lane a press paints, or -1; _laneOn what it paints, _lanePad the cell it was last on */
    BOOL _laneOn;
    int _lanePad;
@@ -425,6 +432,7 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    _params = plugin->get_extension(plugin, CLAP_EXT_PARAMS);
    for (int i = 0; i < NPARAM; ++i) _params->get_info(plugin, (clap_id)i, &_info[i]);
    _dragCtl = _dragId = _scrollId = _flashCtl = _setup = _hover = _fieldCtl = _pin = _list = _gridHover = _ownDrag = _ownScroll = _laneDrag = -1;
+   _arpAt = _arpHover = _rhythmScroll = -1;
    _track = mt_ui_track(plugin);
    const int page = mt_ui_scale_page(plugin);
    _page = page <= [self lastPage] ? page : 0;   /* a shorter track leaves the window's choice intact */
@@ -821,6 +829,20 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    case W_ARP: {
       drawText("TRIG", NSMakeRect(x + 12, y + 213, 44, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
       drawText("RHYTHM AND OFFSET TRACK", NSMakeRect(x + 290, y + 36, 250, 12), 10, NSFontWeightMedium, C(MUTED, 1), NSTextAlignmentLeft);
+      char detail[32];
+      if (_arpAt >= 0) {
+         snprintf(detail, sizeof detail, "STEP %02d / %02d", _arpAt + 1, mt_ui_arp_length(_p));
+         drawText(detail, NSMakeRect(x + 524, y + 8, 124, 15), 11, NSFontWeightSemibold, C(NOTE, 1), NSTextAlignmentRight);
+      }
+      if (_field && _c[_fieldCtl].kind == C_RHYTHM) {
+         snprintf(detail, sizeof detail, "%02d  −64 … +63 st", _fieldId + 1);
+         drawText(detail, NSMakeRect(x + 556, y + 36, 118, 12), 10, NSFontWeightMedium, C(VALUE, 1), NSTextAlignmentRight);
+      } else if (_arpHover >= 0 && !_field) {
+         const int v = mt_ui_arp_step(_p, mt_ui_arp_pattern(_p), _arpHover);
+         if (v < 0) snprintf(detail, sizeof detail, "%02d  REST", _arpHover + 1);
+         else snprintf(detail, sizeof detail, v == 64 ? "%02d  %d st" : "%02d  %+d st", _arpHover + 1, v - 64);
+         drawText(detail, NSMakeRect(x + 556, y + 36, 118, 12), 10, NSFontWeightMedium, C(VALUE, 1), NSTextAlignmentRight);
+      }
       [C(LINE, 1) setFill];
       NSRectFill(NSMakeRect(x + 254, y + 36, 1, 210));
       for (int st = -24; st <= 24; st += 12) {   /* the lane's octaves */
@@ -1046,9 +1068,13 @@ static NSRect faderRail(const Ctl *c) {
 /* The arpeggiator's rhythm and offset track: a step that plays has a bar from the lane's middle to its offset in semitones
  * and a lit cell under it; one that rests has neither. The steps past LEN are dim: the track turns back before them. */
 - (int)rhythmStep:(NSPoint)pt in:(const Ctl *)c { const int i = (int)floor((pt.x - c->r.origin.x) / kStepW); return (i < 0 ? 0 : i > 15 ? 15 : i) + (mt_ui_expanded(_p) ? _arpPage * 16 : 0); }
+- (int)rhythmHit:(NSPoint)pt in:(const Ctl *)c {
+   return mt_ui_expanded(_p) && pt.y < c->r.origin.y + 18 ? -1 : [self rhythmStep:pt in:c];
+}
 - (void)drawRhythm:(const Ctl *)c {
    const BOOL wide = mt_ui_expanded(_p);
    const int first = wide ? _arpPage * 16 : 0, len = mt_ui_arp_length(_p);
+   const int pattern = mt_ui_arp_pattern(_p);
    const CGFloat x = c->r.origin.x, y = c->r.origin.y + (wide ? 18 : 0);
    const CGFloat height = kLaneH2 - (wide ? 18 : 0), mid = y + height / 2;
    if (wide) for (int j = 0; j < 4; ++j) {
@@ -1057,29 +1083,51 @@ static NSRect faderRail(const Ctl *c) {
       snprintf(range, sizeof range, "%d–%d", 16*j+1, 16*j+16);
       fillRound(tab, 3, j == _arpPage ? C(VALUE, 1) : C(DARK, 0.6));
       drawText(range, tab, 10, NSFontWeightMedium, j == _arpPage ? C(DARK, 1) : C(TEXT, 0.85), NSTextAlignmentCenter);
+      if (_arpAt >= 0 && _arpAt / 16 == j) {   /* playback never takes the page away from an edit */
+         const NSRect dot = NSMakeRect(tab.origin.x + 7, NSMidY(tab) - 2.5, 5, 5);
+         fillRound(dot, 2.5, C(NOTE, 1));
+         if (j == _arpPage) fillRound(dot, 2.5, C(DARK, 0.32));
+      }
    }
    fillRound(NSMakeRect(x, y, c->r.size.width, height), 4, C(DARK, 0.6));
    [C(LINE, 0.7) setFill];
    for (int st = -24; st <= 24; st += 12) NSRectFill(NSMakeRect(x, mid - kSemi * st, c->r.size.width, st ? 0.5 : 1));
    for (int i = 0; i < 16; ++i) {
-      const int v = mt_ui_arp_step(_p, first + i);
+      const int step = first + i, v = mt_ui_arp_step(_p, pattern, step);
+      const BOOL now = step == _arpAt, editing = _fieldCtl == c - _c;
+      const BOOL hot = editing ? step == _fieldId : step == _arpHover && !_field;
       const CGFloat cx = x + kStepW * i, a = first + i < len ? 1 : 0.3;
       const NSRect cell = NSMakeRect(cx + 2, y + height + 6, kStepW - 4, 18);
       char t[8] = "\u2013";
       if (i && i % 4 == 0) { [C(LINE, 0.7) setFill]; NSRectFill(NSMakeRect(cx - 0.5, y, 1, height)); }   /* the beats */
+      if (now || hot) {
+         fillRound(NSMakeRect(cx, y, kStepW, height), 2, now ? C(NOTE, 0.16) : C(VALUE, 0.08));
+         if (now) fillRound(NSMakeRect(cx + 2, y, kStepW - 4, 2), 1, C(NOTE, 1));
+      }
       if (v >= 0) {
          const CGFloat top = fmin(fmax(mid - kSemi * (v - 64), y + 1), y + height - 1);   /* past three octaves the bar stops at the lane's edge: the number says the rest */
-         fillRound(NSMakeRect(cx + 5, fmin(top, mid) - 1, kStepW - 10, fabs(top - mid) + 2), 2, C(VALUE, 0.9 * a));
-         fillRound(cell, 3, C(VALUE, a));
+         fillRound(NSMakeRect(cx + 5, fmin(top, mid) - 1, kStepW - 10, fabs(top - mid) + 2), 2, now ? C(NOTE, 1) : C(VALUE, 0.9 * a));
+         fillRound(cell, 3, C(now ? NOTE : VALUE, a));
          snprintf(t, sizeof t, v == 64 ? "0" : "%+d", v - 64);
-      } else strokeRound(cell, 3, 1, C(MUTED, 0.6 * a));
-      drawText(t, NSMakeRect(cx - 3, y + height + 28, kStepW + 6, 12), 9, NSFontWeightRegular, C(v >= 0 ? TEXT : MUTED, 0.85 * a), NSTextAlignmentCenter);
+      } else strokeRound(cell, 3, now ? 1.5 : 1, now ? C(NOTE, 1) : C(MUTED, 0.6 * a));
+      if (editing && abs(step - _fieldId) <= 1) continue;   /* room for the field, including the optional " st" */
+      if (hot) fillRound(NSMakeRect(cx + 1, y + height + 27, kStepW - 2, 14), 3, C(MUTED, 0.3));
+      drawText(t, NSMakeRect(cx - 3, y + height + 28, kStepW + 6, 12), 9, now ? NSFontWeightBold : NSFontWeightRegular,
+               now ? C(NOTE, 1) : hot ? C(VALUE, 1) : C(v >= 0 ? TEXT : MUTED, 0.85 * a), NSTextAlignmentCenter);
    }
 }
 /* The offset at a point of the lane, in the step under it: drawn as the pointer goes. */
 - (void)drawOffset:(NSPoint)pt in:(const Ctl *)c {
    const int st = (int)lround((c->r.origin.y + kLaneH2 / 2 + (mt_ui_expanded(_p) ? 9 : 0) - pt.y) / kSemi);
-   mt_ui_arp_step_set(_p, [self rhythmStep:pt in:c], 64 + (st < -64 ? -64 : st > 63 ? 63 : st));
+   const int step = [self rhythmStep:pt in:c], value = 64 + (st < -64 ? -64 : st > 63 ? 63 : st);
+   const int distance = abs(step - _rhythmLast), dir = step > _rhythmLast ? 1 : -1;
+   for (int i = 1; i < distance; ++i) {
+      const int v = (int)lround(_rhythmValue + (value - _rhythmValue) * (double)i / distance);
+      mt_ui_arp_step_set(_p, _rhythmPattern, _rhythmLast + dir * i, v);
+   }
+   mt_ui_arp_step_set(_p, _rhythmPattern, step, value);
+   _arpHover = _rhythmLast = step;
+   _rhythmValue = value;
 }
 /* A button that opens a window, lit while it is open. */
 - (void)drawWinButton:(const Ctl *)c {
@@ -1692,6 +1740,7 @@ static NSRect faderRail(const Ctl *c) {
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
    _routePoint = pt;
    const int i = [self hit:pt];
+   _arpHover = i >= 0 && _c[i].kind == C_RHYTHM && !_field ? [self rhythmHit:pt in:&_c[i]] : -1;
    [self setHover:i >= 0 && _c[i].kind == C_SIZE ? i : [self valueHit:pt]];
 }
 - (void)mouseMoved:(NSEvent *)e {
@@ -1705,6 +1754,7 @@ static NSRect faderRail(const Ctl *c) {
 - (void)mouseExited:(NSEvent *)e {
    (void)e;
    _routePoint = NSZeroPoint;
+   _arpHover = -1;
    [self setHover:-1];
    _gridHover = -1;
    if (!_pinLoose) return;
@@ -1717,31 +1767,35 @@ static NSRect faderRail(const Ctl *c) {
 
 /* A field over the value, holding its text, selected. While a step is held it types
  * that step's lock, as turning the knob would. */
-- (void)openField:(int)i {
+- (void)openField:(int)i rhythmStep:(int)step {
    const Ctl *c = &_c[i];
-   const int ident = [self paramOf:c];
-   const BOOL own = ownField(c);
+   const BOOL rhythm = c->kind == C_RHYTHM, own = ownField(c), setup = own || rhythm;
+   const int ident = rhythm ? step : [self paramOf:c];
    char t[CLAP_NAME_SIZE] = "";
-   if (own) [self ownText:ident text:t];
+   if (rhythm) {
+      const int v = mt_ui_arp_step(_p, _rhythmPattern, step);
+      if (v >= 0) snprintf(t, sizeof t, v == 64 ? "%d" : "%+d", v - 64);
+      _arpHover = -1;
+   } else if (own) [self ownText:ident text:t];
    else {
       const double v = c->kind == C_FADER ? [self levelOf:c] : [self turns:ident] ? [self sounding:ident] : [self shown:ident];
       _params->value_to_text([self targetOf:c], (clap_id)ident, v, t, sizeof t);
    }
-   char *unit = own || mt_ui_precise(_p, ident) ? strstr(t, " (") : NULL;
+   char *unit = setup || mt_ui_precise(_p, ident) ? strstr(t, " (") : NULL;
    if (unit) *unit = 0;   /* a precise value typed replaces it, so it has none */
    [self endScroll];
    const unsigned h = [self held];
    _fieldCtl = i;
    _fieldId = ident;
-   _fieldSteps = !own && ident < UI_LOCKS ? [self heldSteps] : 0;
+   _fieldSteps = !setup && ident < UI_LOCKS ? [self heldSteps] : 0;
    _edited |= h;   /* a key let go while typing is no tap */
-   const NSRect box = [self valueBox:c];
-   const BOOL center = own || c->kind == C_KNOB;
-   const CGFloat w = own ? fmax(c->r.size.width, 60) : fmax(box.size.width + 8, center ? c->r.size.width : 64);
+   const NSRect box = rhythm ? NSMakeRect(c->r.origin.x + (step % 16) * kStepW, c->r.origin.y + kLaneH2 + 26, kStepW, 16) : [self valueBox:c];
+   const BOOL center = setup || c->kind == C_KNOB;
+   const CGFloat w = rhythm ? 46 : own ? fmax(c->r.size.width, 60) : fmax(box.size.width + 8, center ? c->r.size.width : 64);
    NSTextField *f = [NSTextField textFieldWithString:[NSString stringWithUTF8String:t]];
-   _ownInitial = own ? f.stringValue : nil;
-   f.frame = NSMakeRect(center ? NSMidX(box) - w / 2 : NSMaxX(box) - w, own ? floor(NSMidY(box) - 8) : box.origin.y, w, 17);
-   f.font = mono(10, NSFontWeightRegular);
+   _setupInitial = setup ? f.stringValue : nil;
+   f.frame = NSMakeRect(center ? NSMidX(box) - w / 2 : NSMaxX(box) - w, setup ? floor(NSMidY(box) - 8) : box.origin.y, w, 17);
+   f.font = mono(rhythm ? 9 : 10, NSFontWeightRegular);
    f.alignment = center ? NSTextAlignmentCenter : NSTextAlignmentRight;
    f.bezeled = f.bordered = NO;
    f.drawsBackground = YES;
@@ -1757,12 +1811,13 @@ static NSRect faderRail(const Ctl *c) {
    f.delegate = self;
    [self setHover:-1];
    _field = f;
-   if (own) [self setNeedsDisplayInRect:c->r];
+   if (setup) [self setNeedsDisplayInRect:c->r];
    [self addSubview:f];
    [self.window makeKeyWindow];
    [self.window makeFirstResponder:f];
    if ([f.currentEditor isKindOfClass:NSTextView.class]) ((NSTextView *)f.currentEditor).insertionPointColor = C(VALUE, 1);
 }
+- (void)openField:(int)i { [self openField:i rhythmStep:-1]; }
 /* ---- picking a value from a list -------------------------------------------- */
 
 /* The LFOs' TRIG and WAVE: a double-click on the value lists every one, the one shown ticked and where the value was. Drawn here,
@@ -1867,29 +1922,45 @@ static const CGFloat kListRow = 18, kSynOnlyWidth = 94;
    }
 }
 
+/* Rhythm offsets are signed whole semitones, stored in a pattern as offset + 64. */
+static BOOL rhythmValue(NSString *input, double *value) {
+   NSString *s = [input stringByReplacingOccurrencesOfString:@"\u2212" withString:@"-"];
+   const char *text = s.UTF8String;
+   if (!text) return NO;
+   char *end;
+   const long n = strtol(text, &end, 10);
+   if (end == text || n < -64 || n > 63) return NO;
+   while (*end == ' ') ++end;
+   if (*end && strcasecmp(end, "st")) return NO;
+   *value = n + 64;
+   return YES;
+}
 /* how: 0 drops the text (Esc); 1 takes it, or beeps and stays open when it reads as no
  * value (Enter, Tab); 2 takes it if it reads (the field left any other way). */
 - (void)closeField:(int)how {
    NSTextField *f = _field;
    if (!f) return;
-   const BOOL own = _ownInitial != nil;
+   const BOOL rhythm = _c[_fieldCtl].kind == C_RHYTHM, setup = _setupInitial != nil;
    NSString *input = f.stringValue;
-   if (own) {
+   if (setup) {
       input = [input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-      if ([input isEqualToString:_ownInitial] || [self ownOff:_fieldId]) how = 0;
+      if ([input isEqualToString:_setupInitial] || (rhythm ? _rhythmPattern != mt_ui_arp_pattern(_p) : [self ownOff:_fieldId])) how = 0;
    }
    double v = 0;
    int spd = 0, mult = 0;
    const int step = _fieldSteps ? __builtin_ctzll(_fieldSteps) : -1;
    const char *typed = input.UTF8String;
-   const BOOL cycle = how && !own && isSpeed(_fieldId) && mt_ui_cycle_from(_p, typed, [self multOf:_fieldId step:step], &spd, &mult);
+   const BOOL cycle = how && !setup && isSpeed(_fieldId) && mt_ui_cycle_from(_p, typed, [self multOf:_fieldId step:step], &spd, &mult);
    if (cycle) v = spd;
-   const BOOL ok = cycle || (how && (own ? mt_ui_own_value(_p, _fieldId, typed, &v)
-                                       : mt_ui_value(_p, _fieldId, typed, [self beside:_fieldId step:step], &v)));
+   const BOOL ok = cycle || (how && (rhythm ? rhythmValue(input, &v)
+                                       : setup ? mt_ui_own_value(_p, _fieldId, typed, &v)
+                                               : mt_ui_value(_p, _fieldId, typed, [self beside:_fieldId step:step], &v)));
    if (how == 1 && !ok) { NSBeep(); [f.currentEditor selectAll:nil]; return; }   /* selectText: would end the editing */
    _field = nil;   /* first: giving up the focus below ends the editing, which calls back here */
-   _ownInitial = nil;
-   if (ok && own) {
+   _setupInitial = nil;
+   if (ok && rhythm) {
+      mt_ui_arp_step_set(_p, _rhythmPattern, _fieldId, (int)v);
+   } else if (ok && setup) {
       if (v != mt_ui_own(_p, _fieldId)) mt_ui_own_set(_p, _fieldId, (int)lrint(v));
    } else if (ok && _fieldSteps) {
       const int8_t x = (int8_t)lrint([self clampTo:_fieldId value:v]);
@@ -2298,6 +2369,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    [self endOwn];
    mt_ui_set_extended(_p, !mt_ui_extended(_p));
    _arpPage = 0;
+   _arpHover = _arpAt = -1;
    /* The default used by a double click changes with the range. */
    for (int i = 0; i < P_LEVEL; ++i) _params->get_info(_p, (clap_id)i, &_info[i]);
    self.needsDisplay = YES;
@@ -2350,6 +2422,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    if (_rhythmDrag) { _rhythmDrag = NO; mt_ui_change_end(_p); }
    [self endLane];
    _winSeen = -1;
+   _arpHover = _arpAt = -1;
    if (_dragId >= 0) [self endDrag];
    _dragCtl = -1;
    [self endScroll];
@@ -2556,10 +2629,13 @@ static uint64_t mixText(uint64_t h, const char *t) {
       h = mix(h, mt_ui_precise_hidden() ? -1 : [self stripLevel:c]);
       return mix(mix(h, (double)lround(_meter[c->id][0] * 166)), (double)lround(_meter[c->id][1] * 166));
    case C_CLOSE: return h;
-   case C_RHYTHM:
-      h = mix(h, _arpPage);
-      for (int i = 0; i < 16; ++i) h = mix(h, mt_ui_arp_step(_p, i + (mt_ui_expanded(_p) ? 16 * _arpPage : 0)));
+   case C_RHYTHM: {
+      const int pattern = mt_ui_arp_pattern(_p), first = mt_ui_expanded(_p) ? 16 * _arpPage : 0;
+      h = mix(mix(mix(mix(h, mt_ui_expanded(_p)), first), _arpAt), _arpHover);
+      h = mix(h, _fieldCtl == c - _c ? _fieldId : -1);
+      for (int i = 0; i < 16; ++i) h = mix(h, mt_ui_arp_step(_p, pattern, first + i));
       return mix(h, mt_ui_arp_length(_p));
+   }
    case C_GRID: {
       const int next = [self patNext];
       h = mix(mix(mix(mix(mix(h, [self patNow]), next), _cursor), _gridHover), next != [self patNow] ? [self pulseLevel] : 0);
@@ -2594,6 +2670,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
 - (void)tick:(id)sender {
    (void)sender;
    if (_scrollId >= 0 && CACurrentMediaTime() > _scrollUntil && !(_scrollRec && _scrollTouch)) [self endScroll];
+   if (_rhythmScroll >= 0 && !_scrollTouch && CACurrentMediaTime() > _scrollUntil) [self endScroll];
    if (_resizedAt && CACurrentMediaTime() > _resizedAt + kResizePause) [self sizeSettled];
    if (_redrawAt && CACurrentMediaTime() > _redrawAt) { _redrawAt = 0; self.needsDisplay = YES; }
    if (CACurrentMediaTime() > _settingsAt) { _settingsAt = CACurrentMediaTime() + kSettingsPause; followSettings(); }
@@ -2616,6 +2693,15 @@ static uint64_t mixText(uint64_t h, const char *t) {
    [self followPatterns];
    [self followMeters];
    if (_ownScroll >= 0 && CACurrentMediaTime() > _ownScrollUntil) [self endOwnScroll];
+   if (_setup == W_ARP) {
+      const int step = atomic_load_explicit(&_ui->arp_step, memory_order_relaxed);
+      _arpAt = step >= 0 && step < mt_ui_arp_length(_p) && mt_ui_own(_p, SU_ARP + SU_ARP_PER * _track + A_MODE) ? step : -1;
+      if (_rhythmPattern != mt_ui_arp_pattern(_p)) {
+         if (_field && _c[_fieldCtl].kind == C_RHYTHM) [self closeField:0];
+         if (_rhythmScroll >= 0) [self endScroll];
+         if (_rhythmDrag) { _rhythmDrag = NO; mt_ui_change_end(_p); }
+      }
+   }
    if (_setup == W_JOY) {   /* its headings say what MIRR does */
       const int joy = SU_JOY + SU_JOY_PER * _track, mirr = mt_ui_own(_p, joy + SU_JOY_MIRR) + 2 * mt_ui_own(_p, joy + SU_JOY_MIRR + 1);
       if (mirr != _winSeen) { _winSeen = mirr; [self setNeedsDisplayInRect:NSInsetRect([self setupRect:W_JOY], -6, -6)]; }
@@ -2623,7 +2709,12 @@ static uint64_t mixText(uint64_t h, const char *t) {
    for (int i = 0; i < _n; ++i) {
       if (![self visible:&_c[i]]) continue;
       const uint64_t s = [self signature:&_c[i]];
-      if (s != _sig[i]) { _sig[i] = s; [self setNeedsDisplayInRect:NSInsetRect(_c[i].r, -3, -3)]; }
+      if (s != _sig[i]) {
+         _sig[i] = s;
+         NSRect dirty = _c[i].r;
+         if (_c[i].kind == C_RHYTHM) { dirty.origin.y -= 52; dirty.size.height += 52; }   /* counter and hover readout */
+         [self setNeedsDisplayInRect:NSInsetRect(dirty, -3, -3)];
+      }
    }
 }
 - (void)startRefresh {
@@ -2715,7 +2806,12 @@ static uint64_t mixText(uint64_t h, const char *t) {
 /* Does not make the window key: the editor takes keys only once its window has the focus. */
 - (void)takeKeys { if (_keys && !_field) [self.window makeFirstResponder:self]; }
 /* A key released while another window has focus never arrives. */
-- (void)windowResigned:(NSNotification *)n { (void)n; [self letKeysGo]; [self closeField:2]; }
+- (void)windowResigned:(NSNotification *)n {
+   (void)n;
+   if (_rhythmScroll >= 0) [self endScroll];
+   [self letKeysGo];
+   [self closeField:2];
+}
 - (void)windowBecameKey:(NSNotification *)n { (void)n; [self takeKeys]; }
 - (void)windowClosing:(NSNotification *)n { (void)n; [self closeEditing]; }
 
@@ -2795,6 +2891,8 @@ static uint64_t mixText(uint64_t h, const char *t) {
    mt_ui_change_end(_p);
 }
 - (void)endScroll {
+   if (_rhythmChanged) { _rhythmChanged = NO; mt_ui_change_end(_p); }
+   _rhythmScroll = -1;
    if (_scrollId >= 0 && !_scrollIsLock && !_scrollRec) mt_ui_end(_scrollTarget, _scrollId);
    if (_scrollId >= 0 && _scrollIsLock) mt_ui_change_end(_p);
    if (_scrollId >= 0 && _scrollRec) mt_ui_rec_hold(_p, -1, 0);
@@ -2902,7 +3000,11 @@ static uint64_t mixText(uint64_t h, const char *t) {
 /* A state loaded meanwhile stays as it is: what a pin would put back is the old one's. */
 - (void)loaded {
    [self closeList];
-   if (_ownInitial) [self closeField:0];
+   if (_rhythmChanged || _rhythmDrag) mt_ui_change_cancel(_p);
+   _rhythmChanged = _rhythmDrag = NO;
+   _rhythmScroll = _arpHover = -1;
+   if (!mt_ui_expanded(_p)) _arpPage = 0;
+   if (_setupInitial) [self closeField:0];
    if (_pin >= 0) [self letGoPin];
 }
 /* A right-click on a pin takes it without a button held. The next one puts it back, anywhere, or takes another pin instead. */
@@ -3128,6 +3230,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
 }
 - (void)rightMouseDown:(NSEvent *)e {
    [self selectWindow];
+   if (_rhythmScroll >= 0) [self endScroll];
    if (_list >= 0) { [self closeList]; return; }
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
    const int i = [self hit:pt];
@@ -3146,6 +3249,7 @@ static uint64_t mixText(uint64_t h, const char *t) {
 - (void)rightMouseUp:(NSEvent *)e { (void)e; [self endLane]; }
 - (void)mouseDown:(NSEvent *)e {
    const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+   if (_rhythmScroll >= 0) [self endScroll];
    if (_list >= 0) {   /* a click on a line picks it, anywhere else closes the list */
       const int k = [self listRowAt:pt];
       if (k >= 0) [self pick:k synOnly:[self synOnlyAt:pt row:k]]; else [self closeList];
@@ -3194,15 +3298,27 @@ static uint64_t mixText(uint64_t h, const char *t) {
       mt_ui_show_track(_p, c->id);
       break;
    case C_WIN: [self showSetup:_setup == c->id ? -1 : c->id]; break;
-   case C_RHYTHM: {   /* a step's cell switches it, as its TRIG key on the unit (on at no offset); in the lane a press and a drag draw offsets, a double-click is none */
-      if (mt_ui_expanded(_p) && pt.y < c->r.origin.y + 18) {
+   case C_RHYTHM: {
+      [self endOwnScroll];
+      const int step = [self rhythmHit:pt in:c];
+      if (step < 0) {
          _arpPage = (int)floor((pt.x - c->r.origin.x) / (4 * kStepW)) & 3;
+         _arpHover = -1;
          break;
       }
-      const int step = [self rhythmStep:pt in:c];
-      if (pt.y >= c->r.origin.y + kLaneH2 + 4) { if (pt.y < c->r.origin.y + kLaneH2 + 26) mt_ui_arp_step_set(_p, step, mt_ui_arp_step(_p, step) < 0 ? 64 : -1); break; }
-      if (e.clickCount == 2) { mt_ui_arp_step_set(_p, step, 64); break; }
+      _rhythmPattern = mt_ui_arp_pattern(_p);
+      const CGFloat y = pt.y - c->r.origin.y - kLaneH2;
+      if (y >= 26) {
+         if (e.clickCount == 2) [self openField:i rhythmStep:step];
+         break;
+      }
+      if (y >= 4) {   /* TRIG key: a rest comes back at zero */
+         mt_ui_arp_step_set(_p, _rhythmPattern, step, mt_ui_arp_step(_p, _rhythmPattern, step) < 0 ? 64 : -1);
+         break;
+      }
+      if (e.clickCount == 2) { mt_ui_arp_step_set(_p, _rhythmPattern, step, 64); break; }
       _rhythmDrag = YES;
+      _rhythmLast = step;
       mt_ui_change_begin(_p);   /* one undo step, ended by mouseUp */
       [self drawOffset:pt in:c];
       break;
@@ -3469,6 +3585,26 @@ static double controlDelta(const Ctl *c, NSEvent *e, double distance, double ran
    if (dy && e.momentumPhase == NSEventPhaseNone) _scrollFlip = e.directionInvertedFromDevice;
    return _scrollFlip ? -dy : dy;
 }
+/* A wheel notch is one semitone. Collect the equivalent finger travel on a trackpad,
+ * without carrying fractions between steps or letting momentum edit the pattern. */
+- (void)scrollRhythm:(int)step points:(double)px precise:(BOOL)precise {
+   const int pattern = mt_ui_arp_pattern(_p);
+   if (_rhythmScroll >= 0 && _rhythmPattern != pattern) [self endScroll];
+   if (_rhythmScroll != step || px * _rhythmDelta < 0) _rhythmDelta = 0;
+   _rhythmPattern = pattern;
+   _arpHover = _rhythmScroll = step;
+   _scrollUntil = CACurrentMediaTime() + kScrollPause;
+   const int v = mt_ui_arp_step(_p, pattern, step);
+   if (v < 0) return;
+   _rhythmDelta += precise ? px / 8 : copysign(1, px);
+   const double whole = trunc(_rhythmDelta);
+   _rhythmDelta -= whole;
+   const int next = (int)fmin(fmax(v + whole, 0), 127);
+   if (next == v) return;
+   if (!_rhythmChanged) { mt_ui_change_begin(_p); _rhythmChanged = YES; }
+   mt_ui_arp_step_set(_p, pattern, step, next);
+   [self tick:nil];
+}
 - (void)scrollWheel:(NSEvent *)e {
    if (_list >= 0) return;   /* the knob under it stays */
    const double px = [self scrolled:e];
@@ -3489,7 +3625,20 @@ static double controlDelta(const Ctl *c, NSEvent *e, double distance, double ran
       if (e.momentumPhase & (NSEventPhaseEnded | NSEventPhaseCancelled)) [self endScroll];
    }
    [self checkHolds];
-   const int i = [self hit:[self convertPoint:e.locationInWindow fromView:nil]];
+   const NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+   const int i = [self hit:pt];
+   if (i >= 0 && _c[i].kind == C_RHYTHM) {
+      if (_field || _rhythmDrag || _ownDrag >= 0 || _dragCtl >= 0 || e.momentumPhase) return;
+      const int step = [self rhythmHit:pt in:&_c[i]];
+      if (step >= 0 && px && !(e.phase & NSEventPhaseCancelled)) {
+         if (_scrollId >= 0) [self endScroll];
+         [self endOwnScroll];
+         [self scrollRhythm:step points:px precise:e.hasPreciseScrollingDeltas];
+      }
+      if (_rhythmScroll >= 0 && (e.phase & (NSEventPhaseEnded | NSEventPhaseCancelled))) [self endScroll];
+      return;
+   }
+   if (_rhythmScroll >= 0) [self endScroll];
    if (i >= 0 && _c[i].kind == C_LEN) {
       [self moveLength:px * 62 / kScrollSpan * (e.modifierFlags & NSEventModifierFlagShift ? 0.1 : 1)];
       return;

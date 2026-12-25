@@ -3035,6 +3035,69 @@ int main(int argc, char **argv) {
             CHECK(step(3) == 64, "on again at no offset: %d", step(3));
             for (int i = 0; i < 2; ++i) dbl(rx + 24 * i + 12, mid - 30);
             CHECK(step(0) == 64 && step(1) == 64, "a double-click in the lane: no offset: %d %d", step(0), step(1));
+            /* 0.29.3: an offset is a pattern edit, including on the numeric line below a cell. */
+            const CGFloat numbers = ry + 144 + 34;
+            undoSteps = 0;
+            mouse(NSEventTypeLeftMouseDown, rx+84, mid-24, 0, 1);
+            mouse(NSEventTypeLeftMouseDragged, rx+12, mid+12, 0, 1);
+            CHECK(undoOpen && step(0) == 58 && step(1) == 64 && step(2) == 70 && step(3) == 76,
+                  "fast left stroke missed a column: %d %d %d %d", step(0), step(1), step(2), step(3));
+            mouse(NSEventTypeLeftMouseDragged, rx+12, mid, 0, 1);
+            mouse(NSEventTypeLeftMouseDragged, rx+84, mid, 0, 1);
+            mouse(NSEventTypeLeftMouseUp, rx+84, mid, 0, 1);
+            CHECK(undoSteps == 1 && !undoOpen && step(0) == 64 && step(1) == 64 && step(2) == 64 && step(3) == 64,
+                  "fast right stroke skipped a column or split the undo step");
+            flush();
+            begins = values = ends = undoSteps = 0;
+            later(1);
+            scroll(rx+12, mid, 10, 0, 0, NO);
+            CHECK(step(0) == 65 && undoOpen && !undoSteps, "wheel up one semitone: %d", step(0));
+            scroll(rx+12, cells, 10, 0, 0, NO);
+            scroll(rx+12, numbers, 10, 0, 0, NO);
+            CHECK(step(0) == 67 && !undoSteps, "wheel over trigger and number: %d", step(0));
+            later(0.3); pump();
+            CHECK(!undoOpen && undoSteps == 1 && [superMade isEqualToData:saveSuper()], "wheel did not save one complete edit");
+            natural = YES;
+            scroll(rx+12, mid, -10, 0, 0, NO);
+            CHECK(step(0) == 66, "wheel down with natural scrolling: %d", step(0));
+            scroll(rx+36, mid, 5, 1, 0, YES);
+            scroll(rx+36, mid, 2, 2, 0, YES);
+            CHECK(undoSteps == 2 && !undoOpen && step(1) == 64, "small finger motion changed the offset");
+            scroll(rx+36, mid, 1, 2, 0, YES);
+            later(0.4); pump();
+            CHECK(undoOpen && step(1) == 65, "trackpad movement or pause");
+            scroll(rx+36, mid, 12, 2, 0, YES);
+            scroll(rx+60, mid, 4, 2, 0, YES);
+            scroll(rx+60, mid, 0, 4, 0, YES);
+            scroll(rx+60, mid, 48, 0, 1, YES);
+            scroll(rx+60, mid, 0, 0, 3, YES);
+            natural = NO;
+            CHECK(!undoOpen && undoSteps == 3 && step(1) == 66 && step(2) == 64, "finger fraction or glide leaked to the next step");
+            click(rx+60, cells);
+            scroll(rx+60, numbers, 10, 0, 0, NO);
+            later(0.3); pump();
+            CHECK(step(2) == -1 && undoSteps == 4 && !undoOpen, "scroll woke a rest or created history");
+            dbl(rx+60, numbers);
+            CHECK(setupField() && step(2) == -1, "opening a rest changed it");
+            enterText(@"7", @selector(cancelOperation:));
+            CHECK(!setupField() && step(2) == -1 && undoSteps == 4, "Esc woke a rest");
+            dbl(rx+60, numbers);
+            enterText(@"-64 st", @selector(insertNewline:));
+            CHECK(!setupField() && step(2) == 0 && undoSteps == 5, "enter an offset on a rest");
+            scroll(rx+60, numbers, -10, 0, 0, NO);
+            dbl(rx+12, numbers);
+            CHECK([setupField().stringValue isEqualToString:@"+2"] && step(0) == 66 && undoSteps == 5, "offset field or lower limit");
+            enterText(@"64", @selector(insertNewline:));
+            CHECK(setupField() && step(0) == 66, "out-of-range offset accepted");
+            enterText(@"1.5", @selector(insertNewline:));
+            CHECK(setupField() && step(0) == 66, "non-integer offset accepted");
+            enterText(@"+63", @selector(insertTab:));
+            scroll(rx+12, numbers, 10, 0, 0, NO);
+            later(0.3); pump();
+            flush();
+            CHECK(step(0) == 127 && step(1) == 66 && step(2) == 0 && undoSteps == 6 && !undoOpen && !begins && !values && !ends,
+                  "offset limit, undo or automation: %d %d %d %d", step(0), step(1), step(2), undoSteps);
+            for (int i = 0; i < 3; ++i) dbl(rx + 24*i + 12, mid);
             superState = false;
          }
          /* another track's cell with the window open: that track's editor, and its ARP window in it */
@@ -3627,6 +3690,13 @@ int main(int argc, char **argv) {
                click(1154, 71);
                CHECK([[V valueForKey:@"_arpPage"] intValue] == 3, "rhythm page four");
                click(1190, 131);
+               dbl(1190, 242);
+               CHECK([setupField().stringValue isEqualToString:@"+7"], "step 64 field");
+               enterText(@"+6", @selector(insertNewline:));
+               scroll(1190, 242, 10, 0, 0, NO);
+               later(0.3); pump();
+               scroll(1190, 71, -10, 0, 0, NO);
+               CHECK(!undoOpen && [[V valueForKey:@"_arpPage"] intValue] == 3, "scroll on page tab edited a step");
                NSData *edited = saveSuper();
                const uint8_t *extra = (const uint8_t *)edited.bytes + edited.length - (24 + 128*6*48);
                CHECK(extra[0] == 50 && extra[1] == 0, "HPF should be -50%%, got %d", extra[0]-100);
@@ -3778,6 +3848,98 @@ int main(int argc, char **argv) {
       V = nil;
       CHECK(W.contentView.subviews.count == 0, "plug-in destruction left the mixer open");
       [W close];
+   }
+   {  /* 0.29.3: drive the actual arpeggiator. The pattern clock and a sounding note
+       * alone would both give the wrong marker on a rest, retrigger or wrap. */
+      enum { A = 6 * 256 + SU_ARP, X = 2048 };
+      superState = true;
+      P = f->create_plugin(f, &host, "works.reconstruction.monosuper");
+      CHECK(P && P->init(P) && P->activate(P, 44100, 1, 256) && P->start_processing(P), "ARP playback");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000, -6000, MT_GUI_W, MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->create(P, CLAP_WINDOW_API_COCOA, false) && g->set_parent(P, &pw) && g->show(P), "ARP playback editor");
+      V = W.contentView.subviews.firstObject;
+      click(1246, 396);
+      setp(A+A_MODE, 1); setp(A+A_SPD, 1); setp(A+A_LEN, 2);
+      click(830,112);    /* +12 */
+      click(854,223);    /* a rest */
+      const NSRect counter = NSMakeRect(1052,20,124,15), first = NSMakeRect(820,214,20,18);
+      __block int tick = 0;
+      void (^clock)(int,int) = ^(int key, int expected) {
+         const clap_event_note_t e = {{sizeof e, 0, CLAP_CORE_EVENT_SPACE_ID, key > 0 ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF, 0}, -1, 0, 0, (int16_t)abs(key), 1.0};
+         process(key ? &e.header : NULL, (++tick + 0.125)/24, true);
+         pump();
+         CHECK(atomic_load(&ui_of()->arp_step) == expected-1, "ARP clock %d: expected %d, got %d", tick, expected, atomic_load(&ui_of()->arp_step)+1);
+      };
+      CHECK(!blue(counter) && !blue(first), "idle ARP has a playhead");
+      const int edits = undoSteps;
+      clock(60,1);
+      CHECK(blue(counter) && blue(first) && blue(NSMakeRect(827,116,6,14)) && blue(NSMakeRect(820,236,20,12)), "missing counter, cell, offset bar or number");
+      clock(0,1);
+      clock(0,2);
+      CHECK(!blue(first) && blue(NSMakeRect(844,214,20,18)) && !blue(NSMakeRect(848,218,12,10)) && blue(NSMakeRect(844,64,20,3)), "rest must have a hollow blue cell and marker");
+      shot(dir, "35_super_arp_rest");
+      clock(0,2); clock(0,3); clock(0,3); clock(0,1);
+      clock(-60,0);
+      CHECK(!blue(counter) && !blue(first) && undoSteps == edits, "note release left a marker or playback wrote history");
+      setp(A+A_MODE, 2); setp(A+A_SPD, 0);   /* one SID key holds, a chord continues */
+      clock(60,0); clock(64,2); clock(-60,3); clock(-64,1);
+      setp(A+A_MODE, 0); clock(0,0);
+      [V performSelector:NSSelectorFromString(@"toggleExtended:") withObject:nil];
+      setp(X+A+A_MODE, 1); setp(X+A+A_SPD, 0); setp(X+A+A_LEN, 15);
+      click(1154,71);   /* edit page four throughout */
+      clock(60,1);
+      for (int step=2; step<=64; ++step) {
+         clock(0,step);
+         if (step == 37) {
+            CHECK(blue(NSMakeRect(1011,65,21,14)) && !blue(NSMakeRect(818,82,384,166)) && blue(counter), "step 37 should mark page three only");
+            shot(dir, "35_super_arp_other_page");
+         }
+      }
+      CHECK([[V valueForKey:@"_arpPage"] intValue] == 3 && blue(NSMakeRect(1180,214,20,18)), "playback moved the edit page or missed step 64");
+      clock(0,1);
+      CHECK([[V valueForKey:@"_arpPage"] intValue] == 3 && blue(NSMakeRect(819,65,21,14)) && !blue(NSMakeRect(1180,214,20,18)), "wrap moved the page");
+      click(864,71);
+      clock(0,2);
+      CHECK(blue(NSMakeRect(844,214,20,18)), "rest disappeared in Extended");
+      click(269,457); P->on_main_thread(P); V = W.contentView.subviews.firstObject;
+      CHECK([[V valueForKey:@"_track"] intValue] == 1 && !blue(counter), "track 2 inherited the playhead");
+      click(86,457); P->on_main_thread(P); V = W.contentView.subviews.firstObject; pump();
+      CHECK(blue(counter), "track 1 lost its playhead");
+      for (int i = 0; i < 10; ++i) process(NULL, 0, false);
+      pump();
+      CHECK(atomic_load(&ui_of()->arp_step) >= 2 && blue(counter), "held ARP should advance with the transport stopped");
+      P->stop_processing(P); pump();
+      CHECK(!blue(counter), "stop_processing left an ARP marker");
+      P->reset(P); pump();
+      CHECK(atomic_load(&ui_of()->arp_step) == -1, "reset left an ARP marker");
+      P->deactivate(P);
+      /* A host restore during an edit owns the new pattern, even on the last page. */
+      click(1154,71);
+      NSData *before = saveSuper();
+      const int cancels = undoCancels;
+      scroll(1190,242,10,0,0,NO);
+      CHECK(undoOpen && ![before isEqualToData:saveSuper()], "step 64 wheel did not start an edit");
+      restoreSuper(before);
+      CHECK(undoCancels == cancels + 1, "restore did not cancel the pending wheel edit");
+      if ([[V valueForKey:@"_setup"] intValue] != 6) click(1246,396);
+      click(1154,71);
+      dbl(1190,242);
+      NSTextField *offset = [V valueForKey:@"_field"];
+      NSTextView *ed = (NSTextView *)offset.currentEditor;
+      CHECK(ed && ed == W.firstResponder, "no field for last offset after restore");
+      [ed selectAll:nil];
+      [ed insertText:@"+19" replacementRange:ed.selectedRange];
+      restoreSuper(before);
+      CHECK(![V valueForKey:@"_field"], "restore left pending offset text");
+      g->destroy(P);
+      V = nil;
+      [W close];
+      P->destroy(P);
+      superState = false;
    }
    {  /* a single track has POLY there, no TRACK row, and its name is no button */
       P = f->create_plugin(f, &host, "works.reconstruction.monosuper.saw");
