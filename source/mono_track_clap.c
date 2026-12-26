@@ -35,7 +35,7 @@
 #include "mono_track.h"
 #include "mono_six.h"
 #include "mono_six_host.h"
-#include "mono_six_sysex.h"
+#include "mono_pattern_upgrade.h"
 #include "mono_track_units.h"
 #include "mono_track_ui.h"
 
@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.29.4"
+#define MT_VERSION "0.30.0"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \

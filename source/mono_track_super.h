@@ -487,6 +487,11 @@ static void su_pat_take(Super *u, int k, const uint8_t *b) {
    atomic_store(&u->scale_fresh, true);   /* the tracks' lengths are the ones to keep; the parameters show the pattern's settings */
    atomic_store(&u->scene_fresh, true);
 }
+/* Every hardware pattern names a kit. Use the playing kit for an unlinked pattern, including in a bulk file. */
+static int su_pat_kit(const Super *u, int k) {
+   const int kit = atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed);
+   return kit < SU_KITS ? kit : u->kit_at;
+}
 /* The reverse, into an image that holds what the pattern was received as, or a cleared pattern. A lock's byte stays as
  * it was while it still says the lock's value (an LFO's list keeps the raw value the unit had); the MIDI tracks' locks
  * keep their slots. The unit has 62 slots for all six tracks: of more locked parameters the last are left out. The
@@ -558,13 +563,23 @@ static void su_pat_give(const Super *u, int k, uint8_t *b) {
    memset(b + XP_AMOUNT, 0, 3);
    b[XP_AMOUNT + 3] = (uint8_t)atomic_load_explicit(&u->controls[su_slot(u)].scene[k][SU_SCENE_V10 - 1], memory_order_relaxed);
    b[XP_LOCKS - 1] = (uint8_t)slot;   /* how many slots are taken (+0x556): the unit's lock routines count by it (seen on the unit) */
-   /* the unit's pattern always names a kit: one that names none here goes out with the kit being played, which leaves the kit alone when it comes back */
-   b[XP_KIT] = atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed) != SU_NO_KIT ? atomic_load_explicit(&u->pat_kit[k], memory_order_relaxed) : u->kit_at;
+   b[XP_KIT] = (uint8_t)su_pat_kit(u, k);
 }
 /* Pattern k as its image: what it was received as, or a cleared pattern, with the pattern as it is now. */
 static void su_pat_image(const Super *u, int k, uint8_t *b) {
    if (u->pat_raw[k]) memcpy(b, u->pat_raw[k], MX_PATTERN_SIZE); else mx_pattern_clear(b);
    su_pat_give(u, k, b);
+}
+/* MIDI replies and files use the same dumps. Scratch space belongs to the main thread. */
+static int su_dump_pattern(const Super *u, int k, uint8_t *out) {
+   static uint8_t mem[MX_PATTERN_SIZE], runs[2 * MX_PATTERN_SIZE];
+   su_pat_image(u, k, mem);
+   return mx_dump(MX_PATTERN, MX_PATTERN_VERSION, k, mem, MX_PATTERN_SIZE, out, runs);
+}
+static int su_dump_kit(const Super *u, int k, uint8_t *out) {
+   static uint8_t empty[MX_KIT_SIZE], runs[2 * MX_KIT_SIZE];
+   if (!u->kit_has[k]) su_kit_new(empty);
+   return mx_dump(MX_KIT, MX_KIT_VERSION, k, u->kit_has[k] ? u->kit[k] : empty, MX_KIT_SIZE, out, runs);
 }
 
 /* A DigiPRO waveform's dump (the receiver 0x245366, the sender 0x246a94), as Mono Extra's: the head, 0x5d, version 1,
@@ -616,23 +631,22 @@ static int su_wave_dump(const Super *u, int k, uint8_t *out) {
    return MX_WAVE_MESSAGE;
 }
 
-/* A SysEx message of the unit's, n bytes from f0 to f7 (main thread): a kit's dump goes into the memory at its number,
- * and into the parameters too when that is the kit being played (0x245ada, then the OS's own reload); LOAD KIT and
- * SAVE KIT do as they say; a request for a kit is answered with the dump of the memory's (a new kit where none is).
- * False for anything else, a dump of another version or one that does not hold. */
+/* File and MIDI messages reach this receiver on the main thread. A kit dump updates its slot.
+ * The file importer decides which kit to load after the last message. Older patterns are converted
+ * once, in the stored image, so MIDI tracks and the six playing tracks use the same version. */
 static bool su_sysex(Super *u, const uint8_t *msg, int n) {
-   static uint8_t mem[MX_PATTERN_SIZE], runs[2 * MX_PATTERN_SIZE];   /* main thread only */
    int version, number;
    switch (mx_id(msg, n)) {
    case MX_PATTERN: {   /* into the six tracks' pattern of that number; the one playing brings its kit, as on the unit (0x24982e) */
       static uint8_t in[MX_PATTERN_SIZE];
       const int size = mx_open(msg, n, &version, &number, in, MX_PATTERN_SIZE);
-      if (size < 0 || version != MX_PATTERN_VERSION || number >= UI_PATTERNS) return false;
+      if (size < 0 || version < 2 || version > MX_PATTERN_VERSION || number >= UI_PATTERNS) return false;
       if (!u->pat_raw[number]) {
          if (!(u->pat_raw[number] = malloc(MX_PATTERN_SIZE))) return false;
          su_pat_image(u, number, u->pat_raw[number]);   /* a shorter dump leaves the rest as it is */
       }
       memcpy(u->pat_raw[number], in, (size_t)size);
+      if (version < MX_PATTERN_VERSION) mx_pattern_upgrade(u->pat_raw[number], version);
       su_pat_take(u, number, u->pat_raw[number]);
       const int kit = atomic_load_explicit(&u->pat_kit[number], memory_order_relaxed);
       if (number == u->track[0]->seq.pat && kit != SU_NO_KIT && kit != u->kit_at) su_kit_load(u, kit);
@@ -643,8 +657,7 @@ static bool su_sysex(Super *u, const uint8_t *msg, int n) {
    }
    case MX_PATTERN_ASK:
       if (n != 9 || msg[7] >= UI_PATTERNS || atomic_load(&u->sx_out_size)) return false;
-      su_pat_image(u, msg[7], mem);
-      atomic_store(&u->sx_out_size, (uint32_t)mx_dump(MX_PATTERN, MX_PATTERN_VERSION, msg[7], mem, MX_PATTERN_SIZE, u->sx_out, runs));
+      atomic_store(&u->sx_out_size, (uint32_t)su_dump_pattern(u, msg[7], u->sx_out));
       return true;
    case MX_LOAD_PATTERN:   /* the pattern to play, as PATTERN BANK and NUMBER set it */
       if (n != 9 || msg[7] >= UI_PATTERNS) return false;
@@ -654,7 +667,7 @@ static bool su_sysex(Super *u, const uint8_t *msg, int n) {
       if (u->host->request_callback) u->host->request_callback(u->host);
       return true;
    case MX_KIT: {
-      memset(mem, 0, sizeof mem);
+      uint8_t mem[MX_KIT_SIZE];
       const int size = mx_open(msg, n, &version, &number, mem, MX_KIT_SIZE);
       if (size < 0 || version != MX_KIT_VERSION || number >= SU_KITS) return false;
       memcpy(u->kit[number], mem, (size_t)size);   /* a shorter one leaves the rest, as the unit's copy does */
@@ -669,9 +682,7 @@ static bool su_sysex(Super *u, const uint8_t *msg, int n) {
       return true;
    case MX_KIT_ASK:
       if (n != 9 || msg[7] >= SU_KITS || atomic_load(&u->sx_out_size)) return false;   /* one answer at a time */
-      if (u->kit_has[msg[7]]) memcpy(mem, u->kit[msg[7]], MX_KIT_SIZE);   /* the memory's, as the unit: the one being played is saved first */
-      else su_kit_new(mem);
-      atomic_store(&u->sx_out_size, (uint32_t)mx_dump(MX_KIT, MX_KIT_VERSION, msg[7], mem, MX_KIT_SIZE, u->sx_out, runs));
+      atomic_store(&u->sx_out_size, (uint32_t)su_dump_kit(u, msg[7], u->sx_out));
       return true;
    case MX_WAVE: return su_wave_take(u, msg, n);
    case MX_WAVE_ASK:   /* only a user's waveform is sent, as on the unit */
@@ -2490,13 +2501,40 @@ int mt_ui_sysex_import(const clap_plugin_t *p, const uint8_t *bytes, size_t n) {
  * unit's own dump is of the memory. Its length. */
 _Static_assert(MX_MESSAGE(MX_PATTERN_SIZE) <= MT_UI_SYSEX, "the editor's room for a dump");
 int mt_ui_sysex_kit(const clap_plugin_t *p, uint8_t *out) {
-   static uint8_t runs[2 * MX_KIT_SIZE];   /* main thread only */
    const Plugin *s = p->plugin_data;
    Super *u = s->super;
    if (!u) return 0;
-   su_kit_save(u, u->kit_at);
-   su_state_changed(u, "Save Kit");
-   return mx_dump(MX_KIT, MX_KIT_VERSION, u->kit_at, u->kit[u->kit_at], MX_KIT_SIZE, out, runs);
+   mt_ui_kit_save(p, u->kit_at);
+   return su_dump_kit(u, u->kit_at, out);
+}
+/* The unit sends kits in slot order before the patterns. A range of patterns can bring its kits along once each.
+ * Allocate before saving the playing kit, and leave the kit memory alone if that slot isn't included. */
+uint8_t *mt_ui_sysex_bulk(const clap_plugin_t *p, int what, int lo, int hi, size_t *size) {
+   const Super *u = ((const Plugin *)p->plugin_data)->super;
+   bool kits[SU_KITS] = {false};
+   *size = 0;
+   if (!u) return NULL;
+   if (what == MT_SX_ALL) {
+      for (int k = 0; k < SU_KITS; ++k) kits[k] = true;
+      lo = 0;
+      hi = UI_PATTERNS - 1;
+   } else {
+      if (lo < 0 || lo > hi || hi >= (what == MT_SX_KITS ? SU_KITS : UI_PATTERNS)) return NULL;
+      if (what == MT_SX_KITS) {
+         for (int k = lo; k <= hi; ++k) kits[k] = true;
+      } else if (what == MT_SX_PAT_KITS) {
+         for (int k = lo; k <= hi; ++k) kits[su_pat_kit(u, k)] = true;
+      } else if (what != MT_SX_PATTERNS) return NULL;
+   }
+   size_t cap = what == MT_SX_KITS ? 0 : (size_t)(hi - lo + 1) * MX_MESSAGE(MX_PATTERN_SIZE);
+   for (int k = 0; k < SU_KITS; ++k) if (kits[k]) cap += MX_MESSAGE(MX_KIT_SIZE);
+   uint8_t *out = malloc(cap);
+   if (!out) return NULL;
+   if (kits[u->kit_at]) mt_ui_kit_save(p, u->kit_at);
+   for (int k = 0; k < SU_KITS; ++k) if (kits[k]) *size += (size_t)su_dump_kit(u, k, out + *size);
+   if (what != MT_SX_KITS)
+      for (int k = lo; k <= hi; ++k) *size += (size_t)su_dump_pattern(u, k, out + *size);
+   return out;
 }
 /* SCALE: take the pattern and old length once, even if playback moves on during the edit. Fill every page reached
  * in order (page 4 needs page 2), checking each track separately. Publish the lengths only after all copies are
@@ -2798,13 +2836,11 @@ bool mt_ui_kit_save(const clap_plugin_t *p, int n) {
 /* The pattern playing as a dump (MT_UI_SYSEX bytes at most): what it was received as, or a cleared pattern, with the six
  * tracks' pattern as it is now. Its length. */
 int mt_ui_sysex_pattern(const clap_plugin_t *p, uint8_t *out) {
-   static uint8_t mem[MX_PATTERN_SIZE], runs[2 * MX_PATTERN_SIZE];   /* main thread only */
    const Plugin *s = p->plugin_data;
    const Super *u = s->super;
    if (!u) return 0;
    const int k = atomic_load_explicit(&s->ui.cur, memory_order_relaxed);   /* the one the editor shows */
-   su_pat_image(u, k, mem);
-   return mx_dump(MX_PATTERN, MX_PATTERN_VERSION, k, mem, MX_PATTERN_SIZE, out, runs);
+   return su_dump_pattern(u, k, out);
 }
 /* The user's DigiPRO waveforms: how many places hold one; all of them as their dumps, in the order of their places (a
  * buffer to free, NULL with none); all given up for the factory's (the unit's ERASE ALL), one undo step. */

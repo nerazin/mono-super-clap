@@ -336,15 +336,18 @@ lists (IN, ROUTING, AUTO CH, an arpeggiator's MODE and PLAY, TRIG POS, SCALE, KE
 and WAVE (whose list a double-click on the value opens: hold its second press) since 0.17.1. A box of a list is no
 longer dragged to change it; a scroll still turns it.
 
-**KIT**, where the track buttons were, shows the number of the kit being played; a press opens the menu of the
-unit's memory: Load Kit…, Save Kit As…, Clear Kit…, Import SysEx…, Export Kit as SysEx…, Export Pattern as SysEx…,
-Export User Waveforms as SysEx…, Erase User Waveforms… (the size sign's menu has them too).
+**KIT** shows the number of the kit being played. Click it for kit memory, SysEx files and user waveforms.
+The size menu at the top left has the same commands.
 
 ### The kit memory, patterns and SysEx
 
 The parameters are the kit being played, as the unit's current kit is. Beside them the plug-in keeps the unit's
 memory of 128 kits, each in the unit's own 698 bytes, so a kit dumped from a Monomachine goes in and comes out
 byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of its number.
+
+**Pattern dump versions 2–6** work in files and over MIDI. Since 0.30.0 Super converts older dumps on
+import, including the chord lists, arpeggiator settings and scale keys on the synth and MIDI tracks.
+Exports and replies to pattern requests always use version 6 (OS 1.3x).
 
 - **In the editor**, KIT's menu (and the size sign's, top left):
   - **Import SysEx…** reads a `.syx` file. Every kit dump in it goes to its place in the memory, every pattern
@@ -353,6 +356,14 @@ byte for byte. A pattern dumped from the unit becomes the six tracks' pattern of
     being played is loaded again if its place was among them.
   - **Export Kit as SysEx…** saves the kit being played at its place in the memory and writes its dump to a file.
   - **Export Pattern as SysEx…** writes the dump of the pattern the editor shows.
+  - **Export Bulk SysEx…** writes one `.syx` file. Choose **All Kits and Patterns** for all 128 kits
+    and 128 patterns. For a range, choose **Kits** (1–128), **Patterns with Kits** or **Patterns Only**
+    (A01–H16). Both endpoints are included. For example, A16 to B03 exports four patterns.
+    **Patterns with Kits** includes each referenced kit once. A pattern with no link uses the playing kit.
+    Kits go first in slot order, then patterns in bank and number order.
+    - If the playing kit is included, Super saves it to its slot first, in one undo step.
+    - **Empty slots are included.** Importing the file replaces the matching slots at the destination.
+      Export user DigiPRO waveforms separately.
   - **Load Kit…** and **Save Kit As…** ask for a number, 1 to 128: a kit of the memory becomes the one being
     played (nothing happens if nothing was put there), or the kit being played is saved there. **Clear Kit…**
     (since 0.23.0) empties a kit of the memory, as the unit's CLEAR KIT does; the kit being played stays as it is.
@@ -624,10 +635,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   saved to all six. A kit whose track 4 has other values plays tracks 4-6 with track 1's here.
 - **A kit with MULTI MODE at SEQ START or SEQ TRNSP** plays as ALL TRK (those two are not built); it goes back out
   as it came unless MULTI MODE is moved. **A TRIG POS aimed at a MIDI track** loads as OFF.
-- **SysEx so far is kits and patterns**: songs and the global settings are not read or written yet. A dump goes
-  to its own number; the unit's choice of another place to receive at is not built.
-- **Only patterns of dump version 6** (OS 1.3x) are taken. The unit also takes versions 2 to 5 and converts them;
-  those conversions are not built.
+- **SysEx** covers kits, patterns and user DigiPRO waveforms. Super does not read or write songs or global
+  settings. A dump goes to its own number. There is no option to receive it at a different slot.
 - **A pattern's kit is loaded a moment after the pattern begins**, not on its first step: the kit memory is the
   main thread's, so the load waits for the host's next callback. (The unit, in turn, holds each track's new values
   back until its next note.) A kit loaded by hand does not become the playing pattern's kit; on the unit it does.
@@ -924,6 +933,18 @@ with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
 
+0.30.0 adds older pattern import and bulk SysEx export. The conversion matched
+emulated OS 1.32B on 96,000 generated patterns across versions 2–5. For version 3,
+the comparison initialized unused chord scratch space to empty. On hardware those
+unused bytes can depend on previous contents. The emulated OS received and sent
+back both test files byte for byte, one with all 256 dumps and one with five
+patterns and three kits. Offscreen AppKit tests used the real menu commands and
+range controls with a stand-in for the system save panel. A full export matched
+after import, project recall and re-export. In Normal, 25,344,000 output words
+in 264,000 blocks matched the emulated DSPs, including POLY. The DSP, parameter
+IDs and project format are unchanged. I have not tried this version in Bitwig
+or transferred the files to a physical Monomachine.
+
 0.29.4 adds the shared POLY row and six voice displays. Offscreen AppKit tests
 send notes through the plug-in, check voice assignment, stealing, release, transpose
 and stereo meters, and exercise the shared controls and track switches. I checked
@@ -1039,7 +1060,7 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   the values' formulas measured on the machines, and MULTI ENV, the note handler and KIT > TRIG against hashes of
   their own, taken when they matched the firmware and the main OS; a kit's SysEx dump against the hash of the
   message the unit's own sender makes of the same memory, and a cleared pattern's against the unit's dump of a
-  pattern it cleared.
+  pattern it cleared. It also checks the conversion of 256 generated older patterns against the OS's result.
 - `tests/super_test.c` loads Mono Super from the bundle: its parameters, which track a note's channel and a
   parameter reach, the outputs, NEIBOR, the input, MACHINE and what an assign resets, MULTI TRIG's two modes,
   MULTI ENV, TRIG POS and its chain, a key let go under another, the LEGATO trigs, PORTAMENTO in both settings,
@@ -1056,9 +1077,12 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   DigiPRO track empty and back out as it came, SAVE KIT writing only what moved, wrong checksums, lengths and
   versions refused, the memory in the state), a pattern's SysEx (a cleared pattern, one made by hand in and out
   byte for byte with its MIDI track's part, played with its lock, its settings in the parameters, its kit brought
-  when it begins and not otherwise, other versions and checksums refused, the patterns' kits and images in the
+  when it begins and not otherwise, conversions from versions 2–5, unsupported versions and bad checksums
+  refused, the patterns' kits and images in the
   state, 0.12.0's state with none). It also measures impulse timing through both DSPs and 6xMONO, and checks
   notes and automation across control boundaries and resets at 44.1, 48 and 96 kHz with different host buffers.
+- The "bulk" part of `tests/gui_test.m` covers both menus, cancellation, ranges across banks, linked kits,
+  empty slots, undo and a full file round trip through project state.
 - `tests/gui_test.m`'s part "super" also takes the kit being played from the editor as a dump, changes it and gives
   it back: it is played, as undo steps, and the editor is made anew only after the call. The same with the pattern
   playing, which the editor then shows. The lanes as the slide and swing tracks (a cell, a drag and a right drag, the third

@@ -203,6 +203,55 @@ static BOOL keyed;
 }
 @end
 
+/* Drive the real save accessory without presenting a system dialog. The plug-in still writes its file. */
+@interface BulkPanel : NSObject
+@property (strong) NSView *accessoryView;
+@property (copy) NSString *nameFieldStringValue, *message;
+@property (strong) NSURL *URL;
+@property int kind, lo, hi;
+@end
+static void selectSlot(NSPopUpButton *box, int index) {
+   [box selectItemAtIndex:index];
+   CHECK([box sendAction:box.action to:box.target], "range control has no action");
+}
+@implementation BulkPanel
+- (NSModalResponse)runModal {
+   NSPopUpButton *kind = [_accessoryView valueForKey:@"kind"], *from = [_accessoryView valueForKey:@"first"], *to = [_accessoryView valueForKey:@"last"];
+   CHECK(kind.numberOfItems == 4 && kind.indexOfSelectedItem == MT_SX_ALL && from.hiddenOrHasHiddenAncestor &&
+         [_nameFieldStringValue hasSuffix:@".syx"], "default bulk selection");
+   if (_kind < 0) return NSModalResponseCancel;
+   if (_kind != MT_SX_ALL) {
+      selectSlot(kind, _kind);
+      const BOOL kit = _kind == MT_SX_KITS;
+      CHECK(!from.hiddenOrHasHiddenAncestor && from.numberOfItems == 128 && to.numberOfItems == 128 &&
+            [from.titleOfSelectedItem isEqualToString:kit ? @"1" : @"A01"] && [to.titleOfSelectedItem isEqualToString:kit ? @"128" : @"H16"], "full range");
+      selectSlot(to, 0);
+      selectSlot(from, 127);
+      CHECK(to.indexOfSelectedItem == 127, "upper endpoint did not follow");
+      selectSlot(to, _hi);
+      CHECK(from.indexOfSelectedItem == _hi, "lower endpoint did not follow");
+      selectSlot(from, _lo);
+      if (!kit) {
+         selectSlot(kind, _kind == MT_SX_PATTERNS ? MT_SX_PAT_KITS : MT_SX_PATTERNS);
+         selectSlot(kind, _kind);
+         CHECK(from.indexOfSelectedItem == _lo && to.indexOfSelectedItem == _hi, "lost range when switching linked kits");
+      }
+   }
+   return NSModalResponseOK;
+}
+@end
+static void bulkRead(NSData *file, NSUInteger *at, int id, int slot, uint8_t *image) {
+   const uint8_t *bytes = file.bytes;
+   CHECK(*at < file.length, "missing dump %x slot %d", id, slot);
+   const uint8_t *start = bytes + *at, *end = memchr(start, 0xf7, file.length - *at);
+   CHECK(end, "unterminated SysEx");
+   const int n = (int)(end - start + 1), size = id == MX_PATTERN ? MX_PATTERN_SIZE : MX_KIT_SIZE;
+   int version = 0, number = -1;
+   CHECK(mx_id(start, n) == id && mx_open(start, n, &version, &number, image, size) == size && number == slot &&
+         version == (id == MX_PATTERN ? MX_PATTERN_VERSION : MX_KIT_VERSION), "dump %x slot %d at %lu", id, slot, (unsigned long)*at);
+   *at += (NSUInteger)n;
+}
+
 static clap_id gestureStart, gestureEnd, editedParam;
 static bool out_push(const clap_output_events_t *o, const clap_event_header_t *e) {
    (void)o;
@@ -568,6 +617,7 @@ static const struct { const char *name; int shares; } parts[] = {
    {"edges", 7},
    {"effects", 1},
    {"super", 1},
+   {"bulk", 1},
    {"cycles", 1},
    {"pin", 1},
    {"loose pin", 1},
@@ -2392,6 +2442,104 @@ int main(int argc, char **argv) {
       [W close];
       P->destroy(P);
    }
+   }
+
+   if (part("bulk")) {
+      superState = true;
+      P = f->create_plugin(f, &host, "works.reconstruction.monosuper");
+      CHECK(P && P->init(P), "bulk instance");
+      PA = P->get_extension(P, CLAP_EXT_PARAMS);
+      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000,-6000,MT_GUI_W,MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+      W.releasedWhenClosed = NO;
+      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+      CHECK(g->create(P,CLAP_WINDOW_API_COCOA,false) && g->set_parent(P,&pw) && g->show(P), "bulk editor");
+      V = W.contentView.subviews.firstObject;
+      NSData *initial = saveSuper();
+      __block NSMenu *shown = nil;
+      Method menu = class_getInstanceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:));
+      IMP wasMenu = method_setImplementation(menu, imp_implementationWithBlock(^BOOL(NSMenu *m, NSMenuItem *it, NSPoint o, NSView *v) { shown = m; return YES; }));
+      BulkPanel *panel = [BulkPanel new];
+      panel.URL = [NSURL fileURLWithPath:[@(home) stringByAppendingPathComponent:@"bulk.syx"]];
+      Method save = class_getClassMethod(NSSavePanel.class, @selector(savePanel));
+      IMP wasSave = method_setImplementation(save, imp_implementationWithBlock(^id(id cls) { return panel; }));
+      NSData *(^send)(int,int,int) = ^NSData *(int what, int lo, int hi) {
+         shown = nil;
+         if (what == MT_SX_KITS) click(200, 7); else click(1288, 12 + 53 * 5 + 29);
+         NSMenuItem *item = [shown itemWithTitle:@"Export Bulk SysEx…"];
+         CHECK(item.enabled && item.target == V && [shown itemWithTitle:@"Export Kit as SysEx…"] && [shown itemWithTitle:@"Export Pattern as SysEx…"], "SysEx menu");
+         panel.kind = what; panel.lo = lo; panel.hi = hi;
+         ((void (*)(id, SEL, id))objc_msgSend)(item.target, item.action, item);
+         NSData *result = [NSData dataWithContentsOfURL:panel.URL];
+         CHECK(what < 0 ? !result : result.length > 0, "bulk output for %d", what);
+         if (result) [NSFileManager.defaultManager removeItemAtURL:panel.URL error:nil];
+         return result;
+      };
+      BOOL (*import)(id, SEL, NSData *) = (BOOL (*)(id, SEL, NSData *))objc_msgSend;
+      BOOL (*kitn)(id, SEL, int) = (BOOL (*)(id, SEL, int))objc_msgSend;
+      setp(P_LEVEL, 41);
+      CHECK(kitn(V, sel_registerName("saveKitNumber:"), 7) && kitn(V, sel_registerName("saveKitNumber:"), 30), "kits 7 and 30");
+      setp(P_LEVEL, 73);
+      /* A16 to B03 in one file, two kit links used twice. B04 is a new, unlinked pattern. */
+      static uint8_t b[MX_PATTERN_SIZE], msg[MX_MESSAGE(MX_PATTERN_SIZE)], runs[2 * MX_PATTERN_SIZE];
+      const int links[] = {127, 6, 6, 127, 29};
+      NSMutableData *old = [NSMutableData data];
+      for (int i = 0; i < 4; ++i) {
+         mx_pattern_clear(b);
+         b[XP_KIT] = (uint8_t)links[i];
+         b[XP_TR_SCALE] = 2; b[XP_TR_KEY] = (uint8_t)(2 + i);
+         b[XP_MIDI_ARP + 30] = (uint8_t)(70 + i);
+         const int n = mx_dump(MX_PATTERN, 2 + i, 15 + i, b, MX_PATTERN_SIZE, msg, runs);
+         [old appendBytes:msg length:(NSUInteger)n];
+      }
+      undoSteps = 0;
+      CHECK(import(V, sel_registerName("importSysexData:"), old) && undoSteps == 1, "mixed older file");
+      NSData *before = saveSuper();
+      send(-1, 0, 0);
+      NSData *kits = send(MT_SX_KITS, 6, 7);
+      NSUInteger at = 0;
+      bulkRead(kits, &at, MX_KIT, 6, b);
+      CHECK(b[XK_LEVEL] == 41, "stored kit");
+      bulkRead(kits, &at, MX_KIT, 7, b);
+      CHECK(b[XK_LEVEL] == 90 && b[XK_NAME] == 0xff && at == kits.length, "empty kit or extra dump");
+      NSData *patterns = send(MT_SX_PATTERNS, 15, 19);
+      at = 0;
+      for (int i = 0; i < 5; ++i) {
+         bulkRead(patterns, &at, MX_PATTERN, 15 + i, b);
+         CHECK(b[XP_KIT] == links[i] && (i == 4 || (b[XP_TR_KEY] == 10 - i && b[XP_MIDI_ARP + 30] == 70 + i)), "converted pattern %d", i);
+      }
+      CHECK(at == patterns.length, "patterns-only file");
+      NSData *pair = send(MT_SX_PAT_KITS, 15, 15);
+      at = 0;
+      bulkRead(pair, &at, MX_KIT, 127, b);
+      bulkRead(pair, &at, MX_PATTERN, 15, b);
+      CHECK(at == pair.length && undoSteps == 1 && [before isEqualToData:saveSuper()], "changed memory without including the playing kit");
+      NSData *linked = send(MT_SX_PAT_KITS, 15, 19);
+      at = 0;
+      bulkRead(linked, &at, MX_KIT, 6, b);
+      bulkRead(linked, &at, MX_KIT, 29, b);
+      CHECK(b[XK_LEVEL] == 73 && undoSteps == 2 && !strcmp(undoName, "Save Kit"), "playing kit saved once");
+      bulkRead(linked, &at, MX_KIT, 127, b);
+      CHECK(linked.length == at + patterns.length && !memcmp((const uint8_t *)linked.bytes + at, patterns.bytes, patterns.length), "linked kits once, then patterns");
+      NSData *all = send(MT_SX_ALL, 0, 0);
+      at = 0;
+      for (int i = 0; i < 128; ++i) bulkRead(all, &at, MX_KIT, i, b);
+      for (int i = 0; i < 128; ++i) bulkRead(all, &at, MX_PATTERN, i, b);
+      CHECK(at == all.length, "all kits and patterns");
+      restoreSuper(initial);
+      undoSteps = 0;
+      CHECK(import(V, sel_registerName("importSysexData:"), all) && undoSteps == 1, "full file import");
+      P->on_main_thread(P);
+      V = W.contentView.subviews.firstObject;
+      restoreSuper(saveSuper());
+      CHECK([all isEqualToData:send(MT_SX_ALL, 0, 0)], "full file changed after import and state restore");
+      method_setImplementation(save, wasSave);
+      method_setImplementation(menu, wasMenu);
+      g->destroy(P);
+      V = nil;
+      [W close];
+      P->destroy(P);
+      superState = false;
    }
 
    if (part("super")) {

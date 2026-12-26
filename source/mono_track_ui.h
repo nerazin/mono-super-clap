@@ -157,6 +157,9 @@ void mt_ui_show_track(const clap_plugin_t *p, int track);  /* asks for that trac
 void mt_ui_set_machine(const clap_plugin_t *p, int machine, bool syn_only);   /* reset SYN only, or all seven data pages */
 #define MT_UI_SYSEX 16384   /* room for a kit's or a pattern's dump */
 int mt_ui_sysex_import(const clap_plugin_t *p, const uint8_t *bytes, size_t n);   /* a .syx file's kits, patterns and DigiPRO waveforms into the unit's memory; how many were taken. One kit alone is loaded too; the editor is made anew soon after */
+enum { MT_SX_ALL, MT_SX_KITS, MT_SX_PAT_KITS, MT_SX_PATTERNS };
+/* One file, kits first. lo and hi are zero-based and inclusive, ignored for MT_SX_ALL. The caller frees the bytes. */
+uint8_t *mt_ui_sysex_bulk(const clap_plugin_t *p, int what, int lo, int hi, size_t *size);
 uint64_t mt_ui_track_mask(const clap_plugin_t *p, int which);   /* the shown pattern's slide (0) or swing (1) track of this track, a bit a step; 0 for a plug-in of one track */
 void mt_ui_track_toggle(const clap_plugin_t *p, int which, int step);   /* a step of it switched: an undo step */
 int mt_ui_kit(const clap_plugin_t *p);                 /* the number of the kit being played, 0-127; -1 for a plug-in of one track */

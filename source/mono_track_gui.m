@@ -36,7 +36,8 @@
 #endif
 
 /* Plug-ins share one host process, and Objective-C classes one namespace: the version keeps builds apart. */
-#define MTEditorView MonoSuperEditorView_0_29_4
+#define MTEditorView MonoSuperEditorView_0_30_0
+#define MTBulkView MonoSuperBulkView_0_30_0
 
 enum { C_TITLE, C_KNOB, C_TAB, C_SLIDER, C_SWITCH, C_KEYS, C_PAD, C_CLEAR, C_COPY, C_PASTE, C_LEN, C_SPEED, C_PAGE, C_PCOPY, C_PPASTE, C_PLOCKS, C_REC, C_ERASE, C_SETUP, C_CLOSE, C_SIZE, C_KEEP, C_PATTERN, C_GRID, C_GCOPY, C_GPASTE, C_PCHANGE, C_LANE, C_TRACK, C_MACHINE, C_LANES,
        C_STRIP, C_OSW, C_OBOX, C_OKNOB, C_WIN, C_KIT, C_ARP, C_METER,   /* Mono Super's six tracks and its own parameters (0.16.0) */
@@ -308,6 +309,70 @@ static void drawIcon(int machine, NSPoint o, NSColor *color) {
    b.lineCapStyle = NSLineCapStyleRound;
    [b stroke];
 }
+
+/* The save panel owns the selection while it is open. No plug-in state is needed until Save. */
+@interface MTBulkView : NSView
+@property (readonly) NSPopUpButton *kind, *first, *last;
+@end
+@implementation MTBulkView {
+   NSView *_range;
+   NSTextField *_summary;
+   BOOL _patterns;
+}
+- (instancetype)init {
+   if (!(self = [super initWithFrame:NSMakeRect(0, 0, 336, 72)])) return nil;
+   NSTextField *include = [NSTextField labelWithString:@"Include"];
+   include.frame = NSMakeRect(8, 44, 60, 18);
+   [self addSubview:include];
+   _kind = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(70, 39, 258, 26) pullsDown:NO];
+   [_kind addItemsWithTitles:@[@"All Kits and Patterns", @"Kits", @"Patterns with Kits", @"Patterns Only"]];
+   _kind.accessibilityLabel = include.stringValue;
+   _kind.target = self;
+   _kind.action = @selector(changeKind:);
+   [self addSubview:_kind];
+   _summary = [NSTextField labelWithString:@"128 kits and 128 patterns"];
+   _summary.textColor = NSColor.secondaryLabelColor;
+   _summary.frame = NSMakeRect(74, 12, 254, 18);
+   [self addSubview:_summary];
+   _range = [[NSView alloc] initWithFrame:NSMakeRect(0, 6, 336, 28)];
+   [self addSubview:_range];
+   _first = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(70, 1, 106, 26) pullsDown:NO];
+   _last = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(222, 1, 106, 26) pullsDown:NO];
+   for (NSPopUpButton *box in @[_first, _last]) {
+      NSTextField *label = [NSTextField labelWithString:box == _first ? @"From" : @"to"];
+      label.frame = NSMakeRect(box == _first ? 8 : 190, 6, box == _first ? 60 : 30, 18);
+      [_range addSubview:label];
+      box.accessibilityLabel = label.stringValue;
+      box.target = self;
+      box.action = @selector(changeRange:);
+      [_range addSubview:box];
+   }
+   [self changeKind:_kind];
+   return self;
+}
+- (void)changeKind:(NSPopUpButton *)sender {
+   _range.hidden = sender.indexOfSelectedItem == MT_SX_ALL;
+   _summary.hidden = !_range.hidden;
+   const BOOL patterns = sender.indexOfSelectedItem != MT_SX_KITS;
+   if (_range.hidden || (_first.numberOfItems && _patterns == patterns)) return;
+   _patterns = patterns;
+   NSMutableArray<NSString *> *slots = [NSMutableArray array];
+   for (int k = 0; k < 128; ++k) {
+      char name[4];
+      if (patterns) patternName(k, name); else snprintf(name, sizeof name, "%d", k + 1);
+      [slots addObject:@(name)];
+   }
+   for (NSPopUpButton *box in @[_first, _last]) {
+      [box removeAllItems];
+      [box addItemsWithTitles:slots];
+   }
+   [_last selectItemAtIndex:_last.numberOfItems - 1];
+}
+- (void)changeRange:(NSPopUpButton *)sender {
+   if (_first.indexOfSelectedItem > _last.indexOfSelectedItem)
+      [(sender == _first ? _last : _first) selectItemAtIndex:sender.indexOfSelectedItem];
+}
+@end
 
 @interface MTEditorView : NSView <NSTextFieldDelegate>
 - (instancetype)initWithPlugin:(const clap_plugin_t *)plugin ui:(MtUi *)ui;
@@ -1245,10 +1310,7 @@ static NSRect faderRail(const Ctl *c) {
    clear.target = self;
    clear.tag = 2;
    [menu addItem:NSMenuItem.separatorItem];
-   [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
-   [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
-   [menu addItemWithTitle:@"Export Pattern as SysEx…" action:@selector(exportPattern:) keyEquivalent:@""].target = self;
-   [self addWaves:menu];
+   [self addSysex:menu];
    _menu = menu;
    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(box), NSMaxY(box) + 2) inView:self];
    me->_menu = nil;
@@ -2318,10 +2380,7 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
          ? @"This project uses the 0.27 chorus range only. Switch off and on to enable all ranges."
          : @"Normal and Extended keep separate knobs, locks and automation lanes. The first switch starts with the closest available values.";
       [menu addItem:NSMenuItem.separatorItem];
-      [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
-      [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
-      [menu addItemWithTitle:@"Export Pattern as SysEx…" action:@selector(exportPattern:) keyEquivalent:@""].target = self;
-      [self addWaves:menu];
+      [self addSysex:menu];
       [menu addItem:NSMenuItem.separatorItem];
       [menu addItemWithTitle:[NSString stringWithFormat:@"Load Kit… (playing kit %d)", mt_ui_kit(_p) + 1] action:@selector(askKit:) keyEquivalent:@""].target = self;
       NSMenuItem *save = [menu addItemWithTitle:@"Save Kit As…" action:@selector(askKit:) keyEquivalent:@""];
@@ -2360,8 +2419,12 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    NSData *d = [NSData dataWithContentsOfURL:panel.URL];
    if (![me importSysexData:d]) NSBeep();
 }
-/* The user's DigiPRO waveforms: out to a file, or erased for the factory's after a question. Both off with none. */
-- (void)addWaves:(NSMenu *)menu {
+/* KIT and the size sign share these commands. The waveform commands are off with no user waveforms. */
+- (void)addSysex:(NSMenu *)menu {
+   [menu addItemWithTitle:@"Import SysEx…" action:@selector(importSysex:) keyEquivalent:@""].target = self;
+   [menu addItemWithTitle:@"Export Kit as SysEx…" action:@selector(exportKit:) keyEquivalent:@""].target = self;
+   [menu addItemWithTitle:@"Export Pattern as SysEx…" action:@selector(exportPattern:) keyEquivalent:@""].target = self;
+   [menu addItemWithTitle:@"Export Bulk SysEx…" action:@selector(exportBulk:) keyEquivalent:@""].target = self;
    const int waves = mt_ui_waves(_p);
    NSMenuItem *out = [menu addItemWithTitle:@"Export User Waveforms as SysEx…" action:@selector(exportWaves:) keyEquivalent:@""];
    out.target = self;
@@ -2430,6 +2493,20 @@ static int percent(double width) { return (int)lround(100 * width / MT_GUI_W); }
    panel.nameFieldStringValue = @"pattern.syx";
    if ([panel runModal] != NSModalResponseOK || !me.superview) return;
    if (![[me patternSysex] writeToURL:panel.URL atomically:YES]) NSBeep();
+}
+- (void)exportBulk:(NSMenuItem *)m {
+   (void)m;
+   MTEditorView *me = self;
+   NSSavePanel *panel = [NSSavePanel savePanel];
+   panel.nameFieldStringValue = @"Mono Super.syx";
+   panel.message = @"The file includes empty slots. If you include the playing kit, Super saves it to its slot first.";
+   MTBulkView *options = [MTBulkView new];
+   panel.accessoryView = options;
+   if ([panel runModal] != NSModalResponseOK || !me.superview) return;
+   size_t n = 0;
+   uint8_t *bytes = mt_ui_sysex_bulk(me->_p, (int)options.kind.indexOfSelectedItem,
+                                     (int)options.first.indexOfSelectedItem, (int)options.last.indexOfSelectedItem, &n);
+   if (!bytes || ![[NSData dataWithBytesNoCopy:bytes length:n freeWhenDone:YES] writeToURL:panel.URL atomically:YES]) NSBeep();
 }
 /* A larger window is moved as far as it takes to be on its screen, its title bar first. */
 - (void)pickSize:(NSMenuItem *)m {

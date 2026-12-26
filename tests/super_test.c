@@ -21,7 +21,7 @@
  *    of before loads with none
  *  - a pattern's SysEx dump: a cleared pattern asked for; one made with trigs, pitches, a lock, a transpose, swing and a
  *    kit goes in, comes back byte for byte (the MIDI tracks' part with it), plays, and brings its kit when it begins;
- *    another version and a wrong checksum are refused; the state keeps the patterns' kits and images
+ *    versions 2 to 5 are upgraded, unsupported versions and a wrong checksum refused; the state keeps the patterns' kits and images
  *  - input, note and automation timing, reset, host buffer sizes and latency at 44.1, 48 and 96 kHz
  *  - its own parameters' texts round trip */
 #include <clap/clap.h>
@@ -1825,16 +1825,42 @@ int main(int argc, char **argv) {
       command(p, MX_KIT_ASK, 0);
       CHECK(get(p, T(0, LEVEL)) == 61, "a dump of the pattern playing brings its kit: %g", get(p, T(0, LEVEL)));
       b[XP_KIT] = 9;
-      /* refused: a dump of another version, a wrong checksum */
+      /* Refuse unsupported versions and bad checksums without replacing the pattern. */
       b[XP_LENGTH] = 32;
-      sysex(p, msg, pat_make(5, 5, b, msg));
-      pat_of(p, 5, got);
-      CHECK(got[XP_LENGTH] == 16, "a pattern of version 5 taken");
-      int n = pat_make(5, MX_PATTERN_VERSION, b, msg);
-      msg[n - 4] ^= 1;
-      sysex(p, msg, n);
-      pat_of(p, 5, got);
-      CHECK(got[XP_LENGTH] == 16, "a pattern with a wrong checksum taken");
+      for (int v = 1; v <= 7; v += 6) {
+         sysex(p, msg, pat_make(5, v, b, msg));
+         pat_of(p, 5, got);
+         CHECK(got[XP_LENGTH] == 16, "a pattern of version %d taken", v);
+      }
+      for (int v = 4; v <= 6; v += 2) {
+         const int n = pat_make(5, v, b, msg);
+         msg[n - 4] ^= 1;
+         sysex(p, msg, n);
+         pat_of(p, 5, got);
+         CHECK(got[XP_LENGTH] == 16, "version %d with a wrong checksum taken", v);
+      }
+      /* A chord on the first step of both lists. A request always returns version 6. */
+      for (int v = 2; v <= 6; ++v) {
+         mx_pattern_clear(b);
+         b[XP_LENGTH] = 32;
+         b[XP_TR_SCALE] = b[0x440] = 2;
+         b[XP_TR_KEY] = b[0x446] = 3;
+         b[XP_AMP + 7] = b[XP_CHORD + 7] = b[0xc0 + 7] = 1;
+         b[XP_PITCH] = 60;
+         b[XP_CHORD_LIST] = 64 * 2;
+         b[XP_CHORD_LIST + 2] = 67 * 2;
+         b[0x14d8] = 50 * 2;
+         b[0x14da] = 57 * 2;
+         b[v == 2 ? XP_CHORDS + 1 : XP_CHORDS] = 2;
+         b[v == 2 ? XP_CHORDS : 0x553] = 2;
+         sysex(p, msg, pat_make(127, v, b, msg));
+         pat_of(p, 127, got);
+         CHECK(got[XP_LENGTH] == 32 && got[XP_TR_KEY] == (v < 6 ? 9 : 3) && got[0x446] == got[XP_TR_KEY], "version %d keys", v);
+         CHECK(got[XP_CHORDS] == 2 && got[XP_PITCH] == (v <= 4 ? 67 : 60) && got[XP_CHORD_LIST] == 128 &&
+               got[XP_CHORD_LIST + 2] == (v <= 4 ? 120 : 134) && got[XP_ARP_PLAY] == (v <= 4 ? 8 : 0), "version %d chord", v);
+         CHECK(got[0x553] == 2 && got[0x14d8] == (v <= 4 ? 114 : 100) && got[0x14da] == (v <= 4 ? 100 : 114) &&
+               got[XP_MIDI_ARP] == (v <= 4 ? 8 : 0), "version %d MIDI chord", v);
+      }
       done(p);
    }
    {  /* VO-6 on a track: its knobs' names, and it speaks */
