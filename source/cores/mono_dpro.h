@@ -258,6 +258,8 @@ static void dp_positions(int32_t *X, int32_t *Y, ms_acc b, ms_acc step) {
 }
 /* P:$421: 32 samples at those positions from the ones at X:$20.., five taps each, into X:(out + 1).. */
 static void dp_interp(int32_t *X, const int32_t *Y, int out) {
+   /* The first write is the final phase index, just before sample 0. */
+   X[out] = ms_sat(ms_w(0x344) + ms_mpy(0x10, Y[31]));
    for (int j = 0; j < 32; ++j) {
       const ms_acc t = ms_sat48(ms_w(0x344) + ms_mpy(0x10, Y[j]));
       const int p = (ms_hi(t) - 0x334) & 31;
@@ -335,7 +337,7 @@ static void dp_half(int32_t *X, int32_t *Y, int32_t *sx, int32_t *sy, int32_t *o
  * +0 its phase step (X and Y), +1..+3 and +4..+6 its two levels (shift, address, length - 1), +9 the phase,
  * +$a the wave it plays (a slot's offset), +$b the one before, +$c how far the fade between them is, +$f the fade's
  * rate; $30/$31 BR's two gains, $32..$36 the half-band filter, Y:$37 MIX smoothed. */
-typedef struct { int32_t x[0x40], y[0x40]; const uint8_t *const *user; int wide; } MonoDdrw;   /* user: the user's waveforms (dp_bank_at), set before each block */
+typedef struct { int32_t x[0x40], y[0x40], samples[0xc2 - 0xac]; const uint8_t *const *user; int wide; } MonoDdrw;   /* user: the user's waveforms (dp_bank_at), set before each block */
 
 static void dd_init(MonoDdrw *s, const int32_t *syn) {
    s->x[0x19] = s->y[0x19] = s->x[0x29] = s->y[0x29] = 0;
@@ -464,6 +466,7 @@ static void dd_block(MonoDdrw *s, const int32_t *syn, ms_acc freq, int32_t tick,
       }
    }
    DP_SNAP();
+   memcpy(s->samples, X + 0xac, sizeof s->samples);
    dp_half(X, Y, &s->x[0x32], &s->y[0x32], out);
 }
 
@@ -471,7 +474,7 @@ static void dd_block(MonoDdrw *s, const int32_t *syn, ms_acc freq, int32_t tick,
  * SYN words: PCH2, PCH3, PCH4, WAVE, -, CHRL, CHRW, TUNE. Memory by its offset from r6, four voices from $10, eight
  * words each: +0 the phase step, +1..+3 the level, +4 the phase; Y:$15 the wave's slot; Y:$39..$3b voices 2-4's
  * gains; $3c..$40 the half-band filter. The chorus it hangs on the track (P:$145c48) is ENS's: ms_chorus. */
-typedef struct { int32_t x[0x44], y[0x44]; const uint8_t *const *user; int wide; } MonoDens;
+typedef struct { int32_t x[0x44], y[0x44], samples[0xd7 - 0xac]; const uint8_t *const *user; int wide; } MonoDens;
 
 #define DP_DENS_LEVEL 0x280000   /* X:(r6-$1d), which its audio routine writes */
 static void de_init(MonoDens *s) {
@@ -512,8 +515,12 @@ static void de_voice(MonoDens *s, int32_t *X, int32_t *Y, int o, int step_at, in
    b = dp_and1(ms_long(s->x[o + 4], (uint32_t)s->y[o + 4]) + ms_shl(ms_long(s->x[o], (uint32_t)s->y[o]), 5), 0x3ff);
    s->x[o + 4] = ms_hi(b); s->y[o + 4] = dp_sx(ms_lo(b));
 }
-static void de_block(MonoDens *s, const int32_t *syn, ms_acc freq, int32_t *out) {
+static void de_block(MonoDens *s, const int32_t *syn, ms_acc freq, const int32_t send_tail[12], int32_t *out) {
    int32_t X[0x120] = {0}, Y[0x120] = {0};
+   /* Even a voice muted above the pitch limit runs the interpolator.
+    * Its last taps can reach the preceding track's delay write. The
+    * resulting samples feed the right filter during mono playback. */
+   memcpy(X + 0x45, send_tail, 12 * sizeof *X);
    ms_acc b;
    freq = ms_sat48(freq);
    DP_LS(0, freq);
@@ -532,6 +539,7 @@ static void de_block(MonoDens *s, const int32_t *syn, ms_acc freq, int32_t *out)
    for (int i = 0; i < 32; ++i)
       Y[0x20 + i] = ms_sat(ms_mpy(0x510625, X[0x61 + i]) + ms_mpy(s->y[0x39], X[0x82 + i]) + ms_mpy(s->y[0x3a], X[0xa3 + i]) + ms_mpy(s->y[0x3b], X[0xc4 + i]));
    DP_SNAP();
+   memcpy(s->samples, X + 0xac, sizeof s->samples);
    dp_half(X, Y, &s->x[0x3c], &s->y[0x3c], out);
 }
 #endif

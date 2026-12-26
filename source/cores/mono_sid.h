@@ -13,8 +13,9 @@
 #include "mono_sid_mix.h"
 
 typedef struct {
-   int32_t y[0x28];
+   int32_t y[0x28], phases[0xc0 - 0xac];
    int32_t y6d[3], yad[3];   /* Y:$6d..$6f and Y:$ad..$af of its 192 samples: the track's AMP reads them as the low words of what it takes */
+   int32_t y40;   /* work word that can reach the next VO-6 init */
    int wide;
 } MonoSid;   /* Y:(r6+$16..$24): $16 the step, $17/$18 the phases, $19 PWAD's sum, $1a/$24 the noise, $1b-$1f the filter, $22/$23 the noise's sampler */
 
@@ -138,6 +139,7 @@ static void sid_block(MonoSid *s, const int32_t *syn, ms_acc freq, int32_t nx, i
       }
       Y[191] = ms_hi(b); X[191] = ms_hi(a);
    } else for (int i = 0; i < 192; ++i) { Y[i] = ms_hi(b); b += ms_w(y0); X[i] = ms_hi(a); a += ms_w(x0); }
+   memcpy(s->phases, X + 0xac, sizeof s->phases);
    s->y[0x18] = ms_hi(b);
    s->y[0x17] = ms_hi(a);
    if (syn[4] >> 21 & 1) {   /* ring: the two phases multiplied, a sample apart as the code's moves leave them */
@@ -208,5 +210,6 @@ static void sid_block(MonoSid *s, const int32_t *syn, ms_acc freq, int32_t nx, i
    }
    memcpy(s->y6d, Y + 0x6d, sizeof s->y6d); memcpy(s->yad, Y + 0xad, sizeof s->yad);
    dp_decimate(&s->y[0x1b], coef, Y, 10, 6, out);
+   s->y40 = Y[0x40];
 }
 #endif

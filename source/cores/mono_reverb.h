@@ -30,6 +30,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <string.h>
 
 #define MR_FRAMES 16
@@ -45,6 +46,8 @@ enum { MR_DECAY, MR_DAMP, MR_GATE, MR_MIX, MR_HIGHPASS, MR_LOWPASS, MR_INPUT, MR
 typedef int64_t mr_acc;           /* 56-bit accumulator, sign-extended; also 24.24 long words */
 
 static inline mr_acc mr_w(int32_t x) { return (mr_acc)x * 16777216; }
+/* Storing both words discards the accumulator's extension bits. */
+static inline mr_acc mr_raw(mr_acc a) { return (mr_acc)((uint64_t)a << 16) >> 16; }
 static inline mr_acc mr_mpy(int32_t x, int32_t y) { return (mr_acc)x * y * 2; }
 static inline int32_t mr_sat(mr_acc a) {           /* accumulator -> 24-bit word (limiter) */
    const mr_acc v = a >> 24;
@@ -104,11 +107,10 @@ static void mr_tables(void) {
 /* ---- the machine ---------------------------------------------------------- */
 
 typedef struct {
+   int32_t decay_row, damp_row, hold_time;
    int32_t blocks;                          /* blocks run, up to MR_START */
-   int32_t diff[MR_DIFFUSERS][223];         /* allpass diffusers: buffer, position, */
    int diff_pos[MR_DIFFUSERS];
    int32_t diff_last[MR_DIFFUSERS];         /* and the value still to be written */
-   int32_t line[MR_LINES][2679];
    int rd[MR_LINES], wr[MR_LINES];
    mr_acc damp[MR_LINES];                   /* the lines' low-pass states (24.24) */
    int lfo;                                 /* 0..511 */
@@ -116,14 +118,26 @@ typedef struct {
    mr_acc hp[2], lp[2];                     /* filter states (24.24) */
    int32_t hp_in[2];                        /* the high-pass's last input */
    int32_t y6d[3];                          /* Y:$6d..$6f after the block: the fifth line's last three reads */
+   int32_t y40;   /* work word that can reach the next VO-6 init */
    int wide;
+   int32_t ram[0x4000];                     /* shared with the track's other time-based effects */
 } MonoReverb;
 
-/* The machine's init routine: buffers and states at 0, reads at the start of
- * each line, writes the line's delay ahead. */
-static void mr_reset(MonoReverb *v) {
-   memset(v, 0, sizeof *v);
+static const int mr_line_at[MR_LINES] = {0, 0x1000, 0x2000, 0x2800, 0x3000, 0xc00};
+static const int mr_diff_at[MR_DIFFUSERS] = {0x19c0, 0x1a00, 0x1a80, 0x1b00, 0x1c00};
+
+static int32_t *mr_line(MonoReverb *v, int j) { return v->ram + mr_line_at[j]; }
+
+/* Rewind the heads on assignment. The six lines and five diffusers
+ * retain the samples left by the preceding machine. */
+static void mr_assign(MonoReverb *v) {
+   memset(v, 0, offsetof(MonoReverb, ram));
    for (int j = 0; j < MR_LINES; ++j) v->wr[j] = mr_delay[j];
+}
+
+static void mr_reset(MonoReverb *v) {
+   mr_assign(v);
+   memset(v->ram, 0, sizeof v->ram);
 }
 
 static int mr_wrap(int p, int len) { return p >= len ? p - len : p < 0 ? p + len : p; }
@@ -143,6 +157,10 @@ static void mr_block(MonoReverb *v, const int32_t ctl[MR_CONTROLS],
    const mr_acc hold2 = mr_mpy(ctl[MR_GATE], ctl[MR_GATE]) >> 11;
    const int32_t hold_time = frozen ? MR_ONE : v->wide ? xr_gate(ctl[MR_GATE]) : hold2 > mr_w(0xfa0) ? 1000000 : mr_sat(hold2);   /* GATE^2 / 4 blocks; 127: none */
 
+   v->decay_row = ctl[MR_DECAY] >> 17;
+   v->damp_row = open ? 1 + (ctl[MR_DAMP] >> 17) : 0;
+   v->hold_time = hold_time;
+
    /* mono input and the diffusers, whose gains grow with DEC */
    const int32_t input = mr_sat(mr_mpy(ctl[MR_INPUT], ctl[MR_INPUT]));
    const int32_t gin = frozen ? 0 : input;
@@ -150,7 +168,7 @@ static void mr_block(MonoReverb *v, const int32_t ctl[MR_CONTROLS],
    const int32_t s = mr_sat(mr_mpy(mr_sat(mr_mpy(ctl[MR_DECAY], 0x66666) + mr_w(0x59999a)), open));
    for (int j = 0; j < MR_DIFFUSERS; ++j) {
       const int32_t k = mr_sat(mr_mpy(s, mr_dgain[j]));
-      int32_t *buf = v->diff[j], b = v->diff_last[j];
+      int32_t *buf = v->ram + mr_diff_at[j], b = v->diff_last[j];
       int p = v->diff_pos[j];
       for (int i = 0; i < MR_FRAMES; ++i) {   /* each write lags its read by a sample, as the DSP's moves do */
          const int32_t old = buf[p];
@@ -171,7 +189,7 @@ static void mr_block(MonoReverb *v, const int32_t ctl[MR_CONTROLS],
       for (int i = 0; i < MR_FRAMES; ++i) {
          const int32_t y = mr_sat(a);
          ln[j][i] = y;
-         a += mr_mpy(c, v->line[j][mr_wrap(v->rd[j] + i, mr_len[j])]) - mr_mpy(c, y);
+         a += mr_mpy(c, mr_line(v, j)[mr_wrap(v->rd[j] + i, mr_len[j])]) - mr_mpy(c, y);
       }
       v->damp[j] = a;
       v->rd[j] = mr_wrap(v->rd[j] + MR_FRAMES, mr_len[j]);
@@ -184,13 +202,13 @@ static void mr_block(MonoReverb *v, const int32_t ctl[MR_CONTROLS],
    for (int j = 4; j < MR_LINES; ++j) {   /* both use DAMP's fifth coefficient */
       mr_acc a = v->damp[j];
       int q = mr_wrap(v->rd[j] + off, mr_len[j]);
-      int32_t x = v->line[j][q];
+      int32_t x = mr_line(v, j)[q];
       for (int i = 0; i < MR_FRAMES; ++i) {
          const int32_t y = mr_sat(a);
          ln[j][i] = y;
          q = mr_wrap(q + 1, mr_len[j]);
-         a += mr_mpy(far, x) + mr_mpy(near, v->line[j][q]) - mr_mpy(c4, y);
-         x = v->line[j][q];
+         a += mr_mpy(far, x) + mr_mpy(near, mr_line(v, j)[q]) - mr_mpy(c4, y);
+         x = mr_line(v, j)[q];
       }
       v->damp[j] = a;
       v->rd[j] = mr_wrap(v->rd[j] + MR_FRAMES, mr_len[j]);
@@ -211,7 +229,7 @@ static void mr_block(MonoReverb *v, const int32_t ctl[MR_CONTROLS],
    }
    for (int j = 0; j < MR_LINES; ++j) {
       if (!frozen) for (int i = 0; i < MR_FRAMES; ++i)
-         v->line[j][mr_wrap(v->wr[j] + i, mr_len[j])] = mr_sat(mr_w(fb[j][i]) + mr_mpy(mono[i], 0x155556));   /* + input / 6 */
+         mr_line(v, j)[mr_wrap(v->wr[j] + i, mr_len[j])] = mr_sat(mr_w(fb[j][i]) + mr_mpy(mono[i], 0x155556));   /* + input / 6 */
       v->wr[j] = mr_wrap(v->wr[j] + MR_FRAMES, mr_len[j]);
    }
 
@@ -264,10 +282,13 @@ static void mr_block(MonoReverb *v, const int32_t ctl[MR_CONTROLS],
          l += mr_mpy(yh, cl) - mr_mpy(yl, cl);
          out[c][i] = mr_sat((mr_mpy(mix, yl) + mr_mpy(dry, in[c][i])) * 4);
       }
-      v->hp[c] = h;
-      v->lp[c] = l;
+      /* With inherited filter levels the accumulator can exceed a
+       * signed 48-bit pair. The two stores discard the extension. */
+      v->hp[c] = mr_raw(h);
+      v->lp[c] = mr_raw(l);
       v->hp_in[c] = xp;
    }
+   v->y40 = ln[2][0];
 }
 
 #endif

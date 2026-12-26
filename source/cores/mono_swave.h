@@ -342,9 +342,13 @@ typedef struct {
    int list[4];           /* PULS, ENS: which interval comes next, high or low */
    int amp[4];            /* which impulse height comes next (SAW: one for all) */
    ms_acc freq[5];        /* SAW, ENS: each oscillator's frequency, last block */
+   int32_t periods[5], previous[5];   /* SAW and ENS leave these in the right filter work area */
    int32_t integ, leak;   /* the integrator, and its leak (SAW, ENS: last block's) */
    int32_t dc, dc_in;     /* the DC blocker */
+   int32_t initial_pole;
    int dc_index;          /* SAW, PULS: last block's index into ms_dc */
+   int32_t pulse_width, sub_level;
+   ms_acc interval[6];  /* PULS high and low periods */
    ms_acc sub_inc[2], sub_phase[2];   /* SAW, PULS: the sines' steps and phases */
    int32_t pw_sweep;      /* PULS: PWAD's sweep */
    /* ENS's chorus */
@@ -477,18 +481,18 @@ static void ms_subs(MonoSwave *s, ms_acc freq, const int32_t level[2], int32_t x
       ms_acc a = old, b = s->sub_phase[k], ph[MS_FRAMES];
       for (int i = 0; i < MS_FRAMES; ++i) {
          a += delta;
-         ph[i] = b;
+         ph[i] = ms_sat48(b);
          b += a;
-         b = ms_w((ms_hi(b) & 0x1fff) + MS_ADDR) | ms_lo(b);
+         b = (ms_acc)((uint64_t)b & ~((uint64_t)0xffe000 << 24)) + ms_w(MS_ADDR);
       }
       s->sub_phase[k] = ms_raw(b);
       for (int i = 0; i < MS_FRAMES; i += 2) {
          int j = ms_hi(ph[i]) - MS_ADDR;
          const uint32_t fr = ms_lo(ph[i]);
-         const int32_t v = ms_sat((-ms_mpysu(ms_sine[j], fr) + ms_w(ms_sine[j]) + ms_w(ms_sine[j]) + ms_mpysu(ms_sine[(j + 1) & 0x1fff], fr)) >> 1);
+         const int32_t v = (unsigned)j >= 8192 ? 0 : ms_sat((-ms_mpysu(ms_sine[j], fr) + ms_w(ms_sine[j]) + ms_w(ms_sine[j]) + ms_mpysu(ms_sine[(j + 1) & 0x1fff], fr)) >> 1);
          x[i] = ms_sat(ms_w(x[i]) + ms_mpy(level[k], v));
          j = ms_hi(ph[i + 1]) - MS_ADDR;
-         x[i + 1] = ms_sat(ms_w(x[i + 1]) + ms_mpy(ms_sine[(j + 1) & 0x1fff], level[k]));
+         if ((unsigned)j < 8192) x[i + 1] = ms_sat(ms_w(x[i + 1]) + ms_mpy(ms_sine[(j + 1) & 0x1fff], level[k]));
       }
    }
 }
@@ -507,6 +511,10 @@ static void ms_saw(MonoSwave *s, const int32_t syn[8], int32_t pitch, ms_acc fre
       period[k] = ms_sat48(ms_shl(ms_dmul(s->wide ? xr_detune[!(k & 1)][at[k-1]] : ms_detune[k & 1 ? 0 : 2][at[k - 1]], period[0]), 1));
    }
    for (int k = 0; k < 5; ++k) { old[k] = s->freq[k]; s->freq[k] = f[k]; }
+   for (int k = 0; k < 5; ++k) {
+      s->periods[k] = ms_hi(period[k]);
+      s->previous[k] = ms_hi(old[k]);
+   }
    if (ms_hi(f[0]) != ms_hi(old[0]))
       for (int k = 0; k < 5; ++k) s->edge[k] = ms_rescale(ms_hi(old[k]), period[k], s->edge[k]);
    /* heights: the main saw's alternate (SUBX), the outer pair at UNIL, the inner at UNIL x UNIX */
@@ -528,7 +536,7 @@ static void ms_saw(MonoSwave *s, const int32_t syn[8], int32_t pitch, ms_acc fre
    const int32_t leak = s->leak;
    s->leak = ms_leak_of(p, 20);
    ms_integrate(s, 0x7eb852, leak, x);
-   const int32_t kd = ms_dc[s->dc_index];
+   const int32_t kd = s->dc_index < 0 ? s->initial_pole : ms_dc[s->dc_index];
    s->dc_index = ms_dc_index(p, 0xb3333);
    ms_dc_block(s, kd, 3, x);
    const int32_t level[2] = {ms_sat(ms_mpy(syn[5], 0x80000)), ms_sat(ms_mpy(syn[6], 0x80000))};
@@ -553,6 +561,8 @@ static void ms_puls(MonoSwave *s, const int32_t syn[8], int32_t pitch, ms_acc fr
    if (b >= ms_w(0x400000)) b -= ms_w(0x800000);
    b = ms_shl(b, 1);
    if (b < 0) b = -b;
+   s->pulse_width = ms_sat(b);
+   s->sub_level = ms_sat(ms_mpy(syn[2], 0x200000));
    const int32_t duty = ms_sat(ms_w(0x147ae) + ms_mpy(ms_sat(b), 0x7d70a4));
    /* three periods: as is, and UNIW / 64 longer and shorter */
    ms_acc hl[3][2];
@@ -572,6 +582,7 @@ static void ms_puls(MonoSwave *s, const int32_t syn[8], int32_t pitch, ms_acc fr
    const int32_t h2[3][2] = {{0x70a3d, -0x70a3d}, {g, ms_sat(-ms_mpy(0x70a3d, syn[0]))}, {g, ms_sat(-ms_mpy(0x70a3d, syn[0]))}};
    for (int k = 0; k < 3; ++k) {
       const ms_acc step[2] = {ms_raw(hl[k][0]), ms_raw(hl[k][1])};
+      s->interval[k] = step[0]; s->interval[k+3] = step[1];
       ms_acc e0 = s->edge[k];
       if (e0 > step[s->list[k] ^ 1]) e0 = step[s->list[k] ^ 1];
       MsEdges e;
@@ -580,7 +591,7 @@ static void ms_puls(MonoSwave *s, const int32_t syn[8], int32_t pitch, ms_acc fr
       ms_impulses(s, &e, h2[k], &s->amp[k]);
    }
    ms_integrate(s, 0x333333, 0x54, x);
-   const int32_t kd = ms_dc[s->dc_index];
+   const int32_t kd = s->dc_index < 0 ? s->initial_pole : ms_dc[s->dc_index];
    s->dc_index = ms_dc_index(pitch, 0x80000);
    ms_dc_block(s, kd, 2, x);
    const int32_t level[2] = {ms_sat(ms_mpy(syn[2], 0x200000)), ms_sat(ms_mpy(syn[3], 0x200000))};
@@ -611,6 +622,12 @@ static void ms_ens(MonoSwave *s, const int32_t syn[8], int32_t pitch, int32_t x[
       hl[k][0] = ms_sat48(hl[k][0]);
       hl[k][1] = ms_sat48(hl[k][1]);
       if (ms_hi(f[k]) != old[k]) s->edge[k] = ms_rescale(old[k], period[k], s->edge[k]);
+   }
+   s->periods[0] = ms_hi(hl[3][0]);
+   s->periods[1] = ms_hi(hl[3][1]);
+   for (int k = 0; k < 4; ++k) {
+      if (k >= 2) s->periods[k] = ms_hi(period[k]);
+      s->previous[k] = old[k];
    }
    /* heights by WAVE: from a saw (equal) towards a pulse (opposite) */
    const int32_t h[2] = {ms_sat(ms_w(0x5c28f) + ms_mpy(syn[3], -0x09de7d)), ms_sat(ms_w(0x5c28f) + ms_mpy(syn[3], -0x01bdda))};

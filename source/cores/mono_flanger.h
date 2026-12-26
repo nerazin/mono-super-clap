@@ -91,7 +91,9 @@ typedef struct {
    int32_t span;                 /* DEP x delay: the sweep at the last block */
    int32_t width;                /* WID after the glide */
    int32_t rot_cos, rot_sin;     /* the WID rotation at the last block */
-   int32_t blocks;               /* blocks run, up to MFL_GATE */
+   int32_t y40;   /* work word that can reach the next VO-6 init */
+   int wide;
+   int32_t gate, blocks;         /* output gate and block count, up to MFL_GATE */
    int32_t pos;                  /* write position in the rings */
    int32_t ring[2][MFL_RING];
    int32_t yad[3];               /* Y:$ad..$af after the block: the left read's x^3 at frames 13..15 */
@@ -122,6 +124,7 @@ static void mfl_block(MonoFlanger *f, const int32_t ctl[MFL_CONTROLS],
    int32_t dry[2][MFL_FRAMES], lfo[2][MFL_FRAMES], rc[MFL_FRAMES], rs[MFL_FRAMES], span[MFL_FRAMES], wet[2][MFL_FRAMES];
 
    const int32_t gate = f->blocks < MFL_GATE ? 0 : -MFL_ONE - 1;   /* -1 once open */
+   f->gate = gate;
    if (f->blocks < MFL_GATE) ++f->blocks;
 
    const int32_t gain = mfl_sat(mfl_mpy(ctl[MFL_INPUT], ctl[MFL_INPUT]));
@@ -148,7 +151,7 @@ static void mfl_block(MonoFlanger *f, const int32_t ctl[MFL_CONTROLS],
    f->width = mfl_sat(mfl_w(f->width) + mfl_mpy(ctl[MFL_WIDTH], mfl_glide) - mfl_mpy(f->width, mfl_glide));
    const int k = f->width >> 12;
    const int32_t old_s = f->rot_sin, old_c = f->rot_cos;
-   f->rot_sin = xr_signed_phase(mfl_sine, k);
+   f->rot_sin = !f->wide && k < 0 ? 0 : xr_signed_phase(mfl_sine, k);
    f->rot_cos = xr_signed_phase(mfl_sine, k + 0x800);
    mfl_ramp(mfl_w(old_s), f->rot_sin, rs);
    mfl_ramp(mfl_w(old_c), f->rot_cos, rc);
@@ -190,15 +193,21 @@ static void mfl_block(MonoFlanger *f, const int32_t ctl[MFL_CONTROLS],
       for (int i = 0; i < MFL_FRAMES; ++i) {
          const mfl_acc at = ((mfl_mpy(lfo[c][i], span[i])) >> 10) + d;
          d += step;
-         const int q = (int)(base + (int32_t)(at >> 24)) & MFL_MASK;
+         /* A span inherited on assignment can exceed one revolution.
+          * The address generator adds the ring size just once. A right
+          * tap can land in the left ring, a left tap in unused space. */
+         const int offset = base + (int32_t)(at >> 24);
+         const int q = offset & MFL_MASK;
+         const int32_t *tap = r;
+         if (offset < -MFL_RING) tap = c && offset >= -2 * MFL_RING ? f->ring[0] : NULL;
          const int32_t x = (int32_t)((at & 0xffffff) >> 1), x2 = mfl_sat(mfl_mpy(x, x)), x3 = mfl_sat(mfl_mpy(x, x2));
          if (c == 0 && i >= 13) f->yad[i - 13] = x3;
          const int32_t h0 = mfl_sat(mfl_mpy(x3, -0x155555) + mfl_mpy(x2, 0x400000) + mfl_mpy(x, -0x2aaaab));
          const int32_t h1 = mfl_sat(mfl_mpy(x3, 0x400000) - mfl_w(x2) + mfl_mpy(x, -0x400000) + mfl_w(0x800000));
          const int32_t h2 = mfl_sat(mfl_mpy(x3, -0x400000) + mfl_mpy(x2, 0x400000) + mfl_mpy(x, MFL_ONE));
          const int32_t h3 = mfl_sat(mfl_mpy(x3, 0x155555) + mfl_mpy(x, -0x155555));
-         wet[c][i] = mfl_sat(mfl_mpy(r[q], h0) + mfl_mpy(r[(q + 1) & MFL_MASK], h1) +
-                            mfl_mpy(r[(q + 2) & MFL_MASK], h2) + mfl_mpy(r[(q + 3) & MFL_MASK], h3));
+         wet[c][i] = tap ? mfl_sat(mfl_mpy(tap[q], h0) + mfl_mpy(tap[(q + 1) & MFL_MASK], h1) +
+                                  mfl_mpy(tap[(q + 2) & MFL_MASK], h2) + mfl_mpy(tap[(q + 3) & MFL_MASK], h3)) : 0;
       }
    }
 
@@ -207,6 +216,7 @@ static void mfl_block(MonoFlanger *f, const int32_t ctl[MFL_CONTROLS],
    for (int c = 0; c < 2; ++c)
       for (int i = 0; i < MFL_FRAMES; ++i) {
          const int32_t flanged = mfl_sat(mfl_mpy(dry[c][i], through) + mfl_mpy(mfl_half_root2, wet[c][i]));
+         if (!c && !i) f->y40 = flanged;
          out[c][i] = mfl_sat(mfl_mpy(keep, dry[c][i]) + mfl_mpy(mix, flanged));
       }
 }

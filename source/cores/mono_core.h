@@ -132,6 +132,14 @@ static void mc_tables(void) {
    mc_tables_ready = 1;
 }
 
+/* A machine can inherit a negative power estimate. Normalising it
+ * selects the adjoining EQ bandwidth curve before the log table. */
+static int32_t mc_log_mantissa(int k, const int32_t log_table[256]) {
+   if (k >= 256 && k < 512) return log_table[k - 256];
+   if (k >= -512 && k < -256) return mc_eq_width[0x531 + k];
+   return 0;
+}
+
 /* ---- state -------------------------------------------------------------- */
 
 typedef struct {
@@ -243,6 +251,56 @@ typedef struct {
    int bypass_hp;
 } McBlock;
 
+static int32_t mc_clip(int32_t v) {
+   return v < -0x3fffff ? MC_ONE : v >= 0x400000 ? -MC_ONE - 1 : -2 * v;
+}
+
+static int32_t mc_smooth(McChannel *s, const McBlock *k, const int32_t *clip, int32_t *dst) {
+   /* two one-pole low-passes; each outputs its state from before the update */
+   mc_acc p = s->smooth[0], q = s->smooth[1];
+   for (int n = 0; n < 32; ++n) {
+      const int j = n >> 1;
+      const int32_t p24 = mc_sat(p), q24 = mc_sat(q);
+      q = mc_s56(q + mc_mpy(k->smooth_f[j], p24) - mc_mpy(q24, k->smooth_f[j]));
+      p = mc_s56(p + mc_mpy(k->smooth_g[j], clip[n]) - mc_mpy(p24, k->smooth_f[j]));
+      dst[n] = q24;
+   }
+   s->smooth[0] = mc_sat48(p); s->smooth[1] = mc_sat48(q);
+
+   return mc_sat(q);
+}
+
+static void mc_dc(McChannel *s, const McBlock *k, int32_t *io) {
+   for (int i = 0; i < 16; ++i) {
+      int32_t v = io[i];
+      for (int stage = 0; stage < 2; ++stage) {
+         const int32_t state = mc_sat(s->dc[stage]);
+         s->dc[stage] = mc_s56(s->dc[stage] - mc_mpy(s->dc_in[stage], k->dc_c[i]) - mc_mpy(k->dc_t[i], state)
+                               + mc_mpy(v, k->dc_c[i]));
+         s->dc_in[stage] = v;
+         v = mc_sat(s->dc[stage]);
+      }
+      io[i] = v;
+   }
+   s->dc[0] = mc_sat48(s->dc[0]); s->dc[1] = mc_sat48(s->dc[1]);
+}
+
+/* Mono skips the right resonators and the decimator. The clipper still
+ * processes the previous track's X:$b2..$d1, then both smoothing poles
+ * run. The two DC blockers see five old words followed by eleven new ones.
+ * X:$b0 and $b1 are the clipper's two leading pipeline writes. */
+static void mc_mono_right(McChannel *s, const McBlock *k, int32_t *tail) {
+   int32_t *samples = tail + 6;
+   const int32_t last = mc_sat(2 * mc_shl(mc_mpy(k->clip_gain, tail[39]), 8));
+   for (int i = 0; i < 32; ++i)
+      samples[i] = mc_clip(mc_sat(mc_shl(mc_mpy(k->clip_gain, samples[i]), 8)));
+   tail[4] = last;
+   tail[5] = mc_clip(k->clip_gain);
+   tail[38] = mc_smooth(s, k, samples, samples);
+   tail[0] = mc_sat(s->dc[1]);
+   mc_dc(s, k, tail + 1);
+}
+
 static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip_in[12],
                        int32_t *tail, int right) {
    /* EQ: all-pass mixed with the input (see mc_tables and mc_eq) */
@@ -299,23 +357,13 @@ static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip
       a = mc_sat48(a) + mc_mpy(a24, k->hp.a[j]) + mc_mpy(b24, k->hp.b[j]);
       const int32_t into_clip = mc_sat(mc_shl(mc_mpy(k->clip_gain, hp), 8));
       if (clip_in && n < 12) clip_in[n] = into_clip;   /* the AMP stage reads these as low words */
-      const mc_acc v = -2 * (mc_acc)into_clip;
-      clip[n] = v > MC_ONE ? MC_ONE : v < -MC_ONE - 1 ? -MC_ONE - 1 : (int32_t)v;
+      clip[n] = mc_clip(into_clip);
    }
    s->hp_a = mc_sat48(a); s->hp_b = mc_sat48(b);
 
-   /* two one-pole low-passes; each outputs its state from before the update */
    int32_t d[38];
    memcpy(d, s->down, sizeof s->down);
-   mc_acc p = s->smooth[0], q = s->smooth[1];
-   for (int n = 0; n < 32; ++n) {
-      const int j = n >> 1;
-      const int32_t p24 = mc_sat(p), q24 = mc_sat(q);
-      d[5 + n] = q24;
-      q = mc_s56(q + mc_mpy(k->smooth_f[j], p24) - mc_mpy(q24, k->smooth_f[j]));
-      p = mc_s56(p + mc_mpy(k->smooth_g[j], clip[n]) - mc_mpy(p24, k->smooth_f[j]));
-   }
-   s->smooth[0] = mc_sat48(p); s->smooth[1] = mc_sat48(q);
+   const int32_t end = mc_smooth(s, k, clip, d + 5);
 
    /* Very slow delay writes can read the ends of the EQ buffers, and
     * on a stereo track the right decimator and DC blockers as well. */
@@ -326,7 +374,7 @@ static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip
    if (tail && right) {   /* X:$ac..$df */
       tail[0] = mc_sat(s->dc[1]);
       memcpy(tail + 17, d + 16, 21 * sizeof *tail);
-      tail[38] = mc_sat(q);
+      tail[38] = end;
       tail[39] = lp[33];
       memcpy(tail + 40, ap + 1, 12 * sizeof *tail);
    }
@@ -336,17 +384,10 @@ static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip
    for (int i = 0; i < 16; ++i) {
       int32_t v = mc_sat(mc_mpy(-0x08ad89, d[2 * i]) + mc_mpy(0x0eeb88, d[2 * i + 1]) + mc_mpy(0x39c201, d[2 * i + 2])
                        + mc_mpy(0x39c201, d[2 * i + 3]) + mc_mpy(0x0eeb88, d[2 * i + 4]) + mc_mpy(-0x08ad89, d[2 * i + 5]));
-      for (int stage = 0; stage < 2; ++stage) {
-         const int32_t state = mc_sat(s->dc[stage]);
-         s->dc[stage] = mc_s56(s->dc[stage] - mc_mpy(s->dc_in[stage], k->dc_c[i]) - mc_mpy(k->dc_t[i], state)
-                               + mc_mpy(v, k->dc_c[i]));
-         s->dc_in[stage] = v;
-         v = mc_sat(s->dc[stage]);
-      }
       io[i] = v;
    }
+   mc_dc(s, k, io);
    if (tail && right) memcpy(tail + 1, io, 16 * sizeof *tail);
-   s->dc[0] = mc_sat48(s->dc[0]); s->dc[1] = mc_sat48(s->dc[1]);
 }
 
 /* ---- public entry ------------------------------------------------------- */

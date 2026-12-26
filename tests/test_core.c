@@ -25,6 +25,54 @@ static MfPitch trn0;   /* no transpose glide: it stays at 0 */
 
 static uint32_t six_rng(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
 
+/* Run all ordered pairs, three tracks at a time, including the 22
+ * same-machine retriggers. The last group wraps to SIN and NOIS.
+ * In the second pass never reset the tracks between pairs. A machine
+ * can inherit samples left several assignments ago. Both kernels gave
+ * the same bus hashes with their work areas intact. */
+static uint32_t machine_changes(int note, int continuous) {
+   static MonoKernel k;
+   static MonoTrack tracks[MK_TRACKS];
+   MonoTrack *const tr[MK_TRACKS] = {tracks, tracks + 1, tracks + 2};
+   static const unsigned char page[24] = {0,0,64,64,64,64,64,0, 0,127,0,0,0,32,64,64, 64,64,0,64,64,28,0,127};
+   int32_t w[MK_TRACKS][MT_WORDS] = {{0}}, adc[MK_BUS], mono[MK_TRACKS * MT_FRAMES];
+   uint32_t seed = 1, hash = 2166136261u;
+   const int dwell = continuous ? 48 : 12;
+   mk_reset(&k, 3, tr);
+   for (int i = 0; i < MK_BUS; ++i) adc[i] = (i - 16) * 65536;
+   for (int n = 0; n < MK_TRACKS; ++n) {
+      for (int i = 0; i < 24; ++i) w[n][i] = page[i] << 16;
+      w[n][W_PMOD] = 64 << 16;
+      w[n][W_LEVEL] = 100 << 16;
+      w[n][W_PITCH] = 60 * 2048 / 12;
+      w[n][W_TICK] = 2880;
+      w[n][W_RECIP] = 0x800000 / 2880;
+   }
+   for (int pair = 0; pair < MT_MACHINES * MT_MACHINES; pair += MK_TRACKS)
+      for (int b = 0; b < 2 * dwell; ++b) {
+         int32_t bus[3][MK_BUS] = {{0}};
+         for (int n = 0; n < MK_TRACKS; ++n) {
+            w[n][W_NOTE] = 0;
+            if (b != 0 && b != dwell) continue;
+            const int m = (b ? pair + n : (pair + n) / MT_MACHINES) % MT_MACHINES;
+            w[n][W_ROUTE] = (1 << n) | (MT_FX(m) ? MT_INP_AB : 0);
+            for (int j = 0; j < 8; ++j) w[n][W_SYN + j] = (int32_t)(six_rng(&seed) >> 9) << 8;
+            if (m == MT_RINGMOD) w[n][W_SYN + 1] = 0;   /* no external carrier */
+            w[n][W_NOTE] = b ? 0x80 | note : 0x81;
+            if (b || (continuous && pair)) mt_assign(tr[n], m, w[n][W_PITCH]);
+            else {
+               mt_reset(tr[n], m, w[n][W_PITCH]);
+               tr[n]->amp.stage = 0;
+               tr[n]->none = m == MT_GND;
+            }
+         }
+         mk_block(&k, (const int32_t (*)[MT_WORDS])w, adc, bus, mono);
+         for (int n = 0; n < 3; ++n)
+            for (int j = 0; j < MK_BUS; ++j) hash = st_fnv(hash, bus[n][j]);
+      }
+   return hash;
+}
+
 /* OS 1.32B wet output, both channels. Start with the read head just ahead
  * of the write head across the wrap, then slow the line after eight blocks.
  * The first case produces signal even with silence and the send closed. */
@@ -1570,7 +1618,7 @@ static void check_range_times(void) {
    int32_t ctl[MR_CONTROLS] = {126*65536, 0, XR_TOP, XR_TOP, 0, XR_TOP, XR_MID};
    int active = 0;
    for (int j = 0; j < 600; ++j) mr_block(&r, ctl, (const int32_t (*)[16])in, out);
-   memcpy(saved, r.line, sizeof saved);
+   for (int i = 0; i < MR_LINES; ++i) memcpy(saved[i], mr_line(&r, i), mr_len[i] * sizeof(int32_t));
    ctl[MR_DECAY] = XR_TOP;
    memset(in, 0, sizeof in);
    for (int j = 0; j < 1000; ++j) {
@@ -1578,10 +1626,14 @@ static void check_range_times(void) {
       if (j > 900 && out[0][0]) active = 1;
    }
    near_to("frozen reverb audible", 127, active, 1, 0);
-   near_to("frozen reverb lines", 127, memcmp(saved, r.line, sizeof saved), 0, 0);
+   for (int i = 0; i < MR_LINES; ++i)
+      near_to("frozen reverb lines", i, memcmp(saved[i], mr_line(&r, i), mr_len[i] * sizeof(int32_t)), 0, 0);
    ctl[MR_DECAY] = 0;
    mr_block(&r, ctl, (const int32_t (*)[16])in, out);
-   near_to("released reverb", 0, memcmp(saved, r.line, sizeof saved) != 0, 1, 0);
+   int changed = 0;
+   for (int i = 0; i < MR_LINES; ++i)
+      changed |= memcmp(saved[i], mr_line(&r, i), mr_len[i] * sizeof(int32_t)) != 0;
+   near_to("released reverb", 0, changed, 1, 0);
    for (int n = 0; n < 24; ++n) {
       MonoBbox b = {0};
       int32_t syn[8] = {XR_TOP, XR_TOP}, samples[MT_FRAMES];
@@ -1616,6 +1668,42 @@ static void check_range_times(void) {
       near_to("DTIM increases", i, xr_echo(i) > xr_echo(i-1), 1, 0);
       near_to("LFO speed increases", i, xr_speed(i*65536) > xr_speed((i-1)*65536), 1, 0);
    }
+}
+
+/* A stale index can select a different track's live effects memory.
+ * Read the sample only when the track runs, and only on its first block. */
+static void check_machine_memory(void) {
+   static MonoTrack tr[MK_TRACKS];
+   MonoTrack *const tracks[MK_TRACKS] = {tr, tr + 1, tr + 2};
+   MonoKernel k;
+   mk_reset(&k, 3, tracks);
+   int32_t w[MK_TRACKS][MT_WORDS] = {{0}}, adc[MK_BUS] = {0};
+   int32_t bus[3][MK_BUS] = {{0}}, mono[MK_TRACKS * MT_FRAMES];
+   for (int n = 0; n < MK_TRACKS; ++n) {
+      w[n][W_TICK] = 2880;
+      w[n][W_RECIP] = 0x800000 / 2880;
+      w[n][W_PITCH] = 60 * 2048 / 12;
+      mt_reset(&tr[n], MT_THRU, w[n][W_PITCH]);
+   }
+   tr[0].history.x[0x2e] = 0x11d2d5 - 0x1435c6;
+   mt_assign(&tr[0], MT_SAW, w[0][W_PITCH]);
+   tr[2].reverb.ram[0x12d5] = -12345;
+   mk_block(&k, (const int32_t (*)[MT_WORDS])w, adc, bus, mono);
+   near_to("SAW inherited pole", 0, tr[0].sw.initial_pole, -12345, 0);
+   near_to("SAW pending read", 0, tr[0].history.ram_at, 0, 0);
+   mt_reset(&tr[0], MT_THRU, 0);
+   near_to("cleared machine history", 0, tr[0].history.x[0x2e], 0, 0);
+   mt_reset(&tr[2], MT_FLANGER, 0);
+   tr[2].reverb.ram[0x12d5] = 321;
+   near_to("pending FLANGER", 2, mk_sample(&k, 0x11d2d5), 321, 0);
+   mt_machine_init(&tr[2], w[2] + W_SYN);
+   tr[2].flanger.ring[1][0x2d5] = -999;
+   near_to("active FLANGER", 2, mk_sample(&k, 0x11d2d5), -999, 0);
+   mt_assign(&tr[2], MT_THRU, 0);
+   near_to("retained FLANGER", 2, mk_sample(&k, 0x11d2d5), -999, 0);
+   tr[2].delay.line[1][MD_MASK] = 123;
+   near_to("last delay sample", 2, mk_sample(&k, 0x137fff), 123, 0);
+   near_to("outside delay memory", 2, mk_sample(&k, 0x138000), 0, 0);
 }
 
 /* Drive every machine through both endpoints, moving locks and transitions
@@ -1656,7 +1744,19 @@ int main(void) {
    check_chorus_range();
    check_range_times();
    check_extended_blocks();
+   check_machine_memory();
    int bad = delay_glides();
+   const uint32_t expected[2][2] = {{0xf2349d22u, 0x42b1559bu}, {0xafafec9au, 0xb637d8f1u}};
+   for (int continuous = 0; continuous < 2; ++continuous) {
+      for (int note = 0; note < 2; ++note) {
+         const uint32_t got = machine_changes(note, continuous);
+         if (got != expected[continuous][note]) {
+            printf("FAIL machine changes (%s, note %d): %08x, expected %08x\n",
+                   continuous ? "continuous" : "isolated", note, got, expected[continuous][note]);
+            bad = 1;
+         }
+      }
+   }
    const uint32_t noise = delay_track(MT_NOIS, 720), ens = delay_track(MT_ENS, 1500);
    if (noise != 0x34cd393au || ens != 0x028fe39au) {
       printf("FAIL delay tracks: NOIS %08x, ENS %08x\n", noise, ens);

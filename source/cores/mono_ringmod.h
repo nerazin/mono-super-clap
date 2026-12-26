@@ -251,6 +251,7 @@ typedef struct {
    mq_acc phase;                 /* the sine's position: table address $14a000 + index, and fraction */
    int32_t square, shaped;       /* the integrator and the shaping low-pass */
    int32_t shape_coef;
+   int32_t initial_pole;
    int dc_index;
    int32_t dc, dc_in;            /* the DC blocker */
    int32_t carrier[2];           /* the last carrier samples, left and right */
@@ -258,6 +259,7 @@ typedef struct {
    int32_t ap[2][2][MQ_SECTIONS][4];   /* [pass][channel][section]: x[n-2], x[n-1], y[n-2], y[n-1] */
    int32_t delay8[2][8], delay7[2][7]; /* the previous block's last samples */
    int32_t y6d[3], yad[3];             /* Y:$6d..$6f and Y:$ad..$af after the block */
+   int32_t y40;   /* work word that can reach the next VO-6 init */
    int wide;
 } MonoRingmod;
 
@@ -309,7 +311,8 @@ static void mq_block(MonoRingmod *q, const int32_t ctl[MQ_CONTROLS], int32_t pit
    const mq_acc step = mq_sat48(old_inc);
    for (int i = 0; i < MQ_FRAMES; ++i) {
       p += step;
-      p = (mq_w(((mq_hi(p) & 0x1fff) + 0x14a000)) | mq_lo(p));
+      p = (mq_acc)((uint64_t)p & ~((uint64_t)0xffe000 << 24)) + mq_w(0x14a000);
+      if (mq_hi(p) != mq_sat(p)) { sine[i] = 0; continue; }
       const int k = mq_hi(p) - 0x14a000;
       const uint32_t fr = mq_lo(p);
       const int32_t a = mq_sine[k], b = mq_sine[(k + 1) & 0x1fff];
@@ -393,7 +396,7 @@ static void mq_block(MonoRingmod *q, const int32_t ctl[MQ_CONTROLS], int32_t pit
    q->shaped = mq_sat(a);
 
    /* DC blocker, its corner following the pitch, then x 16 */
-   const int32_t kd = mq_block_dc[q->dc_index];
+   const int32_t kd = q->dc_index < 0 ? q->initial_pole : mq_block_dc[q->dc_index];
    {
       mq_acc ix = mq_mpy(pitch, 0x80000) + mq_w(-128);
       q->dc_index = ix < 0 ? 0 : ix > mq_w(0x63f) ? 0x63f : mq_hi(ix);
@@ -457,6 +460,7 @@ static void mq_block(MonoRingmod *q, const int32_t ctl[MQ_CONTROLS], int32_t pit
       }
       for (int i = 0; i < 7; ++i) q->delay7[ch][i] = p1[ch][9 + i];
    }
+   q->y40 = car[0][0];
 }
 
 #endif

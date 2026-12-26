@@ -224,7 +224,9 @@ static void mg_sin(MonoGnd *s, mg_acc freq, int32_t out[2][MG_FRAMES]) {
       const int k = mg_hi(b) & 0x1fff;
       const uint32_t f = mg_lo(b);
       const int32_t s0 = mg_sine[k], s1 = mg_sine[(k + 1) & 0x1fff];
-      out[0][i] = out[1][i] = mg_sat((-mg_mpysu(s0, f) + mg_w(s0) + mg_w(s0) + mg_mpysu(s1, f)) >> 3);
+      /* A large inherited step can leave the accumulator extension
+       * nonzero. Its limited address is then outside the sine table. */
+      out[0][i] = out[1][i] = mg_hi(b) != mg_sat(b) ? 0 : mg_sat((-mg_mpysu(s0, f) + mg_w(s0) + mg_w(s0) + mg_mpysu(s1, f)) >> 3);
       a += ramp;
       b += a;
       b = (mg_acc)((uint64_t)b & ~((uint64_t)0xffe000 << 24)) + mg_w(MG_ADDR);   /* AND $1fff on b1, then the base */

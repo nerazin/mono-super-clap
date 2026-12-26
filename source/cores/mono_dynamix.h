@@ -29,6 +29,8 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include "mono_core.h"
+#include "mono_swave.h"
 
 #define MX_FRAMES 16
 #define MX_ONE 0x7fffff
@@ -91,6 +93,7 @@ typedef struct {
    int32_t gain;                 /* the smoothed gain at the end of the last block */
    int32_t target;               /* the last sample's gain target */
    int32_t y6d[3];               /* Y:$6d..$6f after the block: the low words of the detector's levels 11..13 */
+   int32_t y40;   /* work word that can reach the next VO-6 init */
    int wide;
 } MonoDynamix;
 
@@ -102,13 +105,10 @@ static int mx_index(int32_t ctl) { return mx_sat(mx_mpy(ctl, 0x80)); }   /* knob
  * the mantissa's log from the table, the exponent as the integer part. */
 static mx_acc mx_log2(mx_acc a) {
    a |= (mx_acc)1 << 24;
-   int lead = 0;
-   while (lead < 55 && !((a >> (55 - lead)) & 1)) ++lead;
-   const int t = 9 - lead;                         /* CLB: -47..+8, here <= 0 */
-   const mx_acc norm = t > 0 ? a >> t : mx_shl(a, -t);
-   const int32_t mant = (int32_t)(norm >> 24);
-   const int k = mx_sat(mx_mpy(mant, 0x200));      /* 256..511 */
-   return mx_shl(mx_w(-t) | mx_log[k - 256], 17);
+   const int t = ms_clb(a);
+   const int32_t mant = ms_hi(ms_normf(a, t));
+   const int k = mx_sat(mx_mpy(mant, 0x200));
+   return mx_shl(mx_w(-t) | mc_log_mantissa(k, mx_log), 17);
 }
 
 /* One 16-frame block. ctl: the block words of ATK REL THRS MIX RAT GAIN RMS INP. */
@@ -165,6 +165,7 @@ static void mx_block(MonoDynamix *x, const int32_t ctl[MX_CONTROLS],
          const int32_t squeezed = mx_sat(mx_mpy(dry[c][i], gain[i]));
          out[c][i] = mx_sat(mx_s56(mx_shl(mx_mpy(squeezed, wet), 8) + mx_mpy(keep, dry[c][i])));
       }
+   x->y40 = mx_sat(mx_mpy(dry[0][0], gain[0]));
 }
 
 #endif

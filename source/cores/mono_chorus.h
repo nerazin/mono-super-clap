@@ -95,10 +95,11 @@ typedef struct {
    int32_t width;                /* WID after the glide */
    int32_t rot_cos, rot_sin;     /* the WID rotation at the last block */
    int32_t lp[2];                /* the feedback low-pass's states */
-   int32_t blocks;               /* blocks run, up to MH_GATE */
+   int32_t gate, blocks;         /* output gate and block count, up to MH_GATE */
    int32_t pos;                  /* write position in the rings */
    int32_t ring[2][MH_RING];
    int32_t y6d[3];               /* Y:$6d..$6f after the block: low-pass outputs, interleaved at Y:$60.. */
+   int32_t y40;   /* work word that can reach the next VO-6 init */
    int wide;
 } MonoChorus;
 
@@ -138,6 +139,7 @@ static void mh_block(MonoChorus *h, const int32_t ctl[MH_CONTROLS],
    int32_t lfo[6][MH_FRAMES], wet[2][MH_FRAMES], lp[2][MH_FRAMES];
 
    const int32_t gate = h->blocks < MH_GATE ? 0 : MH_ONE;
+   h->gate = gate;
    if (h->blocks < MH_GATE) ++h->blocks;
 
    const int32_t gain = mh_sat(mh_mpy(ctl[MH_INPUT], ctl[MH_INPUT]));
@@ -163,7 +165,7 @@ static void mh_block(MonoChorus *h, const int32_t ctl[MH_CONTROLS],
    h->width = mh_sat(mh_w(h->width) + mh_mpy(ctl[MH_WIDTH], mh_glide) - mh_mpy(h->width, mh_glide));
    const int k = h->wide ? (h->width + 1024) >> 11 : h->width >> 12;
    const int32_t old_s = h->rot_sin, old_c = h->rot_cos;
-   h->rot_sin = xr_signed_phase(mh_sine, k);
+   h->rot_sin = !h->wide && k < 0 ? 0 : xr_signed_phase(mh_sine, k);
    h->rot_cos = xr_signed_phase(mh_sine, k + 0x800);
    mh_ramp(mh_w(old_s), h->rot_sin, rs);
    mh_ramp(mh_w(old_c), h->rot_cos, rc);
@@ -200,8 +202,14 @@ static void mh_block(MonoChorus *h, const int32_t ctl[MH_CONTROLS],
          for (int i = 0; i < MH_FRAMES; ++i) {
             const mh_acc at = (mh_mpy(lfo[3 * c + l][i], span[i]) >> 8) + d;
             d += step;
-            const int q = (int)(base + (int32_t)(at >> 24)) & MH_MASK;
-            const int32_t x0 = r[q], x1 = r[(q + 1) & MH_MASK];
+            /* A tap at minimum DEL can interpolate up to the write
+             * head. That slot still holds the previous turn. Keep the
+             * larger ring for Extended Ranges and wrap both taps at
+             * the hardware length in Normal. */
+            const int mask = h->wide ? MH_MASK : 2047;
+            const int origin = base - mask - 1, offset = (int)(at >> 24);
+            const int32_t x0 = r[(origin + (offset & mask)) & MH_MASK];
+            const int32_t x1 = r[(origin + ((offset + 1) & mask)) & MH_MASK];
             sum[i] += mh_mpy(third, mh_sat(mh_w(x0) + (mh_acc)(x1 - x0) * (at & 0xffffff)));
          }
       }
@@ -234,6 +242,7 @@ static void mh_block(MonoChorus *h, const int32_t ctl[MH_CONTROLS],
    const int32_t mix = ctl[MH_MIX], keep = mh_sat(mh_w(MH_ONE) - mh_w(mix));
    for (int c = 0; c < 2; ++c)
       for (int i = 0; i < MH_FRAMES; ++i) out[c][i] = mh_sat(mh_mpy(keep, dry[c][i]) + mh_mpy(wet[c][i], mix));
+   h->y40 = wet[0][0];
 }
 
 #endif

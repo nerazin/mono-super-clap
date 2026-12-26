@@ -85,6 +85,7 @@ typedef struct {
    int32_t rot_cos, rot_sin;     /* the WID rotation at the last block */
    int32_t feedback;             /* 2 x FB - 1 at the last block */
    int32_t ap[2][MP_STAGES + 1]; /* per channel: last allpass input, last output of each stage */
+   int wide;
 } MonoPhaser;
 
 /* The machine's init routine: LFO at -1, glides and allpass memory at 0. */
@@ -132,7 +133,7 @@ static void mp_block(MonoPhaser *p, const int32_t ctl[MP_CONTROLS],
    p->width = mp_sat(a);
    const int k = p->width >> 12;
    const int32_t old_s = p->rot_sin, old_c = p->rot_cos;
-   p->rot_sin = xr_signed_phase(mp_sine, k);
+   p->rot_sin = !p->wide && k < 0 ? 0 : xr_signed_phase(mp_sine, k);
    p->rot_cos = xr_signed_phase(mp_sine, k + 0x800);
    mp_ramp(mp_w(old_s), p->rot_sin, rs);
    mp_ramp(mp_w(old_c), p->rot_cos, rc);

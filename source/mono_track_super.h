@@ -1061,7 +1061,11 @@ static void su_render(Super *u) {
          if (pk > atomic_load_explicit(&u->meter[t][c], memory_order_relaxed)) atomic_store_explicit(&u->meter[t][c], pk, memory_order_relaxed);
       }
 #ifdef MT_CHECK
-   if (mt_super_hook) mt_super_hook((const int32_t (*)[MT_WORDS])w, u->adc, (const int32_t (*)[MK_BUS])bus);
+   if (mt_super_hook) {
+      /* Report the machine actually rendered, including queued assignments. */
+      for (int t = 0; t < SU_TRACKS; ++t) w[t][36] = su_unit_machine[p->voice[t]->track.machine];
+      mt_super_hook((const int32_t (*)[MT_WORDS])w, u->adc, (const int32_t (*)[MK_BUS])bus);
+   }
 #endif
    for (int b = 0; b < 3; ++b)
       for (int i = 0; i < MK_BUS; ++i) u->out[b][i & 1][i >> 1] = bus[b][i] / 8388608.0;

@@ -627,7 +627,9 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
   frame (48 samples), so an effect needs no note.
 - **An effect starts with an open envelope.** Super's host parameter defaults for FX are DEC and REL 127.
   The editor's ordinary assignment uses the unit's 64 for both. RESET SYN leaves both values as they were.
-- **After a machine change the first moments can differ from the unit** (see Accuracy).
+- **A machine change can depend on what played earlier.** Since 0.31.0 Super carries the previous
+  machine's working values and the right filter's history across a change. Some switches can still
+  sound different from the unit. See [Accuracy](#accuracy).
 - **A loaded kit's values move at once**, through the knobs' slew (about 50 ms). The unit holds each track's back
   until that track's next note, so there a sounding note ends with the old kit's values.
 - **MULTI ENV is one for the six tracks.** In the unit's kit every track has its own four values, and the DSPs use
@@ -708,7 +710,10 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | What a kit means: each track's machine, the 56 knobs, level, routing word (outputs, key tracking, input), KIT > TRIG, TRIG POS, MULTI MODE and the split, MULTI ENV, the KIT ASSIGN rows and MIRR, after a load; and again after parameters were moved at random, saved and dumped | the main OS loading the same kit (its kit load and each track's reload), then loading the plug-in's dump | 12 runs, 57,600 track loads each way | 0 differ |
 | A pattern's SysEx dump in: random patterns (trigs, pitches, chords, locks with the MIDI page's among them, swing and slide tracks, arpeggiators, TRANSPOSE, length, speed, kit) written into the OS's pattern memory in the layout its lock, step, clock and note routines read, with random bytes in the MIDI tracks' part; taken, compared field by field, asked back, and given to the OS again | the main OS's own pattern sender and receiver | 12 runs, 1,800 patterns | 0 differ; the bytes asked back are the OS's |
 | A pattern's dump out, from patterns set in the plug-in (some with more than 62 locked parameters), and a pattern never touched | the OS's receiver, its memory against the same pattern written over a pattern its own clear made, and its own lock slot routine finding every locked parameter's values | 12 runs, 1,800 patterns | 0 differ |
-| A machine change on a running track | each kernel, with random changes | see below | partly |
+| All 484 ordered machine pairs, including 22 same-machine selections, with and without a note at the switch, at default and randomized SYN settings | both kernels of OS 1.32B | 8 runs, 31,104 blocks, 5,536,512 words | 0 differ |
+| The same pairs in continuous playback with randomized SYN settings and 12 or 48 blocks per machine | both kernels | 8 runs, 77,760 blocks, 13,841,280 words | 0 differ |
+| CLAP MACHINE automation in Normal, all 462 changes on each track, with and without a note | both kernels with Super's assignment timing and FX envelope | 8 runs, 44,336 changes | Exact at 12, 24 and 1,377 blocks per machine (262,628,352 output words). Both runs at 270 blocks differed. |
+| Random machine changes through CLAP, with the same timing and envelope | the same | 6 runs, 480 changes, 4,608,000 output words | 5 runs matched. See below. |
 | Each track alone, and the main CPU's parts (LFOs, slew, POLY's allocator, locks, the clock routine, pattern changes, page copy, recording, a step's notes, KIT ASSIGN's VEL and KEY) | the firmware and the main OS in emulators, as listed in Mono Track's README | as there | 0 differ |
 | VO-6: the whole track from random block words, with trigs, every consonant, CLEN and V-SW moving, dense and sparse | the firmware in the emulator | 800,000 blocks, 25.6 M samples | 0 differ¹ |
 | VO-6's tables as the formulas build them: the four formant gain curves and the level follower's logarithm | the firmware's tables | 6,528 entries | 0 differ |
@@ -718,8 +723,8 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | The six tracks with those machines among them, SID and WAVE following the track before; GND GND among them | both kernels | 196,000 and 84,000 blocks | 0 differ |
 | A user's DigiPRO waveform's dump, taken and sent again (0.24.0): random words and names, one dump in six damaged | the OS's receiver 0x245366 and sender 0x246a94 in a 68020 emulator | 1,600 dumps | 0 differ |
 | DDRW and DENS on user waveforms (the cores are Mono Extra's, byte for byte, checked there with any words in half of the places) | the firmware in the emulator | 150,000 blocks, in Mono Extra | 0 differ |
-| Long DTIM and a tempo drop on all six tracks in Normal (0.30.2), with SRR at zero and the DSP working buffers untouched | both kernels | 10 runs, 60,000 blocks, 5,760,000 output words | 0 differ |
-| Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine, four delay glides and two whole tracks during tempo drops | pass |
+| Long DTIM and a tempo drop on all six tracks in Normal (0.30.2 and 0.31.0), with SRR at zero and the DSP working buffers untouched | both kernels | 10 runs per version, 60,000 blocks, 5,760,000 output words | 0 differ |
+| Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine, all 484 ordered pairs with and without a note, four delay glides and two whole tracks during tempo drops | pass |
 
 ¹ With the scratch words SRR reads after a knob drop set to 0 in the firmware too. In a group of three tracks those
 words are partly another track's, so after an SRR knob drop the unit's one block of SRR output can differ.
@@ -734,22 +739,32 @@ output still peaked at −2.3 dBFS in the sixth second in both the core and the 
 levels low when testing abrupt tempo drops with long delays.
 
 At still lower rates a write can reach working memory from the filter, SRR or the ENS/DENS chorus.
-Super uses this track's data where available. Other machines' leftover words, including the right filter
-buffer skipped by a mono machine, are treated as zero. Extreme tempo drops can still differ there.
+Super uses this track's data and the shared right filter buffer. Some temporary values from other
+stages remain outside the model, so extreme tempo drops can still differ.
 In a separate set of 23 randomized six-track runs¹, 20 matched. Three differences also occurred on
 0.30.1 and began at the same blocks with the delay disabled. Their cause remains open.
 
-**A machine change** was run against the firmware with random changes on running tracks. The track around the
-machine goes on bit for bit. The machine itself matches when its own start writes everything it then reads (as
-between FM+ STAT and GND SIN, or between two effects into THRU). Two things do not match, and are not built:
+**Machine changes on running tracks.** The unit reuses memory between machines. An oscillator can inherit
+a step from a previous effect, and a delay line can still hold samples from an earlier machine. Super now
+keeps those values until a machine overwrites them. While a mono machine plays, the right channel's two
+smoothing filters and DC blockers keep running on the buffer shared by three tracks. This matters when
+the track goes stereo again. The PHASER → SIN and SIN → THRU replays that failed on 0.30.2 now match
+all 712,000 words.
 
-- The unit's machines share one memory. What a new machine reads before writing it is what the old one left there;
-  here it is zero, as after power-on. An oscillator can so start at another phase. About nine of ten random changes
-  differ this way.
-- While a mono machine plays, the unit's right channel stands still in part: its EQ, resonators and resamplers
-  take the left channel's state (ported), but the two poles behind the clipper and the DC blocker keep running on
-  memory that the three tracks of a DSP share. After a change from a mono machine to a stereo one the right
-  channel can therefore differ from the unit until its DC blocker has settled: up to −17 dBFS was measured.
+The change tests kept SRR at zero and left the DSP working buffers intact. The first pair tests ran
+three tracks together for 12 blocks before and 12 after each selection. The continuous tests kept
+the track histories between pairs. The CLAP tests used Super's immediate
+machine change and open FX envelope on both sides of the comparison. The unit normally waits for a
+note. The audio checks used Normal mode. Extended Ranges has no hardware reference.
+
+**Remaining differences.** An old sample can become an index into a new machine's coefficient table.
+An index outside the table can point at another curve, unrelated RAM or even an instruction. Super
+uses the native curves, sample data and live effect buffers of all three tracks on that DSP. It
+reads zero for unmapped locations. It contains no firmware program. The randomized run that differed
+first diverged on WAVE → PULS, with 13,830 differing output words. Both runs with 270 blocks per
+machine first differed on RINGMOD → SAW. In each case the index reached program memory. A difference
+can persist through later switches. As a separate diagnostic, redirecting just those reads to zero
+in the emulator made all three runs match. The table above reports the original comparisons.
 
 **Not verified:**
 
@@ -940,6 +955,14 @@ with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
 
+0.31.0 preserves shared machine memory and continues the right filter during mono playback.
+Projects with machine changes can sound different. Controls, automation IDs and the project
+format are unchanged. In Normal, 33,252 live changes in six CLAP runs matched emulated
+OS 1.32B. Both runs at 270 blocks per machine and one randomized run exposed
+[remaining differences](#accuracy). The standard
+six-track comparison including POLY matched all 25,344,000 words¹. I have not tried this
+build in Bitwig or on a physical Monomachine.
+
 0.30.2 fixes the two known [track delay differences](#accuracy) in Normal mode.
 As on the emulated DSP, a sudden tempo drop with a long delay can produce
 sustained loud noise even with the send closed.
@@ -1084,6 +1107,8 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   their own, taken when they matched the firmware and the main OS; a kit's SysEx dump against the hash of the
   message the unit's own sender makes of the same memory, and a cleared pattern's against the unit's dump of a
   pattern it cleared. It also checks the conversion of 256 generated older patterns against the OS's result.
+  Four bus hashes cover every pair of machines in isolation and in continuous playback, with and
+  without a note at the switch. A separate test checks how one track reads another's effect memory.
 - `tests/super_test.c` loads Mono Super from the bundle: its parameters, which track a note's channel and a
   parameter reach, the outputs, NEIBOR, the input, MACHINE and what an assign resets, MULTI TRIG's two modes,
   MULTI ENV, TRIG POS and its chain, a key let go under another, the LEGATO trigs, PORTAMENTO in both settings,

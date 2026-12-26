@@ -33,6 +33,9 @@ typedef struct {
    int rings, at;                 /* the aux buffers: three in kernel A, two in B, the next one each block */
    int32_t aux[3][MK_BUS];
    int32_t y62[32];               /* Y:$62.., the kernel's scratch the last delay pass left: the next track's AMP reads it */
+   int32_t right[52];             /* right filter work area shared by the three tracks */
+   MtCarry carry;
+   int32_t send_tail[12];
    int32_t yad[3];                /* Y:$ad..$af, which only RINGMOD and FLANGER write: a stereo track's AMP reads them */
    int32_t env, stage;            /* MULTI ENV: its level Y:$4ff and stage X:$500 */
    int32_t peak[MK_TRACKS][2];    /* each track's largest output sample of the last block, for its meter: read only */
@@ -65,6 +68,29 @@ static void mk_env(MonoKernel *k, const int32_t *w) {
    else k->env = MC_ONE;
 }
 
+/* The first DC lookup after an assignment can land in one of the
+ * three tracks' effect buffers or delay lines. Read the active ring
+ * if it owns this word. An effect awaiting init still has its samples
+ * in the shared storage written by the previous machine. */
+static int32_t mk_sample(const MonoKernel *k, unsigned at) {
+   if (at - 0x120000u < MK_TRACKS * 2 * MD_LINE) {
+      const unsigned line = (at - 0x120000u) / MD_LINE;
+      return k->track[line / 2]->delay.line[line % 2][at & MD_MASK];
+   }
+   if (at - 0x114000u >= MK_TRACKS * 0x4000u) return 0;
+   const MonoTrack *t = k->track[(at - 0x114000u) / 0x4000];
+   const unsigned i = at & 0x3fff;
+   if (!t->init && !t->none) {
+      if ((t->machine == MT_ENS || t->machine == MT_DENS) && i < 1024) return t->sw.delay[i];
+      if (t->machine == MT_FLANGER && i < 2 * MFL_RING) return t->flanger.ring[i / MFL_RING][i & MFL_MASK];
+      if (t->machine == MT_CHORUS && i < 4096) {
+         const unsigned pos = t->chorus.pos;
+         return t->chorus.ring[i / 2048][(pos - 2048 + ((i - pos) & 2047)) & MH_MASK];
+      }
+   }
+   return t->reverb.ram[i];
+}
+
 /* One block of three tracks. w: their block words. adc: 16 ADC frames, L/R.
  * bus: AB, CD, EF as they stand (B: zeros; A: what B sent), then with these
  * tracks. mono: 16 words a track, its (L + R) / 2. */
@@ -84,6 +110,13 @@ static void mk_block(MonoKernel *k, const int32_t w[MK_TRACKS][MT_WORDS], const 
       int32_t out[2][MT_FRAMES];
       memcpy(t->delay.y62, k->y62, sizeof k->y62);
       t->delay.slot = n;
+      if (t->history.ram_at) {
+         t->history.pole = mk_sample(k, t->history.ram_at);
+         t->history.ram_at = 0;
+      }
+      memcpy(t->delay.right, k->right, sizeof k->right);
+      t->carry = k->carry;
+      if (t->machine == MT_DENS) memcpy(t->delay.send_tail, k->send_tail, sizeof k->send_tail);
       memcpy(t->yad, k->yad, sizeof k->yad);
       t->fade = k->env;
       t->neighbour = n ? k->track[n - 1]->pitch : 0;   /* X:(r6-1): the track before wrote its pitch there in this block */
@@ -94,6 +127,13 @@ static void mk_block(MonoKernel *k, const int32_t w[MK_TRACKS][MT_WORDS], const 
          k->peak[n][ch] = pk;
       }
       memcpy(k->y62, t->delay.y62, sizeof k->y62);
+      memcpy(k->right, t->delay.right, sizeof k->right);
+      k->carry = t->carry;
+      memcpy(k->send_tail, t->delay.send_tail, sizeof k->send_tail);
+      /* Mixing into a bus prefetches the first delay return. With
+       * no addition the LEVEL pass leaves Y:$40 in Y0 instead. */
+      const uint32_t added = (r & MK_BUS_IN) ? r & ~(r >> 12) : r;
+      if (!(added & 7)) k->carry.vowel = k->carry.y40;
       if (t->none) {}   /* no machine yet: nothing writes them */
       else if (t->machine == MT_RINGMOD) memcpy(k->yad, t->ringmod.yad, sizeof k->yad);
       else if (t->machine == MT_FLANGER) memcpy(k->yad, t->flanger.yad, sizeof k->yad);
@@ -159,6 +199,7 @@ static void m6_block(MonoSix *s, const int32_t w[2 * MK_TRACKS][MT_WORDS], const
    memcpy(s->a.aux[s->a.at], s->aux[1], sizeof s->aux[1]);   /* so track 4's NEIBOR is track 3, as late as B's buses */
    mk_block(&s->a, w + MK_TRACKS, adc, bus, mono);
    mk_modes((uint32_t)w[2 * MK_TRACKS - 1][W_ROUTE], bus, s->bmono, mono);
+   if (w[2 * MK_TRACKS - 1][W_ROUTE] & MK_AB_MIX) s->a.carry.vowel = MC_ONE;
    memcpy(s->sent[1], s->sent[0], sizeof s->sent[0]);
    memset(s->sent[0], 0, sizeof s->sent[0]);
    memcpy(s->aux[1], s->aux[0], sizeof s->aux[0]);

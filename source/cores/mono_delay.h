@@ -114,6 +114,7 @@ typedef struct {
    int32_t hp_y[2], hp_x[2], lp[2], aa[2], hist[2];
    int32_t y62[32];                /* Y:$62..: the last pass's L/R pairs, which the next block's AMP stage reads as low words */
    int32_t eq[7], right[52];       /* X:$a1..$a7 and X:$ac..$df from this block's filter */
+   int32_t send_tail[12];          /* X:$45..$50, behind DENS's interpolation buffer */
    int slot;                       /* track within this DSP, 0..2 */
    int wide;
 } MonoDelay;
@@ -185,7 +186,7 @@ static int32_t md_write_phase(int32_t f, md_acc inv) {
  * Unrelated stages' scratch is zero here, as in the SRR model. */
 enum { MD_SCRATCH = 0x100 - 0x40 };
 static void md_write_tail(int32_t X[MD_SCRATCH], const MonoDelay *d, const int32_t *srr,
-                          int read, int write, int32_t speed, const int rd[17], const int pos[17]) {
+                          int32_t speed, const int rd[17], const int pos[17]) {
    memset(X + 68, 0, (MD_SCRATCH - 68) * sizeof *X);
    for (int k = 4; k < 16; ++k) X[64 + k] = srr ? srr[k] : 0x23 + k;
    memcpy(X + (0xa1 - 0x40), d->eq, sizeof d->eq);
@@ -194,9 +195,6 @@ static void md_write_tail(int32_t X[MD_SCRATCH], const MonoDelay *d, const int32
       X[0x90 - 0x40 + k] = 0x40 + pos[k];
       X[0xe0 - 0x40 + k] = 0x40 + rd[k];
    }
-   X[0xc2 - 0x40] = read;
-   X[0xc4 - 0x40] = 0x120000 + 2 * MD_LINE * d->slot + write;
-   X[0xc5 - 0x40] = X[0xc4 - 0x40] + MD_LINE;
    X[0xfc - 0x40] = md_hi(d->time);
    X[0xfe - 0x40] = speed;
 }
@@ -229,6 +227,11 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
    const int read = (md_hi(wpos) - md_hi(d->time)) & MD_MASK, write = md_hi(wpos);
    const md_acc nw = wpos + md_shl(rate, 4);
    d->wpos = md_long(md_hi(nw) & MD_MASK, md_lo(nw));
+
+   /* The next track's mono clipper sees these three delay pointers. */
+   d->right[0xc2 - 0xac] = read;
+   d->right[0xc4 - 0xac] = 0x120000 + 2 * MD_LINE * d->slot + write;
+   d->right[0xc5 - 0xac] = d->right[0xc4 - 0xac] + MD_LINE;
 
    /* -- read ----------------------------------------------------------------
     * X mirrors the DSP's scratch area: the read takes 34 words of each line
@@ -289,6 +292,7 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
       }
       d->hist[ch] = X[17 * ch + 16];
    }
+   memcpy(d->send_tail, X + 5, sizeof d->send_tail);
 
    /* -- write: the input resampled to the line's rate ------------------------
     * All 16 pairs matter. Near the end of the line the read head wraps
@@ -301,7 +305,7 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
    const md_acc first = (a == 0 ? 0 : inv) - a;
    if (first >= md_w(16)) return;
    md_positions(first, inv, pos, frac);
-   if (!d->wide && pos[15] > 49) md_write_tail(X, d, srr, read, write, speed, rd, pos);
+   if (!d->wide && pos[15] > 49) md_write_tail(X, d, srr, speed, rd, pos);
    int32_t prev = md_write_phase(frac[0], inv);
    for (int k = 0; k < 16; ++k) {
       const int p = pos[k], at = (write + k) & MD_MASK;

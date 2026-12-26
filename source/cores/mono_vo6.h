@@ -82,7 +82,9 @@ static void mv_init(MonoVo6 *v, const int32_t syn[8]) {
    v->noise[0] = 0xa;
    v->noise[1] = 1;
    v->f_freq = 0x64;
-   v->f[0] = ms_sat(ms_mpy(0x1300a8, syn[MV_VOC1]) + ms_w(0x3c0d29));
+   /* The init loads the third formant before storing the first one.
+    * Only an initial consonant that holds the vowel can hear this. */
+   v->f[0] = 0x6277c6;
    v->f[1] = ms_sat(ms_w(0x49f427) + ms_mpy(0x19aa73, syn[MV_VOC2]));
    v->f[2] = 0x6277c6;
    v->f[3] = 0x679171;
@@ -461,7 +463,7 @@ static void mv_block(MonoVo6 *v, const int32_t syn[8], ms_acc freq, int32_t amp,
       const int n = ms_clb(l);
       l = ms_normf(l, n);
       const int r1 = ms_hi(ms_mpy(0x200, ms_hi(l)));
-      ms_acc lg = ms_shl(ms_long(-n, (uint32_t)mv_log[(r1 - 0x100) & 0xff]), 17);
+      ms_acc lg = ms_shl(ms_long(-n, (uint32_t)mc_log_mantissa(r1, mv_log)), 17);
       ms_acc x = ms_w(0x600000) - lg;
       if (x < 0) x = 0;
       x = ms_rnd(x >> 7);
