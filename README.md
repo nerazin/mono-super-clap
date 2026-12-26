@@ -753,8 +753,8 @@ between FM+ STAT and GND SIN, or between two effects into THRU). Two things do n
   the clock routine, the note handler with TRANSPOSE and the arpeggiators): the pattern check writes the OS's
   memory the way those wrote it. That a pattern's kit is loaded when it begins is read from the OS (its pattern
   select and clock routine), and tested in the plug-in only.
-- **Whether the host passes SysEx to the plug-in.** Not tried in Bitwig; the editor's menu reads and writes files
-  for that reason. The two file panels themselves are not run by a test (what they call is).
+- **Whether Bitwig passes SysEx to the plug-in.** The editor can also read and write files.
+  The tests use temporary files and stand-ins for the macOS open and save panels.
 - **The unit's MULTI ENV window.** Whether it writes one track's four values or all six tracks' is not traced;
   saving here writes all six.
 - It has not been compared with a real Monomachine.
@@ -933,6 +933,13 @@ with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
 
+0.30.1 adds regression tests for the KIT menu and the six stereo track meters.
+The tests drive the editor offscreen, answer its kit prompts and compare the drawn
+bars with the plug-in's audio output. There are no changes to controls, DSP,
+automation or saved projects. In Normal, all 25,344,000 output words in 264,000
+blocks matched the emulated DSPs, including 12,000 blocks in POLY. I have not
+tried this build in Bitwig or compared it with a physical Monomachine.
+
 0.30.0 adds older pattern import and bulk SysEx export. The conversion matched
 emulated OS 1.32B on 96,000 generated patterns across versions 2–5. For version 3,
 the comparison initialized unused chord scratch space to empty. On hardware those
@@ -1081,6 +1088,14 @@ UBSan, and `clap-trap` at 44.1, 48 and 96 kHz if it is installed. `gui_test` nee
   refused, the patterns' kits and images in the
   state, 0.12.0's state with none). It also measures impulse timing through both DSPs and 6xMONO, and checks
   notes and automation across control boundaries and resets at 44.1, 48 and 96 kHz with different host buffers.
+- The "kit" part of `tests/gui_test.m` clicks KIT and selects the menu commands. It fills in the kit number
+  field for Save Kit As, Load Kit and Clear Kit, checks slots 1 and 128, and undoes a clear. It exercises
+  SysEx import, single kit and pattern export, and user waveform export and erase. It checks cancellation,
+  undo history and editor refreshes without opening modal windows.
+- The "meters" part plays notes on each track separately and on all six together at 44.1 kHz.
+  It measures left and right peaks at output AB and checks the corresponding bars with precise values
+  shown and hidden. It also checks silent tracks, peaks between refreshes, the 24 dB/s fall and the
+  return to silence.
 - The "bulk" part of `tests/gui_test.m` covers both menus, cancellation, ranges across banks, linked kits,
   empty slots, undo and a full file round trip through project state.
 - `tests/gui_test.m`'s part "super" also takes the kit being played from the editor as a dump, changes it and gives

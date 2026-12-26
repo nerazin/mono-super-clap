@@ -12,6 +12,8 @@
  *  - a drag is one gesture; a drag cut short by closing still ends its gesture
  *  - a modulated knob keeps its needle at the base; turning a stepped knob shows no modulation
  *  - a MIDI note draws a line under its step, which fades
+ *  - each of Super's six stereo meters shows the peak of its track since the previous refresh, then falls 24 dB/s
+ *  - KIT commands go through the menu and the kit number field. Cancel leaves files, project state and undo alone.
  *  - a scroll up turns clockwise and raises, natural scrolling or not, by a wheel, by fingers and as they glide
  *  - a scroll or drag belongs to the trigs held when it began: momentum after a key
  *    is released moves neither the kit value nor the lock
@@ -203,11 +205,40 @@ static BOOL keyed;
 }
 @end
 
-/* Drive the real save accessory without presenting a system dialog. The plug-in still writes its file. */
-@interface BulkPanel : NSObject
-@property (strong) NSView *accessoryView;
+/* A user waveform for DigiPRO slot 6. */
+static NSData *waveFile(void) {
+   enum { PACKED = 2044 * 3 / 7 * 8, WHOLE = 14 + PACKED + 5 };
+   static uint8_t w[2044 * 3], msg[WHOLE];
+   static const uint8_t head[10] = {0xf0, 0x00, 0x20, 0x3c, 0x03, 0x00, 0x5d, 1, 1, 5};   /* place 6 */
+   unsigned sum = 0;
+   for (int i = 0; i < 2044 * 3; ++i) w[i] = (uint8_t)(i * 37 + (i >> 5));
+   memcpy(msg, head, 10);
+   memcpy(msg + 10, "MINE", 4);
+   for (int i = 0; i < 2044 * 3; i += 7) {
+      uint8_t *g = msg + 14 + i / 7 * 8;
+      g[0] = 0;
+      for (int j = 0; j < 7; ++j) { g[0] |= (uint8_t)((w[i + j] >> 7) << (6 - j)); g[1 + j] = w[i + j] & 0x7f; }
+   }
+   for (int i = 10; i < 14 + PACKED; ++i) sum += msg[i];
+   msg[14 + PACKED] = (uint8_t)(sum >> 7 & 0x7f); msg[15 + PACKED] = (uint8_t)(sum & 0x7f);
+   msg[16 + PACKED] = 0x1b69 >> 7; msg[17 + PACKED] = 0x1b69 & 0x7f; msg[18 + PACKED] = 0xf7;
+   return [NSData dataWithBytes:msg length:WHOLE];
+}
+
+/* The system file panels stay offscreen. The plug-in still reads and writes its files. */
+@interface FilePanel : NSObject
 @property (copy) NSString *nameFieldStringValue, *message;
 @property (strong) NSURL *URL;
+@property int runs;
+@property BOOL cancel;
+@end
+@implementation FilePanel
+- (NSModalResponse)runModal { ++_runs; return _cancel ? NSModalResponseCancel : NSModalResponseOK; }
+@end
+
+/* Drive the real bulk save accessory. */
+@interface BulkPanel : FilePanel
+@property (strong) NSView *accessoryView;
 @property int kind, lo, hi;
 @end
 static void selectSlot(NSPopUpButton *box, int index) {
@@ -218,7 +249,7 @@ static void selectSlot(NSPopUpButton *box, int index) {
 - (NSModalResponse)runModal {
    NSPopUpButton *kind = [_accessoryView valueForKey:@"kind"], *from = [_accessoryView valueForKey:@"first"], *to = [_accessoryView valueForKey:@"last"];
    CHECK(kind.numberOfItems == 4 && kind.indexOfSelectedItem == MT_SX_ALL && from.hiddenOrHasHiddenAncestor &&
-         [_nameFieldStringValue hasSuffix:@".syx"], "default bulk selection");
+         [self.nameFieldStringValue hasSuffix:@".syx"], "default bulk selection");
    if (_kind < 0) return NSModalResponseCancel;
    if (_kind != MT_SX_ALL) {
       selectSlot(kind, _kind);
@@ -611,12 +642,81 @@ static void process(const clap_event_header_t *e, double beats, bool playing) {
    CHECK(P->process(P, &pr) == CLAP_PROCESS_CONTINUE, "process");
 }
 
+static const clap_plugin_gui_t *openSuper(const clap_plugin_factory_t *f) {
+   superState = true;
+   P = f->create_plugin(f, &host, "works.reconstruction.monosuper");
+   CHECK(P && P->init(P), "Super instance");
+   PA = P->get_extension(P, CLAP_EXT_PARAMS);
+   const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
+   W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000,-6000,MT_GUI_W,MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+   W.releasedWhenClosed = NO;
+   clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
+   CHECK(g->create(P,CLAP_WINDOW_API_COCOA,false) && g->set_parent(P,&pw) && g->show(P), "Super editor");
+   V = W.contentView.subviews.firstObject;
+   return g;
+}
+static void closeSuper(const clap_plugin_gui_t *g) {
+   g->destroy(P);
+   V = nil;
+   [W close];
+   P->destroy(P);
+   superState = false;
+}
+
+/* Keep each track's note at the same sample offset relative to the control
+ * clock in both runs. Track -1 plays all six, one buffer apart. */
+static void meterNotes(int track, double *peak) {
+   P->reset(P);
+   for (int k = 0; k < 32; ++k) {
+      const int channel = k % 8;
+      const BOOL send = k < 16 && channel < SU_TRACKS && (track < 0 || track == channel);
+      const clap_event_note_t e = {{sizeof e,0,CLAP_CORE_EVENT_SPACE_ID,k < 8 ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF,0},
+                                   -1,0,(int16_t)channel,60,1};
+      process(send ? &e.header : NULL, 0, false);
+      if (peak) for (int i = 0; i < 256; ++i) {
+         peak[0] = fmax(peak[0], fabs(outL[i]));
+         peak[1] = fmax(peak[1], fabs(outR[i]));
+      }
+   }
+   /* The note has already ended before the editor gets a tick. The last
+    * buffer alone must not replace the peak of the intervening buffers. */
+   for (int i = 0; i < 256; ++i)
+      CHECK(fabs(outL[i]) < 0.002 && fabs(outR[i]) < 0.002, "meter stimulus still sounding");
+}
+
+/* Read both bars on all six strips from one drawing. The reference is each
+ * track's isolated AB output, even when the six are playing together. */
+static void checkMeters(const double peaks[SU_TRACKS][2], int width, double fall) {
+   const NSRect band = NSMakeRect(24, 529, (SU_TRACKS - 1) * 188 + width, 10);
+   NSBitmapImageRep *rep = [V bitmapImageRepForCachingDisplayInRect:band];
+   [V cacheDisplayInRect:band toBitmapImageRep:rep];
+   const double scale = rep.pixelsWide / band.size.width;
+   for (int t = 0; t < SU_TRACKS; ++t)
+      for (int ch = 0; ch < 2; ++ch) {
+         const NSInteger y = (2 + 6 * ch) * rep.pixelsHigh / 10;
+         const unsigned char *row = rep.bitmapData + y * rep.bytesPerRow;
+         int green = 0, lit = 0;
+         for (NSInteger x = lround(188 * t * scale); x < lround((188 * t + width) * scale); ++x) {
+            const unsigned char *q = row + x * (rep.bitsPerPixel / 8);
+            green += q[1] > 100 && q[1] > q[0] + 40 && q[1] > q[2] + 40;
+            lit += q[0] > 100 || q[1] > 100 || q[2] > 100;
+         }
+         const double db = peaks && peaks[t][ch] > 0 ? 20 * log10(peaks[t][ch]) - fall : -54;
+         const double expected = width * (54 + db) / 54;
+         CHECK(expected <= 0 ? !lit : fabs(green / scale - expected) < 1.5,
+               "track %d %c at %.1f dB: %.1f green, %.1f lit, expected %.1f points",
+               t + 1, "LR"[ch], db, green / scale, lit / scale, fmax(0, expected));
+      }
+}
+
 /* The parts, each in a process of its own, side by side; the long one in several. Alone: gui_test bundle dir-or-"-" "pin". */
 static const struct { const char *name; int shares; } parts[] = {
    {"body", 1},
    {"edges", 7},
    {"effects", 1},
    {"super", 1},
+   {"kit", 1},
+   {"meters", 1},
    {"bulk", 1},
    {"cycles", 1},
    {"pin", 1},
@@ -2444,17 +2544,181 @@ int main(int argc, char **argv) {
    }
    }
 
-   if (part("bulk")) {
-      superState = true;
-      P = f->create_plugin(f, &host, "works.reconstruction.monosuper");
-      CHECK(P && P->init(P), "bulk instance");
-      PA = P->get_extension(P, CLAP_EXT_PARAMS);
-      const clap_plugin_gui_t *g = P->get_extension(P, CLAP_EXT_GUI);
-      W = [[NSWindow alloc] initWithContentRect:NSMakeRect(-6000,-6000,MT_GUI_W,MT_GUI_H) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
-      W.releasedWhenClosed = NO;
-      clap_window_t pw = {CLAP_WINDOW_API_COCOA, {(__bridge void *)W.contentView}};
-      CHECK(g->create(P,CLAP_WINDOW_API_COCOA,false) && g->set_parent(P,&pw) && g->show(P), "bulk editor");
+   if (part("kit")) {
+      const clap_plugin_gui_t *g = openSuper(f);
+      /* Click KIT and let AppKit send the selected item's action while its menu
+       * is open. Answer the real NSAlert without starting a modal event loop. */
+      __block NSString *selected = nil;
+      __block int slot, playing = 1, alerts;
+      __block BOOL cancel;
+      Method menu = class_getInstanceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:));
+      IMP wasMenu = method_setImplementation(menu, imp_implementationWithBlock(^BOOL(NSMenu *m, NSMenuItem *it, NSPoint o, NSView *v) {
+         (void)it; (void)o;
+         NSMenuItem *item = [m itemWithTitle:selected];
+         CHECK(v == V && item.enabled && item.target == V && item.action, "missing KIT action %s", selected.UTF8String);
+         [m performActionForItemAtIndex:[m indexOfItem:item]];
+         return YES;
+      }));
+      Method alert = class_getInstanceMethod(NSAlert.class, @selector(runModal));
+      IMP wasAlert = method_setImplementation(alert, imp_implementationWithBlock(^NSModalResponse(NSAlert *ask) {
+         ++alerts;
+         CHECK(ask.buttons.count == 2 && [selected hasPrefix:ask.buttons[0].title] && [ask.buttons[1].title isEqual:@"Cancel"],
+               "wrong buttons for %s", selected.UTF8String);
+         if (slot) {
+            NSTextField *field = (NSTextField *)ask.accessoryView;
+            CHECK([field isKindOfClass:NSTextField.class] && ask.window.initialFirstResponder == field && field.integerValue == playing,
+                  "%s should offer playing kit %d", selected.UTF8String, playing);
+            field.stringValue = @(slot).stringValue;
+         } else CHECK(!ask.accessoryView && [selected hasPrefix:@"Erase User Waveforms"], "unexpected alert");
+         return cancel ? NSAlertSecondButtonReturn : NSAlertFirstButtonReturn;
+      }));
+      FilePanel *open = [FilePanel new], *save = [FilePanel new];
+      Method op = class_getClassMethod(NSOpenPanel.class, @selector(openPanel));
+      Method sp = class_getClassMethod(NSSavePanel.class, @selector(savePanel));
+      IMP wasOpen = method_setImplementation(op, imp_implementationWithBlock(^id(id cls) { (void)cls; return open; }));
+      IMP wasSave = method_setImplementation(sp, imp_implementationWithBlock(^id(id cls) { (void)cls; return save; }));
+
+      /* First cancel each command with valid input, then confirm it. A cancel
+       * must leave even an unsaved sound, the stored kits and the undo list intact. */
+      void (^choose)(NSString *, int, const char *) = ^(NSString *title, int number, const char *change) {
+         selected = title;
+         slot = number;
+         NSData *before = saveSuper();
+         const int steps = undoSteps;
+         const BOOL reading = [title hasPrefix:@"Import"], writing = [title hasPrefix:@"Export"];
+         for (int pass = 0; pass < 2; ++pass) {
+            open.cancel = save.cancel = cancel = (pass == 0);
+            open.runs = save.runs = alerts = callbacks = rescans = 0;
+            save.nameFieldStringValue = nil;
+            NSView *old = V;
+            click(1288, 12 + 53 * 5 + 29);
+            CHECK(open.runs == reading && save.runs == writing && alerts == (!reading && !writing),
+                  "wrong dialog for %s", title.UTF8String);
+            CHECK(V == W.contentView.subviews.firstObject && !undoOpen, "editor replaced during %s", title.UTF8String);
+            if (writing) CHECK([save.nameFieldStringValue isEqual:save.URL.lastPathComponent], "filename for %s", title.UTF8String);
+            if (cancel && writing) CHECK(![NSFileManager.defaultManager fileExistsAtPath:save.URL.path], "Cancel wrote %s", title.UTF8String);
+            if (cancel || !change) {
+               CHECK(undoSteps == steps && !callbacks && [before isEqualToData:saveSuper()], "%s changed state on %s",
+                     title.UTF8String, cancel ? "Cancel" : "export");
+            } else {
+               CHECK(undoSteps == steps + 1 && !strcmp(undoName, change) && [superMade isEqualToData:saveSuper()],
+                     "%s undo: %d steps, %s", title.UTF8String, undoSteps - steps, undoName);
+            }
+            P->on_main_thread(P);
+            V = W.contentView.subviews.firstObject;
+            const BOOL refresh = !cancel && (reading || [title hasPrefix:@"Load"] || [title hasPrefix:@"Erase"]);
+            CHECK(V && W.contentView.subviews.count == 1 && (V != old) == refresh && (!refresh || (callbacks && rescans)),
+                  "%s callback, rescan or editor refresh (cancel %d)", title.UTF8String, cancel);
+         }
+         if (number && ![title hasPrefix:@"Clear"]) playing = number;
+      };
+
+      setp(P_LEVEL, 37);
+      choose(@"Save Kit As…", 128, "Save Kit");
+      setp(P_LEVEL, 83);
+      choose(@"Save Kit As…", 1, "Save Kit");
+      setp(P_LEVEL, 12);
+      choose(@"Load Kit…", 128, "Load Kit");
+      CHECK(val(P_LEVEL) == 37, "load 128 lost track 1's level");
+      NSData *both = saveSuper();
+      choose(@"Clear Kit…", 128, "Clear Kit");
+      BOOL (*load)(id, SEL, int) = (BOOL (*)(id, SEL, int))objc_msgSend;
+      CHECK(!load(V, sel_registerName("loadKitNumber:"), 128) && val(P_LEVEL) == 37, "Clear Kit should empty slot 128 only");
+      restoreSuper(both);   /* undo Clear Kit */
+      choose(@"Load Kit…", 1, "Load Kit");
+      CHECK(val(P_LEVEL) == 83, "load 1 lost track 1's level");
+      choose(@"Load Kit…", 128, "Load Kit");
+      CHECK(val(P_LEVEL) == 37, "undo failed to restore kit 128");
+
+      NSURL *folder = [NSURL fileURLWithPath:@(home) isDirectory:YES];
+      save.URL = [folder URLByAppendingPathComponent:@"kit.syx"];
+      setp(P_LEVEL, 54);
+      choose(@"Export Kit as SysEx…", 0, "Save Kit");
+      static uint8_t image[MX_PATTERN_SIZE];
+      NSUInteger at = 0;
+      NSData *kit = [NSData dataWithContentsOfURL:save.URL];
+      bulkRead(kit, &at, MX_KIT, 127, image);
+      CHECK(at == kit.length && image[XK_LEVEL] == 54, "export missed the unsaved level");
+      open.URL = save.URL;
+      setp(P_LEVEL, 101);
+      choose(@"Import SysEx…", 0, "Import SysEx");
+      CHECK(val(P_LEVEL) == 54, "import did not play the file");
+      save.URL = [folder URLByAppendingPathComponent:@"pattern.syx"];
+      choose(@"Export Pattern as SysEx…", 0, NULL);
+      NSData *pattern = [NSData dataWithContentsOfURL:save.URL];
+      at = 0;
+      bulkRead(pattern, &at, MX_PATTERN, 0, image);
+      CHECK(at == pattern.length && image[XP_KIT] == 127, "wrong kit in exported pattern");
+
+      NSData *wave = waveFile();
+      open.URL = [folder URLByAppendingPathComponent:@"input.syx"];
+      CHECK([wave writeToURL:open.URL atomically:YES], "sample waveform file");
+      choose(@"Import SysEx…", 0, "Import SysEx");
+      save.URL = [folder URLByAppendingPathComponent:@"waveforms.syx"];
+      choose(@"Export User Waveforms as SysEx…", 0, NULL);
+      CHECK([wave isEqualToData:[NSData dataWithContentsOfURL:save.URL]], "waveform file changed");
+      choose(@"Erase User Waveforms (1)…", 0, "Erase Waveforms");
+      CHECK(![V valueForKey:@"wavesSysex"], "Erase left user waveforms");
+
+      method_setImplementation(sp, wasSave);
+      method_setImplementation(op, wasOpen);
+      method_setImplementation(alert, wasAlert);
+      method_setImplementation(menu, wasMenu);
+      closeSuper(g);
+   }
+
+   if (part("meters")) {
+      CHECK([NSFileManager.defaultManager createDirectoryAtPath:[@(home) stringByAppendingPathComponent:@"Library/Application Support"]
+                                  withIntermediateDirectories:YES attributes:nil error:nil], "meter settings folder");
+      const clap_plugin_gui_t *g = openSuper(f);
+      for (int t = 0; t < SU_TRACKS; ++t) {
+         setp(6*256 + SU_PER*t + SU_MACHINE, 0);   /* GND SIN */
+         setp(t*256 + P_AMP + 2, 127);
+         setp(t*256 + P_AMP + 3, 0);
+         setp(t*256 + P_LEVEL, 89 + 2*t);
+      }
+      P->on_main_thread(P);
       V = W.contentView.subviews.firstObject;
+      CHECK(P->activate(P,44100,1,256) && P->start_processing(P), "meter playback");
+      for (int hide = 0; hide < 2; ++hide) {
+         if (hide) [V performSelector:@selector(hidePrecise:) withObject:nil];
+         const int width = hide ? 166 : 112;
+         double together[SU_TRACKS][2];
+         pump();
+         checkMeters(NULL, width, 0);
+         for (int t = 0; t < SU_TRACKS; ++t) {
+            const int right = (t & 1) ^ hide;
+            setp(t*256 + P_AMP + 6, right ? 104 : 23);
+            double solo[SU_TRACKS][2] = {{0}}, *peak = solo[t];
+            meterNotes(t, peak);
+            CHECK(peak[right] > 2 * peak[!right] && peak[!right] > 0.01 && peak[right] < 0.5,
+                  "track %d stereo stimulus: %g %g", t + 1, peak[0], peak[1]);
+            memcpy(together[t], peak, sizeof together[t]);
+            ndirty = 0;
+            pump();
+            CHECK(redrawn(26 + 188*t,531), "track %d did not redraw on sound", t + 1);
+            checkMeters(solo, width, 0);
+            ndirty = 0;
+            later(.495); pump();   /* pump advances the other 5 ms */
+            CHECK(redrawn(26 + 188*t,537), "track %d did not redraw on decay", t + 1);
+            checkMeters(solo, width, 12);
+            later(2); pump();
+            checkMeters(NULL, width, 0);
+         }
+         meterNotes(-1, NULL);
+         pump();
+         checkMeters(together, width, 0);
+         shot(dir, hide ? "37_meters" : "37_meters_db");
+         later(2.5);
+      }
+      CHECK(!undoSteps && !begins && !ends, "meter playback generated edits");
+      P->stop_processing(P);
+      P->deactivate(P);
+      closeSuper(g);
+   }
+
+   if (part("bulk")) {
+      const clap_plugin_gui_t *g = openSuper(f);
       NSData *initial = saveSuper();
       __block NSMenu *shown = nil;
       Method menu = class_getInstanceMethod(NSMenu.class, @selector(popUpMenuPositioningItem:atLocation:inView:));
@@ -2469,7 +2733,7 @@ int main(int argc, char **argv) {
          NSMenuItem *item = [shown itemWithTitle:@"Export Bulk SysEx…"];
          CHECK(item.enabled && item.target == V && [shown itemWithTitle:@"Export Kit as SysEx…"] && [shown itemWithTitle:@"Export Pattern as SysEx…"], "SysEx menu");
          panel.kind = what; panel.lo = lo; panel.hi = hi;
-         ((void (*)(id, SEL, id))objc_msgSend)(item.target, item.action, item);
+         [shown performActionForItemAtIndex:[shown indexOfItem:item]];
          NSData *result = [NSData dataWithContentsOfURL:panel.URL];
          CHECK(what < 0 ? !result : result.length > 0, "bulk output for %d", what);
          if (result) [NSFileManager.defaultManager removeItemAtURL:panel.URL error:nil];
@@ -2535,11 +2799,7 @@ int main(int argc, char **argv) {
       CHECK([all isEqualToData:send(MT_SX_ALL, 0, 0)], "full file changed after import and state restore");
       method_setImplementation(save, wasSave);
       method_setImplementation(menu, wasMenu);
-      g->destroy(P);
-      V = nil;
-      [W close];
-      P->destroy(P);
-      superState = false;
+      closeSuper(g);
    }
 
    if (part("super")) {
@@ -3743,21 +4003,7 @@ int main(int argc, char **argv) {
             CHECK(!kitn(V, sel_registerName("loadKitNumber:"), 30) && !kitn(V, sel_registerName("clearKitNumber:"), 129) && undoSteps == 2, "a cleared kit loaded, or no such kit cleared");
             {  /* 0.24.0: the user's DigiPRO waveforms. A file's dump taken (one undo step), the place named by DDRW's knob, both kit
                   menus' Export and Erase lit, the export the same bytes, and Erase (one undo step) the factory's again */
-               enum { PACKED = 2044 * 3 / 7 * 8, WHOLE = 14 + PACKED + 5 };
-               static uint8_t w[2044 * 3], msg[WHOLE];
-               static const uint8_t head[10] = {0xf0, 0x00, 0x20, 0x3c, 0x03, 0x00, 0x5d, 1, 1, 5};   /* place 6 */
-               unsigned sum = 0;
-               for (int i = 0; i < 2044 * 3; ++i) w[i] = (uint8_t)(i * 37 + (i >> 5));
-               memcpy(msg, head, 10);
-               memcpy(msg + 10, "MINE", 4);
-               for (int i = 0; i < 2044 * 3; i += 7) {
-                  uint8_t *g = msg + 14 + i / 7 * 8;
-                  g[0] = 0;
-                  for (int j = 0; j < 7; ++j) { g[0] |= (uint8_t)((w[i + j] >> 7) << (6 - j)); g[1 + j] = w[i + j] & 0x7f; }
-               }
-               for (int i = 10; i < 14 + PACKED; ++i) sum += msg[i];
-               msg[14 + PACKED] = (uint8_t)(sum >> 7 & 0x7f); msg[15 + PACKED] = (uint8_t)(sum & 0x7f);
-               msg[16 + PACKED] = 0x1b69 >> 7; msg[17 + PACKED] = 0x1b69 & 0x7f; msg[18 + PACKED] = 0xf7;
+               NSData *wave = waveFile();
                NSString *(^wav1)(void) = ^NSString *{ char t[64] = {0}; PA->value_to_text(P, 0 * 256 + 0, 10, t, sizeof t); return @(t); };
                BOOL (^lit)(NSString *) = ^BOOL(NSString *title) {   /* the item in both kit menus, lit there */
                   BOOL on[2];
@@ -3779,14 +4025,14 @@ int main(int argc, char **argv) {
                CHECK(![wav1() isEqualToString:@"MINE"] && !lit(@"Export User Waveforms") && !lit(@"Erase User Waveforms"), "none yet: %s", wav1().UTF8String);
                BOOL (*import)(id, SEL, NSData *) = (BOOL (*)(id, SEL, NSData *))objc_msgSend;
                undoSteps = 0;
-               CHECK(import(V, sel_registerName("importSysexData:"), [NSData dataWithBytes:msg length:WHOLE]) && undoSteps == 1 && !strcmp(undoName, "Import SysEx"),
+               CHECK(import(V, sel_registerName("importSysexData:"), wave) && undoSteps == 1 && !strcmp(undoName, "Import SysEx"),
                      "a waveform's file taken: %d, %s", undoSteps, undoName);
                P->on_main_thread(P);
                V = W.contentView.subviews.firstObject;
                CHECK([wav1() isEqualToString:@"MINE"], "WAV1 names the place: %s", wav1().UTF8String);
                CHECK(lit(@"Export User Waveforms") && lit(@"Erase User Waveforms (1)"), "Export and Erase lit");
                NSData *out = [V valueForKey:@"wavesSysex"];
-               CHECK(out.length == WHOLE && !memcmp(out.bytes, msg, WHOLE), "exported: the dump as it came, %lu bytes", (unsigned long)out.length);
+               CHECK([out isEqualToData:wave], "exported: the dump as it came, %lu bytes", (unsigned long)out.length);
                ((void (*)(id, SEL))objc_msgSend)(V, sel_registerName("eraseUserWaves"));
                CHECK(undoSteps == 2 && !strcmp(undoName, "Erase Waveforms"), "Erase: one undo step: %d, %s", undoSteps, undoName);
                P->on_main_thread(P);
