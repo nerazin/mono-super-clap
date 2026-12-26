@@ -243,7 +243,8 @@ typedef struct {
    int bypass_hp;
 } McBlock;
 
-static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip_in[12]) {
+static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip_in[12],
+                       int32_t *tail, int right) {
    /* EQ: all-pass mixed with the input (see mc_tables and mc_eq) */
    int32_t x[18], ap[18], e[19];
    x[0] = s->eq_in[0]; x[1] = s->eq_in[1];
@@ -316,6 +317,20 @@ static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip
    }
    s->smooth[0] = mc_sat48(p); s->smooth[1] = mc_sat48(q);
 
+   /* Very slow delay writes can read the ends of the EQ buffers, and
+    * on a stereo track the right decimator and DC blockers as well. */
+   if (tail && !right) {   /* X:$a1..$a7 */
+      memcpy(tail, ap + 14, 4 * sizeof *tail);
+      memcpy(tail + 4, x + 15, 3 * sizeof *tail);
+   }
+   if (tail && right) {   /* X:$ac..$df */
+      tail[0] = mc_sat(s->dc[1]);
+      memcpy(tail + 17, d + 16, 21 * sizeof *tail);
+      tail[38] = mc_sat(q);
+      tail[39] = lp[33];
+      memcpy(tail + 40, ap + 1, 12 * sizeof *tail);
+   }
+
    /* 2x down: 6-tap half-band, then two DC blockers */
    memcpy(s->down, d + 32, sizeof s->down);
    for (int i = 0; i < 16; ++i) {
@@ -330,6 +345,7 @@ static void mc_channel(McChannel *s, const McBlock *k, int32_t *io, int32_t clip
       }
       io[i] = v;
    }
+   if (tail && right) memcpy(tail + 1, io, 16 * sizeof *tail);
    s->dc[0] = mc_sat48(s->dc[0]); s->dc[1] = mc_sat48(s->dc[1]);
 }
 
@@ -418,8 +434,8 @@ static void mono_core_block(MonoCore *m, const int32_t ctl[MC_CONTROLS], int32_t
    m->dc_c = mc_sat(a);
    m->dc_t = t;
 
-   mc_channel(&m->ch[0], &k, left, NULL);
-   mc_channel(&m->ch[1], &k, right, NULL);
+   mc_channel(&m->ch[0], &k, left, NULL, NULL, 0);
+   mc_channel(&m->ch[1], &k, right, NULL, NULL, 1);
 }
 
 #endif

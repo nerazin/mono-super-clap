@@ -104,7 +104,7 @@ static const char *const features[MT_MACHINES][4] = {
 #undef SYNTH
 #undef FX
 };
-#define MT_VERSION "0.30.1"
+#define MT_VERSION "0.30.2"
 #define DESCRIPTOR(m) { .clap_version = CLAP_VERSION_INIT, .id = machines[m].id, .name = machines[m].name, \
    .vendor = "Independent DSP", .url = "", .manual_url = "", .support_url = "", .version = MT_VERSION, \
    .description = MT_FX(m) ? "A whole Monomachine track around an FX machine: machine, EQ, filter, AMP, SRR, delay, LFOs, ported from its code" \
@@ -422,7 +422,7 @@ static void machine_start(MonoTrack *t, const VoiceInit *init, const int32_t *sy
       ms_pan(init->pan, pan);
       for (int n = 0; n < ENS_START; ++n) {
          memset(x, 0, sizeof x);
-         ms_chorus(&t->sw, syn, pan, x);
+         ms_chorus(&t->sw, syn, pan, x, NULL);
       }
    }
 #else

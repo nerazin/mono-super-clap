@@ -23,9 +23,72 @@ static MfPitch trn0;   /* no transpose glide: it stays at 0 */
 #define UPGRADE_HASH 0x5ecbad3au   /* the unit's own conversion of old_pattern.h's 256 patterns of versions 2 to 5 */
 #define PATTERN_HASH 0x08d59ca3u   /* the unit's own dump of a pattern it cleared, 209 bytes */
 
+static uint32_t six_rng(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
+
+/* OS 1.32B wet output, both channels. Start with the read head just ahead
+ * of the write head across the wrap, then slow the line after eight blocks.
+ * The first case produces signal even with silence and the send closed. */
+static int delay_glides(void) {
+   static const struct { int dtim, tick, next, slower, send; uint32_t hash; } cases[] = {
+      {87, 5328, 87, 2400, 64, 0x90407b43u},
+      {87, 5328, 87, 1800, 11, 0x7040b602u},
+      {87, 5328, 87, 1500, 107, 0xfa602d68u},
+      {98, 5992, 127, 720, 64, 0x646ec0d3u}
+   };
+   static MonoDelay d;
+   int bad = 0;
+   for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+      int32_t ctl[MD_CONTROLS] = {cases[i].dtim << 16, 39 << 16, 9 << 16, 104 << 16, cases[i].send << 16};
+      int32_t in[2][16] = {{0}}, out[2][16];
+      uint32_t seed = 11, hash = 2166136261u;
+      md_reset(&d);
+      md_settle(&d, ctl[MD_TIME], cases[i].tick);
+      for (int b = 0; b < 256; ++b) {
+         if (b == 8) ctl[MD_TIME] = cases[i].next << 16;
+         if (cases[i].send != 64)
+            for (int c = 0; c < 2; ++c)
+               for (int n = 0; n < 16; ++n) in[c][n] = (int32_t)(six_rng(&seed) >> 2) - 0x200000;
+         md_block(&d, ctl, b < 8 ? cases[i].tick : cases[i].slower, (const int32_t (*)[16])in, out, NULL);
+         for (int c = 0; c < 2; ++c)
+            for (int n = 0; n < 16; ++n) hash = st_fnv(hash, out[c][n]);
+      }
+      if (hash != cases[i].hash) {
+         printf("FAIL delay glide %u: got %08x, expected %08x\n", i, hash, cases[i].hash);
+         bad = 1;
+      }
+   }
+   return bad;
+}
+
+/* Whole-track hashes from OS 1.32B with SRR at zero and the DSP's scratch
+ * untouched. Let the time reach the end of the line from power-on. At the
+ * lower tempos the writes reach the right filter or the first ENS tap. */
+static uint32_t delay_track(int m, int tick) {
+   static MonoTrack t;
+   static const unsigned char page[24] = {0,0,127,127,64,64,64,0, 0,127,0,0,0,32,64,64, 64,64,0,87,11,39,9,104};
+   int32_t w[MT_WORDS] = {0}, out[2][MT_FRAMES];
+   for (int i = 0; i < 24; ++i) w[i] = page[i] << 16;
+   w[W_PMOD] = w[W_SYN + 7] = 64 << 16;
+   w[W_LEVEL] = 100 << 16;
+   w[W_PITCH] = 60 * 2048 / 12;
+   w[W_ROUTE] = 1 | MT_LP_KEY | MT_HP_KEY;
+   if (m == MT_ENS) w[W_SYN + 6] = 127 << 16;
+   mt_reset(&t, m, w[W_PITCH]);
+   t.amp.stage = 0;
+   uint32_t hash = 2166136261u;
+   for (int b = 0; b < 2560; ++b) {
+      w[W_NOTE] = b ? 0 : 0x81;
+      w[W_FTRIG] = b == 0;
+      w[W_TICK] = b < 2176 ? 5328 : tick;
+      w[W_RECIP] = 0x800000 / w[W_TICK];
+      mt_block(&t, w, out);
+      for (int n = 0; n < MT_FRAMES; ++n) hash = st_fnv(st_fnv(hash, out[0][n]), out[1][n]);
+   }
+   return hash;
+}
+
 /* Mono Super's own: MULTI ENV on a kernel, and where a note goes. Both ran against the firmware and the main OS from
  * random words and events with no difference; the hashes are the code's own at that time, kept so it stays as it was. */
-static uint32_t six_rng(uint32_t *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
 static uint32_t env_hash(void) {
    static MonoKernel k;
    uint32_t seed = 11, x = 2166136261u;
@@ -715,7 +778,7 @@ static double echo_level(const int32_t ctl[MD_CONTROLS], double hz, int side, in
    for (int b = 0; b < (far * 3 + 6400) / 16 && b < (1 << 12); ++b) {
       int32_t in[2][16] = {{0}}, out[2][16];
       for (int i = 0; i < 16; ++i) { const int k = b * 16 + i; in[0][i] = k < 6000 ? (int32_t)lrint(0.05 * 8388607 * sin(2 * M_PI * hz / 44100 * k)) : 0; }
-      md_block(&d, ctl, 2880, (const int32_t (*)[16])in, out);
+      md_block(&d, ctl, 2880, (const int32_t (*)[16])in, out, NULL);
       for (int i = 0; i < 16; ++i) y[b * 16 + i] = out[side][i] / 8388608.0;
    }
    for (int i = 0; i < n; ++i) {
@@ -1204,7 +1267,7 @@ static void more_values(void) {
             int32_t io[2][MS_FRAMES], in[MS_FRAMES];
             for (int j = 0; j < MS_FRAMES; ++j) in[j] = io[0][j] = io[1][j] = (int32_t)lrint(noise() * 8388607);
             const double dry = 1 - sw.level / 8388608.0;
-            ms_chorus(&sw, syn, pan, io);
+            ms_chorus(&sw, syn, pan, io, NULL);
             if (b < 300) continue;
             for (int j = 0; j < MS_FRAMES; ++j) {
                const int n = (b - 300) * MS_FRAMES + j;
@@ -1478,7 +1541,7 @@ static void check_range_times(void) {
       int first = -1;
       for (int n = 0; first < 0 && n < samples + 1024; n += 16) {
          for (int i = 0; i < 16; ++i) in[0][i] = in[1][i] = n ? 0x400000 : 0;
-         md_block(&d, ctl, tick, (const int32_t (*)[16])in, out);
+         md_block(&d, ctl, tick, (const int32_t (*)[16])in, out, NULL);
          for (int i = 0; i < 16; ++i) if (abs(out[0][i]) > 0x1c0000) { first = n+i; break; }
       }
       near_to("two whole notes", bpm, first - 16, samples, 0.0012*samples + 8);
@@ -1491,7 +1554,7 @@ static void check_range_times(void) {
       double taps[3] = {0};
       for (int n = 0; n < 18000; n += 16) {
          for (int i = 0; i < 16; ++i) in[0][i] = in[1][i] = n < 128 ? 0x080000 : 0;
-         md_block(&d, ctl, 2880, (const int32_t (*)[16])in, out);
+         md_block(&d, ctl, 2880, (const int32_t (*)[16])in, out, NULL);
          for (int i = 0; i < 16; ++i) {
             const int tap = (n+i+1000)/5513 - 1;
             if (tap >= 0 && tap < 3) taps[tap] += out[0][i];
@@ -1593,7 +1656,12 @@ int main(void) {
    check_chorus_range();
    check_range_times();
    check_extended_blocks();
-   int bad = 0;
+   int bad = delay_glides();
+   const uint32_t noise = delay_track(MT_NOIS, 720), ens = delay_track(MT_ENS, 1500);
+   if (noise != 0x34cd393au || ens != 0x028fe39au) {
+      printf("FAIL delay tracks: NOIS %08x, ENS %08x\n", noise, ens);
+      bad = 1;
+   }
    uint32_t t = 2166136261u;
    for (int k = 0; k < 127; ++k) t = st_fnv(t, mt_fdecay[k]);
    if (t != EXPECT_TABLE) { printf("FAIL filter decay table: 0x%08x\n", t); bad = 1; }
@@ -1677,7 +1745,7 @@ int main(void) {
             const int j = (int)(n % MD_FRAMES);
             if (!j) {
                for (int i = 0; i < MD_FRAMES; ++i) in[0][i] = in[1][i] = n ? full : 0;   /* it steps at sample 16 */
-               md_block(&dl, ctl, (uint32_t)(24 * bpm), (const int32_t (*)[MD_FRAMES])in, out);
+               md_block(&dl, ctl, (uint32_t)(24 * bpm), (const int32_t (*)[MD_FRAMES])in, out, NULL);
             }
             came = abs(out[0][j]) > full * 0.45;
          }

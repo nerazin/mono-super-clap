@@ -83,6 +83,7 @@ static void mk_block(MonoKernel *k, const int32_t w[MK_TRACKS][MT_WORDS], const 
 
       int32_t out[2][MT_FRAMES];
       memcpy(t->delay.y62, k->y62, sizeof k->y62);
+      t->delay.slot = n;
       memcpy(t->yad, k->yad, sizeof k->yad);
       t->fade = k->env;
       t->neighbour = n ? k->track[n - 1]->pitch : 0;   /* X:(r6-1): the track before wrote its pitch there in this block */

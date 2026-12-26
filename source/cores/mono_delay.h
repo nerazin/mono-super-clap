@@ -113,6 +113,8 @@ typedef struct {
    md_acc time, rate, wpos;        /* 24.24: read distance, line rate, write position */
    int32_t hp_y[2], hp_x[2], lp[2], aa[2], hist[2];
    int32_t y62[32];                /* Y:$62..: the last pass's L/R pairs, which the next block's AMP stage reads as low words */
+   int32_t eq[7], right[52];       /* X:$a1..$a7 and X:$ac..$df from this block's filter */
+   int slot;                       /* track within this DSP, 0..2 */
    int wide;
 } MonoDelay;
 
@@ -151,16 +153,9 @@ static void md_extended_target(int32_t dtim, uint32_t tick, md_acc *time, md_acc
 }
 static void md_settle(MonoDelay *d, int32_t dtim, uint32_t tick) { md_target(dtim, tick, &d->time, &d->rate); }
 
-/* Linear interpolation, as the shared routine at P:$397: from X, 16 outputs
- * per channel at positions pos[k] + frac[k]; the second channel reads
- * X[n + 1 + pos], one word on from the first. */
-static void md_interp(const int32_t *X, int n, const int pos[17], const int32_t frac[17], int32_t a[16], int32_t b[16]) {
-   for (int k = 0; k < 16; ++k) {
-      const int p = pos[k];
-      const int32_t f = frac[k];
-      a[k] = md_sat(md_rnd(md_w(X[p]) - md_mpy(X[p], f) + md_mpy(X[p + 1], f)));
-      b[k] = md_sat(md_rnd(md_w(X[p + 1 + n]) - md_mpy(X[p + 1 + n], f) + md_mpy(X[p + 2 + n], f)));
-   }
+/* One sample of the linear interpolator at P:$397. */
+static inline int32_t md_lerp(int32_t x, int32_t y, int32_t f) {
+   return md_sat(md_rnd(md_w(x) - md_mpy(x, f) + md_mpy(y, f)));
 }
 
 /* Positions start + k step for k = 0..16: integer parts, and the fractions,
@@ -175,10 +170,42 @@ static void md_positions(md_acc start, md_acc step, int pos[17], int32_t frac[17
    }
 }
 
-/* One block. in/out: [0] left, [1] right, 24-bit words; out is the delay's
- * output alone (the hardware adds it to the track's own signal). */
+/* The first store by the write interpolator is the fraction accumulator
+ * left by the 17 position steps. The initial logical shift keeps the sign
+ * extension, and the step is halved as a signed word. A negative extension
+ * saturates the store even though the fraction itself wraps at 23 bits. */
+static int32_t md_write_phase(int32_t f, md_acc inv) {
+   const int32_t delta = (int32_t)(md_lo(inv) << 8) >> 9;
+   const int32_t end = f + 17 * delta;
+   return f >= 0x400000 || end < 0 ? -0x800000 : end & MD_ONE;
+}
+
+/* At very low rates the last pairs can reach past the 68 audio words.
+ * X[0] is X:$40. Rebuild the adjacent positions, filter samples and pointers.
+ * Unrelated stages' scratch is zero here, as in the SRR model. */
+enum { MD_SCRATCH = 0x100 - 0x40 };
+static void md_write_tail(int32_t X[MD_SCRATCH], const MonoDelay *d, const int32_t *srr,
+                          int read, int write, int32_t speed, const int rd[17], const int pos[17]) {
+   memset(X + 68, 0, (MD_SCRATCH - 68) * sizeof *X);
+   for (int k = 4; k < 16; ++k) X[64 + k] = srr ? srr[k] : 0x23 + k;
+   memcpy(X + (0xa1 - 0x40), d->eq, sizeof d->eq);
+   memcpy(X + (0xac - 0x40), d->right, sizeof d->right);
+   for (int k = 0; k < 17; ++k) {
+      X[0x90 - 0x40 + k] = 0x40 + pos[k];
+      X[0xe0 - 0x40 + k] = 0x40 + rd[k];
+   }
+   X[0xc2 - 0x40] = read;
+   X[0xc4 - 0x40] = 0x120000 + 2 * MD_LINE * d->slot + write;
+   X[0xc5 - 0x40] = X[0xc4 - 0x40] + MD_LINE;
+   X[0xfc - 0x40] = md_hi(d->time);
+   X[0xfe - 0x40] = speed;
+}
+
+/* One block. in/out: [0] left, [1] right, 24-bit words. out is the delay's
+ * output alone. srr holds the 16 upsampling positions (the first chorus
+ * tap on ENS and DENS), or NULL for SRR 0. */
 static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick,
-                     const int32_t in[2][MD_FRAMES], int32_t out[2][MD_FRAMES]) {
+                     const int32_t in[2][MD_FRAMES], int32_t out[2][MD_FRAMES], const int32_t *srr) {
    /* -- time and rate ------------------------------------------------------ */
    md_acc target, target_rate;
    if (d->wide) md_extended_target(ctl[MD_TIME], tick, &target, &target_rate);
@@ -207,8 +234,8 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
     * X mirrors the DSP's scratch area: the read takes 34 words of each line
     * (DSND >= 64: right line first), later the input for the write goes in
     * front: [hist L, 16 L, hist R, 16 R, 34 of the second line]. */
-   int32_t X[68], ret[2][16], hp[2][16], lp[2][16], aa[2][16];
-   int pos[17];
+   int32_t X[MD_SCRATCH], ret[2][16], hp[2][16], lp[2][16], aa[2][16];
+   int rd[17], pos[17];
    int32_t frac[17];
    const int ping = ctl[MD_SEND] >= 0x400000;
    for (int k = 0; k < 34; ++k) {
@@ -217,8 +244,12 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
    }
    md_acc step = (md_mpysu(speed, md_lo(rate)) >> 24) + md_mpy(speed, md_hi(rate));
    step = md_shl(step, 1);
-   md_positions(md_lo(wpos), step, pos, frac);
-   md_interp(X, 34, pos, frac, ret[0], ret[1]);
+   md_positions(md_lo(wpos), step, rd, frac);
+   for (int k = 0; k < 16; ++k) {
+      const int p = rd[k];
+      ret[0][k] = md_lerp(X[p], X[p + 1], frac[k]);
+      ret[1][k] = md_lerp(X[p + 35], X[p + 36], frac[k]);
+   }
 
    /* -- high-pass at DBAS, low-pass at DBAS + DWID ---------------------------
     * Each pole's output trails its input by a sample (the DSP stores the
@@ -260,8 +291,9 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
    }
 
    /* -- write: the input resampled to the line's rate ------------------------
-    * The first word lands at the write position; words past this block's
-    * share are overwritten by the next block. */
+    * All 16 pairs matter. Near the end of the line the read head wraps
+    * just ahead of the write head and can hear the tail before it is
+    * overwritten, even when the rate is well below one. */
    const int32_t inv_q = md_div(md_w(0x010000), (int32_t)md_lo(rate >> 2));
    const md_acc inv = rate < md_w(1)/32 && rate > 0 ? (1LL<<48)/rate : md_w(inv_q) >> 17;                    /* 1 / rate */
    md_acc a = (md_mpyuu(md_lo(inv), md_lo(wpos)) >> 24) + md_mpysu(md_hi(inv), md_lo(wpos));
@@ -269,14 +301,19 @@ static void md_block(MonoDelay *d, const int32_t ctl[MD_CONTROLS], uint32_t tick
    const md_acc first = (a == 0 ? 0 : inv) - a;
    if (first >= md_w(16)) return;
    md_positions(first, inv, pos, frac);
-   int n = 0;
-   while (n < 16 && pos[n] <= 49) ++n;   /* past X: the DSP reads unrelated memory there, always overwritten */
-   for (int k = n; k < 16; ++k) pos[k] = 0;
-   int32_t wl[16], wr[16];
-   md_interp(X, 16, pos, frac, wl, wr);
-   for (int k = 0; k < n; ++k) {
-      d->line[0][(write + k) & MD_MASK] = wl[k];
-      d->line[1][(write + k) & MD_MASK] = wr[k];
+   if (!d->wide && pos[15] > 49) md_write_tail(X, d, srr, read, write, speed, rd, pos);
+   int32_t prev = md_write_phase(frac[0], inv);
+   for (int k = 0; k < 16; ++k) {
+      const int p = pos[k], at = (write + k) & MD_MASK;
+      if (p + 18 >= (d->wide ? 68 : MD_SCRATCH)) break;
+      d->line[0][at] = md_lerp(X[p], X[p + 1], frac[k]);
+      /* The DSP stages the previous right sample at X:$70+k between
+       * the two reads. Slow writes can read that very buffer. Extended
+       * Ranges keeps its independent interpolation and shorter buffer. */
+      const int32_t right = X[p + 17];
+      if (!d->wide) X[48 + k] = prev;
+      prev = md_lerp(right, X[p + 18], frac[k]);
+      d->line[1][at] = prev;
    }
 }
 

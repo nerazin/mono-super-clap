@@ -387,16 +387,20 @@ static void mt_filter(MonoTrack *t, const int32_t *w, int32_t hp_target, int32_t
    m->dc_t = tp;
 
    const int32_t *y = l6d ? l6d : t->delay.y62 + 11;     /* Y:$6d..$6f: the machine's, or the last block's delay pass (Y:$62..) */
+   /* A rate of 1/4 or more cannot fall far enough in one block for
+    * the delay write to reach X:$a1, even at the last interpolation. */
+   const int slow = !t->wide && t->delay.rate < md_w(1) / 4;
    int32_t u[12];
-   mc_channel(&m->ch[0], &k, io[0], u);
+   mc_channel(&m->ch[0], &k, io[0], u, slow ? t->delay.eq : NULL, 0);
    low[0][0] = y[0]; low[0][1] = y[1]; low[0][2] = y[2]; low[0][3] = comp;
    memcpy(&low[0][4], u, sizeof u);
    if (t->none || mt_stereo[t->machine]) {   /* the mono flag is an assign's too */
-      mc_channel(&m->ch[1], &k, io[1], u);
+      mc_channel(&m->ch[1], &k, io[1], u, slow ? t->delay.right : NULL, 1);
       for (int k = 0; k < 3; ++k) low[1][k] = lad ? lad[k] : t->yad[k];
       low[1][3] = k.clip_gain;
       memcpy(&low[1][4], u, sizeof u);
    } else {
+      if (slow) memset(t->delay.right, 0, sizeof t->delay.right);
       memcpy(io[1], io[0], sizeof io[0]);
       memcpy(low[1], low[0], sizeof low[0]);
       /* The kernel skips the right channel's stages (P:$5aa, $5e9, $6c3, $78f, $834) but still saves "its" state, from
@@ -479,13 +483,15 @@ static void mt_block(MonoTrack *t, const int32_t *w, int32_t out[2][MT_FRAMES]) 
          pan[0] = ms_sine[pos];
          pan[1] = ms_sine[pos + 2048];
       } else ms_pan(w[W_PAN], pan);
-      ms_chorus(&t->sw, syn, pan, y);
+      /* ENS and DENS put the first chorus tap over the SRR positions
+       * at X:$80. A slow delay write can still read part of that tap. */
+      ms_chorus(&t->sw, syn, pan, y, t->srr.mem + 0x80);
    }
 
    /* delay */
    const int32_t dl[MD_CONTROLS] = {w[W_DTIM], w[W_DFB], w[W_DBAS], w[W_DWID], w[W_DSND]};
    int32_t wet[2][MT_FRAMES];
-   md_block(&t->delay, dl, (uint32_t)w[W_TICK], (const int32_t (*)[MT_FRAMES])y, wet);
+   md_block(&t->delay, dl, (uint32_t)w[W_TICK], (const int32_t (*)[MT_FRAMES])y, wet, t->srr.mem + 0x80);
 
    /* LEVEL (P:$b1e): LEVEL^2 x MULTI ENV^2, ramped over the block; it scales
     * the echoes too. */

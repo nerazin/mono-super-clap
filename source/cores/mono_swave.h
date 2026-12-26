@@ -701,7 +701,8 @@ static inline int32_t ms_apply(int32_t gain, ms_acc x) { return ms_sat(ms_shl(ms
  * (0.2 Hz); left gets the first and right the second, both at CHRL (smoothed)
  * and panned, each mixed into the other side by 1 - CHRW / 2; the dry part
  * falls by CHRL. The wet is muted for the first 64 blocks. */
-static void ms_chorus(MonoSwave *s, const int32_t syn[8], const int32_t pan[2], int32_t io[2][MS_FRAMES]) {
+static void ms_chorus(MonoSwave *s, const int32_t syn[8], const int32_t pan[2], int32_t io[2][MS_FRAMES],
+                      int32_t *first_tap) {
    if (s->count < 0x40) { s->count += 1; s->gate = 0; }
    else s->gate = MS_ONE;
    const int32_t sm = s->level;
@@ -736,6 +737,7 @@ static void ms_chorus(MonoSwave *s, const int32_t syn[8], const int32_t pan[2], 
          const int32_t d0 = s->delay[at & 1023], d1 = s->delay[(at + 1) & 1023];
          tap[t][i] = ms_sat(((ms_mpysu(d1, fr) - ms_mpysu(d0, fr)) >> 1) + ms_w(d0));
       }
+   if (first_tap) memcpy(first_tap, tap[0], sizeof tap[0]);
    for (int i = 0; i < MS_FRAMES; ++i)
       s->delay[(s->wp + i) & 1023] = ms_sat(ms_mpy(0x400000, io[0][i]) + ms_mpy(0x400000, io[1][i]));
    s->wp = (s->wp + MS_FRAMES) & 1023;
@@ -758,7 +760,7 @@ static void ms_after_amp(MonoSwave *s, const int32_t syn[8], int32_t pan_word, i
    }
    int32_t pan[2];
    ms_pan(pan_word, pan);
-   ms_chorus(s, syn, pan, io);
+   ms_chorus(s, syn, pan, io, NULL);
 }
 
 #endif

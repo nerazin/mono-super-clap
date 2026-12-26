@@ -694,9 +694,9 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | Three tracks on one DSP, any machines, with NEIBOR, the inputs, bus sums, inserts, AB=MIX and 6xMONO, from random block words | each of the firmware's two kernels in a DSP56300 emulator, with its own track loop and mix | 1.2 M blocks, 211 M words | 0 differ¹ |
 | The second pitch glide (the sequencer's transpose, block word 34, at the speed of word 28), in the same three-track runs with both words at random | the same | 12 runs, 300,000 blocks | 0 differ¹ |
 | MULTI ENV: its level and stage, and the three tracks under it, with its four knobs and commands at random | the same | 800,000 blocks, 142 M words | 0 differ¹ |
-| The plug-in's own code: six tracks with random knobs, LFOs, notes on the tracks' and MULTI TRIG's channels, MULTI ENV, TRIG POS, bends, tempo, routing and input | both kernels, joined as below | 12 runs, 240,000 blocks, 23 M words | 0 differ¹ in 11 runs; 1 differs² |
+| The plug-in's own code: six tracks with random knobs, LFOs, notes on the tracks' and MULTI TRIG's channels, MULTI ENV, TRIG POS, bends, tempo, routing and input | both kernels, joined as below | 12 runs, 240,000 blocks, 23 M words | 11 matched¹ and one had the delay difference fixed in 0.30.2² |
 | The same in POLY: one instrument's six voices on the six tracks | the same | 6 runs, 120,000 blocks, 11.5 M words | 0 differ¹ |
-| The same (not POLY) since 0.14.1, with the first DSP's aux buffer (track 3) passed to the second as the unit's DMA does, on runs with an effect on track 4 (the rows above ran before, without it) | the same | 10 runs, 278,000 blocks, 26.7 M words | 0 differ¹ in 9 runs; 1 differs² (the same seed as the run above that differs, from a later block) |
+| The same (not POLY) since 0.14.1, with the first DSP's aux buffer (track 3) passed to the second as the unit's DMA does, on runs with an effect on track 4 (the rows above ran before, without it) | the same | 10 runs, 278,000 blocks, 26.7 M words | 9 matched¹ and one had the same delay difference² |
 | The same handler with the tracks' own note-on and release running, tracks muted and opened through the OS's setter, TRANSPOSE's settings changing at random, steps' pitches sent alone, and the arpeggiators (their settings through the OS's setter, keys and the sequencer's notes into their lists, their clock at random): the messages, each arpeggiator's whole state and RND's words, the lists of held keys, the trig each track is left with, the mute states, what moves each track's notes | the main OS's handler, voice routines, mute setter and transpose routines | 16 runs, 240,000 events | 0 differ (a few events set aside: the unported case of AUTO TRACK's note 127 above) |
 | Where a note goes: every note-on and release the handler hands to the tracks, in order, and its counts and marks, with notes from MIDI and from the sequencer, MULTI MODE, the split, TRIG POS and the track shown changing at random | the main OS's note handler, TRIG POS setter and MULTI TRIG routines in a 68020 emulator | 180,000 events, 277,000 note-ons and releases | 0 differ |
 | A track's held keys and KIT > TRIG: what each note-on and release writes (trigs, pitch, velocity, KIT ASSIGN's KEY and VEL), the lists and PORTAMENTO's flag, on six tracks at random, notes 0 and 127 among them | the main OS's own note-on, release and setters in a 68020 emulator | 12 runs, 180,000 events | 0 differ |
@@ -713,24 +713,31 @@ machine follows the track's AMP envelope: once that has fallen away, the vowel d
 | VO-6: the whole track from random block words, with trigs, every consonant, CLEN and V-SW moving, dense and sparse | the firmware in the emulator | 800,000 blocks, 25.6 M samples | 0 differ¹ |
 | VO-6's tables as the formulas build them: the four formant gain curves and the level follower's logarithm | the firmware's tables | 6,528 entries | 0 differ |
 | VO-6 as a single track of the plug-in's own code, with random knobs, LFOs, notes, bends, tempo | the firmware through the host model | 240,000 blocks, 7.7 M samples | 0 differ¹ |
-| VO-6 among the six tracks, and two VO-6 tracks on one DSP | both kernels | 120,000 and 160,000 blocks | 0 differ¹ but one run of six, which met the delay's difference² on another track |
+| VO-6 among the six tracks, and two VO-6 tracks on one DSP | both kernels | 120,000 and 160,000 blocks | One six-track run had the delay difference² on another track. All six matched¹ on 0.30.2 |
 | SID, WAVE, BBOX, DDRW, DENS and GND GND, each as a single track of the plug-in's own code, with random knobs, LFOs, notes, bends, tempo (0.15.0) | the firmware through the host model | 95,000 blocks each (GND GND 30,000) | 0 differ |
 | The six tracks with those machines among them, SID and WAVE following the track before; GND GND among them | both kernels | 196,000 and 84,000 blocks | 0 differ |
 | A user's DigiPRO waveform's dump, taken and sent again (0.24.0): random words and names, one dump in six damaged | the OS's receiver 0x245366 and sender 0x246a94 in a 68020 emulator | 1,600 dumps | 0 differ |
 | DDRW and DENS on user waveforms (the cores are Mono Extra's, byte for byte, checked there with any words in half of the places) | the firmware in the emulator | 150,000 blocks, in Mono Extra | 0 differ |
-| Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine | pass |
+| Long DTIM and a tempo drop on all six tracks in Normal (0.30.2), with SRR at zero and the DSP working buffers untouched | both kernels | 10 runs, 60,000 blocks, 5,760,000 output words | 0 differ |
+| Regression hashes (`tests/test_core.c`) | hashes from the firmware | every machine, four delay glides and two whole tracks during tempo drops | pass |
 
 ¹ With the scratch words SRR reads after a knob drop set to 0 in the firmware too. In a group of three tracks those
 words are partly another track's, so after an SRR knob drop the unit's one block of SRR output can differ.
 
-² **A rare difference in the track delay.** One of the twelve runs differs from its block 1069 on. It was traced to
-the delay of one track (the code Mono Delay and Mono Track share): the tempo fell while DTIM was long, the delay
-line slowed down, and the first differing block is the first in which the line runs at less than half speed while
-its speed is still gliding. The delay's time and speed themselves match. The cause is not found yet. A second run
-(with VO-6 on another track) met it the same way. The same
-happens with Mono Track 0.25.0's code on a run it had not had before (1 of 20 new runs), so about one run in
-thirty of 20,000 blocks (7 minutes of sound with knobs, tempo and notes moving at random) meets it. With 0.14.1's
-NEIBOR the same run differs from its block 2098, after another tempo drop, on one output alone.
+² **Long delays during tempo drops.** On OS 1.32B a nearly full delay line can wrap so that the read head
+is only a few samples ahead of the write head. As the line slows, the DSP can read part of the block it is
+still writing. Since 0.30.2 Super follows the order of those writes, including the first word left by the
+interpolator. Both saved cases now match, as do the two six-track runs that exposed them (50,000 blocks,
+4,800,000 output words¹). **A sudden tempo drop can produce sustained loud noise
+even with DSND at 64 and silent input.** At DTIM 87 going from 222 to 100 BPM with DFB at zero, the delay
+output still peaked at −2.3 dBFS in the sixth second in both the core and the emulator. Keep monitoring
+levels low when testing abrupt tempo drops with long delays.
+
+At still lower rates a write can reach working memory from the filter, SRR or the ENS/DENS chorus.
+Super uses this track's data where available. Other machines' leftover words, including the right filter
+buffer skipped by a mono machine, are treated as zero. Extreme tempo drops can still differ there.
+In a separate set of 23 randomized six-track runs¹, 20 matched. Three differences also occurred on
+0.30.1 and began at the same blocks with the delay disabled. Their cause remains open.
 
 **A machine change** was run against the firmware with random changes on running tracks. The track around the
 machine goes on bit for bit. The machine itself matches when its own start writes everything it then reads (as
@@ -932,6 +939,15 @@ all 21 machines with SYN controls. GND GND has none. The audio comparison
 with emulated OS 1.32B matched all 25,344,000 output words in 264,000
 blocks. The displays were checked offscreen in AppKit. These units are
 calculated by the plug-in. They have not been measured on a physical unit.
+
+0.30.2 fixes the two known [track delay differences](#accuracy) in Normal mode.
+As on the emulated DSP, a sudden tempo drop with a long delay can produce
+sustained loud noise even with the send closed.
+The standard six-track comparison, including POLY, matched all 25,344,000 output
+words in 264,000 blocks against emulated OS 1.32B¹. The Extended Ranges delay
+matched 0.30.1 byte for byte over 100,000 blocks. Controls, automation and saved
+projects are unchanged. I have not tried this build in Bitwig or on a physical
+Monomachine.
 
 0.30.1 adds regression tests for the KIT menu and the six stereo track meters.
 The tests drive the editor offscreen, answer its kit prompts and compare the drawn
